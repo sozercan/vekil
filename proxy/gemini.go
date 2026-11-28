@@ -445,11 +445,14 @@ func translateGeminiToOpenAIWithOptions(req *models.GeminiGenerateContentRequest
 	}
 
 	if hasGoogleSearch && !openAIToolChoiceIsNone(oaiReq.ToolChoice) {
+		if _, reserved := declaredNames[geminiSyntheticWebSearchToolName]; reserved {
+			return nil, invalidGeminiArgument("function declaration name %q is reserved when googleSearch is enabled", geminiSyntheticWebSearchToolName)
+		}
 		oaiReq.Tools = append(oaiReq.Tools, geminiSyntheticWebSearchTool())
 	}
 
 	if len(oaiReq.Tools) > 0 && !openAIToolChoiceIsNone(oaiReq.ToolChoice) {
-		parallelToolCalls := true
+		parallelToolCalls := !(hasGoogleSearch && len(declaredNames) > 0)
 		oaiReq.ParallelToolCalls = &parallelToolCalls
 	}
 

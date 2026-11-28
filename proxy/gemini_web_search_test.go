@@ -263,3 +263,248 @@ func TestHandleGeminiGoogleSearchUnsupportedWithoutCopilot(t *testing.T) {
 		t.Fatalf("status = %d, want 501: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestHandleGeminiGoogleSearchRejectsReservedToolName(t *testing.T) {
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("upstream should not be called when client declares reserved search tool name")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search"}]}],
+		"tools": [
+			{"googleSearch": {}},
+			{"functionDeclarations": [{"name": "__vekil_google_search", "description": "colliding tool"}]}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), geminiSyntheticWebSearchToolName) {
+		t.Errorf("body = %s, want reserved tool name error", w.Body.String())
+	}
+}
+
+func TestHandleGeminiGoogleSearchSummaryAccumulatesMultiRoundUsage(t *testing.T) {
+	fakeMCP := &fakeGitHubMCP{
+		t:          t,
+		tools:      []string{"web_search"},
+		callResult: `{"content":[{"type":"text","text":"search hit"}]}`,
+	}
+	round := 0
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/" {
+			fakeMCP.ServeHTTP(w, r)
+			return
+		}
+		round++
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if round == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"__vekil_google_search\",\"arguments\":\"{\\\"query\\\":\\\"vekil\\\"}\"}}]},\"finish_reason\":null}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Grounded answer.\"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":25,\"completion_tokens\":8,\"total_tokens\":33}}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search vekil"}]}],
+		"tools": [{"googleSearch": {}}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	ctx, summary := WithRequestSummary(req.Context())
+	req = req.WithContext(ctx)
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if summary.promptTokens == nil || *summary.promptTokens != 35 ||
+		summary.completionTokens == nil || *summary.completionTokens != 13 ||
+		summary.totalTokens == nil || *summary.totalTokens != 48 {
+		t.Fatalf("request summary usage = (%v, %v, %v), want (35, 13, 48)", summary.promptTokens, summary.completionTokens, summary.totalTokens)
+	}
+}
+
+func TestHandleGeminiGoogleSearchExplicitRouteMultiRound(t *testing.T) {
+	fakeMCP := &fakeGitHubMCP{
+		t:          t,
+		tools:      []string{"web_search"},
+		callResult: `{"content":[{"type":"text","text":"Copilot MCP result"}]}`,
+	}
+	var round int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/" {
+			fakeMCP.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"gemini-2.5-pro","supported_endpoints":["/chat/completions"]}]}`)
+			return
+		}
+		round++
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if round == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"__vekil_google_search\",\"arguments\":\"{\\\"query\\\":\\\"explicit route\\\"}\"}}]},\"finish_reason\":null}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Explicit route grounded answer.\"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	cfg := ProvidersConfig{
+		SchemaVersion: ProvidersConfigSchemaVersion2,
+		StateBindings: &StateBindingsConfig{Mode: "memory"},
+		Providers: []ProviderConfig{{
+			ID:   "copilot",
+			Type: "copilot",
+		}},
+		ModelRoutes: []ModelRouteConfig{{
+			ID:        "gemini-route",
+			PublicID:  "gemini-2.5-pro",
+			Endpoints: []string{providerEndpointChatCompletions},
+			Targets: []ModelRouteTargetConfig{{
+				ID:            "primary",
+				Provider:      "copilot",
+				UpstreamModel: "gemini-2.5-pro",
+			}},
+		}},
+	}
+	authenticator := auth.NewTestAuthenticator("test-token")
+	handler, err := NewProxyHandler(authenticator, logger.New(logger.LevelError), WithCopilotBaseURL(upstream.URL), WithProvidersConfig(cfg))
+	if err != nil {
+		t.Fatalf("NewProxyHandler() error = %v", err)
+	}
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search via explicit route"}]}],
+		"tools": [{"googleSearch": {}}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if round != 2 {
+		t.Fatalf("round = %d, want 2", round)
+	}
+	if !strings.Contains(w.Body.String(), "Explicit route grounded answer.") {
+		t.Errorf("body = %s, want grounded answer", w.Body.String())
+	}
+}
+
+func TestHandleGeminiGoogleSearchStreamingIncrementalDeltas(t *testing.T) {
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world!\"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Say hello"}]}],
+		"tools": [{"googleSearch": {}}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	frames := strings.Split(strings.TrimSpace(w.Body.String()), "\n\n")
+	if len(frames) < 3 {
+		t.Fatalf("frames = %d, want incremental text frames + tail frame: %s", len(frames), w.Body.String())
+	}
+	if !strings.Contains(frames[0], `"text":"Hello "`) || !strings.Contains(frames[1], `"text":"world!"`) {
+		t.Errorf("frames = %#v, want separate incremental text frames", frames)
+	}
+}
+
+func TestHandleGeminiGoogleSearchMixedToolCallsContinueInsteadOfDropping(t *testing.T) {
+	fakeMCP := &fakeGitHubMCP{
+		t:          t,
+		tools:      []string{"web_search"},
+		callResult: `{"content":[{"type":"text","text":"search context"}]}`,
+	}
+	var round int
+	var capturedReqs []models.OpenAIRequest
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/" {
+			fakeMCP.ServeHTTP(w, r)
+			return
+		}
+		round++
+		body, _ := io.ReadAll(r.Body)
+		var oaiReq models.OpenAIRequest
+		_ = json.Unmarshal(body, &oaiReq)
+		capturedReqs = append(capturedReqs, oaiReq)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if round == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_ws\",\"type\":\"function\",\"function\":{\"name\":\"__vekil_google_search\",\"arguments\":\"{\\\"query\\\":\\\"weather\\\"}\"}},{\"index\":1,\"id\":\"call_client\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_client_2\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Check weather and time"}]}],
+		"tools": [
+			{"googleSearch": {}},
+			{"functionDeclarations": [{"name": "get_time", "description": "Get time"}]}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if round != 2 {
+		t.Fatalf("round = %d, want 2", round)
+	}
+	if capturedReqs[0].ParallelToolCalls == nil || *capturedReqs[0].ParallelToolCalls {
+		t.Errorf("round 1 parallel_tool_calls = %v, want false when mixing googleSearch and functionDeclarations", capturedReqs[0].ParallelToolCalls)
+	}
+	if len(capturedReqs[1].Messages) != 4 {
+		t.Fatalf("round 2 messages = %d, want 4 (user, assistant, search tool result, deferred client tool result)", len(capturedReqs[1].Messages))
+	}
+	if !strings.Contains(w.Body.String(), `"name":"get_time"`) || !strings.Contains(w.Body.String(), `"webSearchQueries":["weather"]`) {
+		t.Errorf("body = %s, want client functionCall and webSearchQueries", w.Body.String())
+	}
+}
