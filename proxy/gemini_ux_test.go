@@ -1,0 +1,176 @@
+package proxy
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sozercan/vekil/models"
+)
+
+func TestHandleGeminiListAndGetModels(t *testing.T) {
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			t.Fatalf("unexpected upstream path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gemini-2.5-pro","name":"Gemini 2.5 Pro"},{"id":"gpt-5.4","name":"GPT-5.4"}]}`))
+	})
+
+	listReq := httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+	listW := httptest.NewRecorder()
+	handler.HandleGeminiListModels(listW, listReq)
+
+	if listW.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200: %s", listW.Code, listW.Body.String())
+	}
+	var listResp models.GeminiModelListResponse
+	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(listResp.Models) != 2 {
+		t.Fatalf("len(Models) = %d, want 2", len(listResp.Models))
+	}
+	if listResp.Models[0].Name != "models/gemini-2.5-pro" || listResp.Models[0].DisplayName != "Gemini 2.5 Pro" {
+		t.Errorf("Models[0] = %#v", listResp.Models[0])
+	}
+	if len(listResp.Models[0].SupportedGenerationMethods) != 3 {
+		t.Errorf("SupportedGenerationMethods = %v", listResp.Models[0].SupportedGenerationMethods)
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/v1beta/models/gemini-2.5-pro", nil)
+	getW := httptest.NewRecorder()
+	handler.HandleGeminiGetModel(getW, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200: %s", getW.Code, getW.Body.String())
+	}
+	var gotModel models.GeminiModel
+	if err := json.Unmarshal(getW.Body.Bytes(), &gotModel); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+	if gotModel.Name != "models/gemini-2.5-pro" {
+		t.Errorf("Name = %q, want models/gemini-2.5-pro", gotModel.Name)
+	}
+
+	missingReq := httptest.NewRequest(http.MethodGet, "/v1beta/models/no-such-model", nil)
+	missingW := httptest.NewRecorder()
+	handler.HandleGeminiGetModel(missingW, missingReq)
+	if missingW.Code != http.StatusNotFound {
+		t.Fatalf("missing status = %d, want 404: %s", missingW.Code, missingW.Body.String())
+	}
+}
+
+func TestTranslateOpenAIToGeminiReasoningAndExtendedUsage(t *testing.T) {
+	oaiResp := &models.OpenAIResponse{
+		ID:    "chatcmpl-reason",
+		Model: "gemini-2.5-pro",
+		Choices: []models.OpenAIChoice{{
+			Index: 0,
+			Message: models.OpenAIMessage{
+				Role:             "assistant",
+				ReasoningContent: json.RawMessage(`"Step 1: check inputs"`),
+				Content:          json.RawMessage(`"Final answer"`),
+			},
+			FinishReason: strPtr("stop"),
+		}},
+		Usage: &models.OpenAIUsage{
+			PromptTokens:            100,
+			CompletionTokens:        40,
+			TotalTokens:             140,
+			PromptTokensDetails:     &models.OpenAIPromptTokensDetails{CachedTokens: 60},
+			CompletionTokensDetails: &models.OpenAICompletionTokensDetails{ReasoningTokens: 25},
+		},
+	}
+
+	got := TranslateOpenAIToGemini(oaiResp)
+	if len(got.Candidates) != 1 || got.Candidates[0].Content == nil || len(got.Candidates[0].Content.Parts) != 2 {
+		t.Fatalf("unexpected candidates: %#v", got.Candidates)
+	}
+	p0 := got.Candidates[0].Content.Parts[0]
+	if p0.Thought == nil || !*p0.Thought || derefString(p0.Text) != "Step 1: check inputs" {
+		t.Errorf("parts[0] = %#v, want thought part", p0)
+	}
+	p1 := got.Candidates[0].Content.Parts[1]
+	if p1.Thought != nil || derefString(p1.Text) != "Final answer" {
+		t.Errorf("parts[1] = %#v, want text part", p1)
+	}
+	if got.UsageMetadata == nil || got.UsageMetadata.CachedContentTokenCount != 60 || got.UsageMetadata.ThoughtsTokenCount != 25 {
+		t.Errorf("UsageMetadata = %#v, want cached=60 thoughts=25", got.UsageMetadata)
+	}
+}
+
+func TestStreamOpenAIToGeminiEmitsThoughtPartsAndExtendedUsage(t *testing.T) {
+	streamBody := strings.Join([]string{
+		`data: {"id":"c1","model":"gemini-2.5-pro","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Thinking..."},"finish_reason":null}]}`,
+		`data: {"id":"c1","model":"gemini-2.5-pro","choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":"stop"}]}`,
+		`data: {"id":"c1","model":"gemini-2.5-pro","choices":[],"usage":{"prompt_tokens":50,"completion_tokens":20,"total_tokens":70,"prompt_tokens_details":{"cached_tokens":30},"completion_tokens_details":{"reasoning_tokens":12}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n\n")
+
+	w := httptest.NewRecorder()
+	StreamOpenAIToGemini(w, io.NopCloser(strings.NewReader(streamBody)))
+
+	out := w.Body.String()
+	if !strings.Contains(out, `"thought":true`) || !strings.Contains(out, `"text":"Thinking..."`) {
+		t.Errorf("stream output missing thought frame: %s", out)
+	}
+	if !strings.Contains(out, `"text":"Done."`) {
+		t.Errorf("stream output missing text frame: %s", out)
+	}
+	if !strings.Contains(out, `"cachedContentTokenCount":30`) || !strings.Contains(out, `"thoughtsTokenCount":12`) {
+		t.Errorf("stream output missing extended usage metadata: %s", out)
+	}
+}
+
+func TestGeminiThinkingConfigBudgetAndLevelMapping(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{name: "level overrides budget", config: `{"thinkingLevel":"HIGH","thinkingBudget":512}`, want: "high"},
+		{name: "minimal level", config: `{"thinkingLevel":"MINIMAL"}`, want: "low"},
+		{name: "low budget", config: `{"thinkingBudget":1024}`, want: "low"},
+		{name: "medium budget", config: `{"thinkingBudget":8192}`, want: "medium"},
+		{name: "high budget", config: `{"thinkingBudget":24576}`, want: "high"},
+		{name: "zero budget omitted", config: `{"thinkingBudget":0}`, want: ""},
+		{name: "dynamic negative budget omitted", config: `{"thinkingBudget":-1}`, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &models.GeminiGenerateContentRequest{
+				Contents: []models.GeminiContent{{Role: "user", Parts: []models.GeminiPart{{Text: stringPtr("hi")}}}},
+				GenerationConfig: &models.GeminiGenerationConfig{
+					ThinkingConfig: json.RawMessage(tc.config),
+				},
+			}
+			got, err := TranslateGeminiToOpenAI(req, "gemini-2.5-pro", false)
+			if err != nil {
+				t.Fatalf("TranslateGeminiToOpenAI() error = %v", err)
+			}
+			if got.ReasoningEffort != tc.want {
+				t.Errorf("ReasoningEffort = %q, want %q", got.ReasoningEffort, tc.want)
+			}
+		})
+	}
+}
+
+func TestGeminiSSEKeepAliveWritesBlankFrames(t *testing.T) {
+	w := httptest.NewRecorder()
+	kw := startGeminiSSEKeepAlive(w, 15*time.Millisecond)
+	time.Sleep(55 * time.Millisecond)
+	kw.Close()
+
+	got := w.Body.String()
+	if !strings.Contains(got, "\n\n") {
+		t.Fatalf("keepalive body = %q, want blank SSE frame", got)
+	}
+	if strings.Contains(got, ":") {
+		t.Fatalf("keepalive body = %q, must not contain SSE comment lines", got)
+	}
+}

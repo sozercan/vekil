@@ -135,10 +135,23 @@ type GeminiCandidate struct {
 }
 
 type GeminiUsageMetadata struct {
-	PromptTokenCount     int                       `json:"promptTokenCount,omitempty"`
-	CandidatesTokenCount int                       `json:"candidatesTokenCount,omitempty"`
-	TotalTokenCount      int                       `json:"totalTokenCount,omitempty"`
-	PromptTokensDetails  []GeminiTokenCountDetails `json:"promptTokensDetails,omitempty"`
+	PromptTokenCount        int                       `json:"promptTokenCount,omitempty"`
+	CandidatesTokenCount    int                       `json:"candidatesTokenCount,omitempty"`
+	TotalTokenCount         int                       `json:"totalTokenCount,omitempty"`
+	CachedContentTokenCount int                       `json:"cachedContentTokenCount,omitempty"`
+	ThoughtsTokenCount      int                       `json:"thoughtsTokenCount,omitempty"`
+	PromptTokensDetails     []GeminiTokenCountDetails `json:"promptTokensDetails,omitempty"`
+}
+
+type GeminiModel struct {
+	Name                       string   `json:"name"`
+	DisplayName                string   `json:"displayName,omitempty"`
+	Description                string   `json:"description,omitempty"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods,omitempty"`
+}
+
+type GeminiModelListResponse struct {
+	Models []GeminiModel `json:"models"`
 }
 
 type GeminiTokenCountDetails struct {

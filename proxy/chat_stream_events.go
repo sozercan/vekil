@@ -455,6 +455,9 @@ func streamChatEventsToAnthropic(
 
 func streamChatEventsToGemini(w http.ResponseWriter, stream *chatStreamEventStream, callbackOptions ...chatStreamEventCallbacks) error {
 	setChatStreamSSEHeaders(w)
+	keepAlive := startGeminiSSEKeepAlive(w, geminiSSEKeepAliveInterval)
+	defer keepAlive.Close()
+	w = keepAlive
 	callbacks := selectChatStreamEventCallbacks(callbackOptions)
 	var aggregator *openAIResponseAggregator
 	if callbacks.OnFinal != nil {

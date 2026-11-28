@@ -32,6 +32,8 @@ type StreamOptions struct {
 type OpenAIMessage struct {
 	Role                string           `json:"role,omitempty"`
 	Content             json.RawMessage  `json:"content,omitempty"`
+	ReasoningContent    json.RawMessage  `json:"reasoning_content,omitempty"`
+	ReasoningText       json.RawMessage  `json:"reasoning_text,omitempty"`
 	Refusal             json.RawMessage  `json:"refusal,omitempty"`
 	Name                string           `json:"name,omitempty"`
 	ToolCalls           []OpenAIToolCall `json:"tool_calls,omitempty"`

@@ -9,9 +9,106 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/sozercan/vekil/models"
 )
+
+const geminiSSEKeepAliveInterval = 15 * time.Second
+
+type geminiSSEKeepAliveWriter struct {
+	w        http.ResponseWriter
+	mu       sync.Mutex
+	activity chan struct{}
+	stop     chan struct{}
+	done     chan struct{}
+	failed   bool
+}
+
+func startGeminiSSEKeepAlive(w http.ResponseWriter, interval time.Duration) *geminiSSEKeepAliveWriter {
+	if interval <= 0 {
+		return nil
+	}
+	kw := &geminiSSEKeepAliveWriter{
+		w:        w,
+		activity: make(chan struct{}, 1),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	go func() {
+		defer close(kw.done)
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-kw.stop:
+				return
+			case <-kw.activity:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(interval)
+			case <-timer.C:
+				kw.mu.Lock()
+				if !kw.failed {
+					if _, err := io.WriteString(kw.w, "\n\n"); err != nil {
+						kw.failed = true
+					} else if f, ok := kw.w.(http.Flusher); ok {
+						f.Flush()
+					}
+				}
+				kw.mu.Unlock()
+				timer.Reset(interval)
+			}
+		}
+	}()
+	return kw
+}
+
+func (kw *geminiSSEKeepAliveWriter) Header() http.Header {
+	return kw.w.Header()
+}
+
+func (kw *geminiSSEKeepAliveWriter) WriteHeader(statusCode int) {
+	kw.mu.Lock()
+	defer kw.mu.Unlock()
+	kw.w.WriteHeader(statusCode)
+}
+
+func (kw *geminiSSEKeepAliveWriter) Write(p []byte) (int, error) {
+	kw.mu.Lock()
+	defer kw.mu.Unlock()
+	n, err := kw.w.Write(p)
+	if err != nil {
+		kw.failed = true
+	} else {
+		select {
+		case kw.activity <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func (kw *geminiSSEKeepAliveWriter) Flush() {
+	kw.mu.Lock()
+	defer kw.mu.Unlock()
+	if f, ok := kw.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (kw *geminiSSEKeepAliveWriter) Close() {
+	if kw == nil {
+		return
+	}
+	close(kw.stop)
+	<-kw.done
+}
 
 type geminiStreamingToolCall struct {
 	ID        string
@@ -69,6 +166,9 @@ func streamOpenAIToGeminiWithLifecycle(
 	trackedWriter := &commitTrackingResponseWriter{ResponseWriter: w}
 	w = trackedWriter
 	setSSEHeaders(w)
+	keepAlive := startGeminiSSEKeepAlive(w, geminiSSEKeepAliveInterval)
+	defer keepAlive.Close()
+	w = keepAlive
 
 	state := newGeminiStreamState(w)
 	var aggregator *openAIResponseAggregator
@@ -200,6 +300,11 @@ func (s *geminiStreamState) consumeChunk(chunk models.OpenAIStreamChunk) bool {
 }
 
 func (s *geminiStreamState) consumeChoice(choice models.OpenAIStreamChoice) bool {
+	if thoughtText := extractOpenAIMessageReasoningText(choice.Delta); thoughtText != "" {
+		if !s.emitThought(thoughtText) {
+			return false
+		}
+	}
 	if choice.Delta.Content != nil {
 		var text string
 		if err := json.Unmarshal(choice.Delta.Content, &text); err == nil && text != "" {
@@ -226,6 +331,23 @@ func (s *geminiStreamState) consumeChoice(choice models.OpenAIStreamChoice) bool
 	}
 
 	return true
+}
+
+func (s *geminiStreamState) emitThought(text string) bool {
+	candidateIndex := 0
+	thought := true
+	return s.writeData(models.GeminiGenerateContentResponse{
+		Candidates: []models.GeminiCandidate{{
+			Content: &models.GeminiContent{
+				Role: "model",
+				Parts: []models.GeminiPart{{
+					Thought: &thought,
+					Text:    stringPtr(text),
+				}},
+			},
+			Index: &candidateIndex,
+		}},
+	})
 }
 
 func (s *geminiStreamState) emitText(text string) bool {
@@ -366,11 +488,7 @@ func (s *geminiStreamState) writeTail() bool {
 		}}
 	}
 	if s.storedUsage != nil {
-		response.UsageMetadata = &models.GeminiUsageMetadata{
-			PromptTokenCount:     s.storedUsage.PromptTokens,
-			CandidatesTokenCount: s.storedUsage.CompletionTokens,
-			TotalTokenCount:      s.storedUsage.TotalTokens,
-		}
+		response.UsageMetadata = buildGeminiUsageMetadata(s.storedUsage)
 	}
 
 	return s.writeData(response)
