@@ -18,12 +18,13 @@ import (
 const geminiSSEKeepAliveInterval = 15 * time.Second
 
 type geminiSSEKeepAliveWriter struct {
-	w        http.ResponseWriter
-	mu       sync.Mutex
-	activity chan struct{}
-	stop     chan struct{}
-	done     chan struct{}
-	failed   bool
+	w         http.ResponseWriter
+	mu        sync.Mutex
+	activity  chan struct{}
+	stop      chan struct{}
+	done      chan struct{}
+	committed bool
+	failed    bool
 }
 
 func startGeminiSSEKeepAlive(w http.ResponseWriter, interval time.Duration) *geminiSSEKeepAliveWriter {
@@ -55,6 +56,10 @@ func startGeminiSSEKeepAlive(w http.ResponseWriter, interval time.Duration) *gem
 			case <-timer.C:
 				kw.mu.Lock()
 				if !kw.failed {
+					if !kw.committed {
+						setSSEHeaders(kw.w)
+						kw.committed = true
+					}
 					if _, err := io.WriteString(kw.w, "\n\n"); err != nil {
 						kw.failed = true
 					} else if f, ok := kw.w.(http.Flusher); ok {
@@ -76,13 +81,26 @@ func (kw *geminiSSEKeepAliveWriter) Header() http.Header {
 func (kw *geminiSSEKeepAliveWriter) WriteHeader(statusCode int) {
 	kw.mu.Lock()
 	defer kw.mu.Unlock()
+	if !kw.committed {
+		setSSEHeaders(kw.w)
+		kw.committed = true
+	}
 	kw.w.WriteHeader(statusCode)
 }
 
 func (kw *geminiSSEKeepAliveWriter) Write(p []byte) (int, error) {
 	kw.mu.Lock()
 	defer kw.mu.Unlock()
-	n, err := kw.w.Write(p)
+	writer := kw.w
+	if !kw.committed {
+		header := writer.Header()
+		header.Set("Content-Type", "text/event-stream")
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("Cache-Control", "no-cache")
+		header.Set("Connection", "keep-alive")
+		kw.committed = true
+	}
+	n, err := writer.Write(p)
 	if err != nil {
 		kw.failed = true
 	} else {
@@ -97,6 +115,10 @@ func (kw *geminiSSEKeepAliveWriter) Write(p []byte) (int, error) {
 func (kw *geminiSSEKeepAliveWriter) Flush() {
 	kw.mu.Lock()
 	defer kw.mu.Unlock()
+	if !kw.committed {
+		setSSEHeaders(kw.w)
+		kw.committed = true
+	}
 	if f, ok := kw.w.(http.Flusher); ok {
 		f.Flush()
 	}
