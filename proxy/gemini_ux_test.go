@@ -269,3 +269,76 @@ func TestGeminiSSEKeepAliveWritesBlankFrames(t *testing.T) {
 		t.Fatalf("keepalive body = %q, must not contain SSE comment lines", got)
 	}
 }
+
+type failingKeepAliveResponseWriter struct {
+	header http.Header
+}
+
+func (w *failingKeepAliveResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *failingKeepAliveResponseWriter) WriteHeader(int) {}
+
+func (w *failingKeepAliveResponseWriter) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestGeminiSSEKeepAliveWriteFailureInvokesCallback(t *testing.T) {
+	failed := make(chan struct{}, 1)
+	kw := startGeminiSSEKeepAliveWithFailureCallback(&failingKeepAliveResponseWriter{}, 10*time.Millisecond, func() {
+		select {
+		case failed <- struct{}{}:
+		default:
+		}
+	})
+	defer kw.Close()
+
+	select {
+	case <-failed:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for keepalive write failure callback")
+	}
+	if !kw.Failed() {
+		t.Fatal("Failed() = false, want true")
+	}
+}
+
+func TestAddChatStreamChunkForToolCaptureDropsReasoningFields(t *testing.T) {
+	agg := newOpenAIResponseAggregator()
+	addChatStreamChunkForToolCapture(agg, models.OpenAIStreamChunk{
+		ID:    "c1",
+		Model: "gemini-2.5-pro",
+		Choices: []models.OpenAIStreamChoice{{
+			Index: 0,
+			Delta: models.OpenAIMessage{
+				Role:             "assistant",
+				ReasoningContent: json.RawMessage(`"internal thought"`),
+				ReasoningText:    json.RawMessage(`"alt thought"`),
+				Content:          json.RawMessage(`"visible text"`),
+				ToolCalls: []models.OpenAIToolCall{{
+					ID:   "call_1",
+					Type: "function",
+					Function: models.OpenAIFunctionCall{
+						Name:      "lookup",
+						Arguments: `{"q":"go"}`,
+					},
+				}},
+			},
+		}},
+	})
+	resp := agg.buildResponse()
+	if len(resp.Choices) != 1 {
+		t.Fatalf("len(Choices) = %d, want 1", len(resp.Choices))
+	}
+	msg := resp.Choices[0].Message
+	if len(msg.ReasoningContent) != 0 || len(msg.ReasoningText) != 0 || len(msg.Content) != 0 {
+		t.Fatalf("tool-capture message retained text/reasoning: %#v", msg)
+	}
+	if len(msg.ToolCalls) != 1 || msg.ToolCalls[0].Function.Name != "lookup" {
+		t.Fatalf("ToolCalls = %#v, want lookup", msg.ToolCalls)
+	}
+}

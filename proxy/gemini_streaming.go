@@ -18,25 +18,31 @@ import (
 const geminiSSEKeepAliveInterval = 15 * time.Second
 
 type geminiSSEKeepAliveWriter struct {
-	w         http.ResponseWriter
-	mu        sync.Mutex
-	activity  chan struct{}
-	stop      chan struct{}
-	stopOnce  sync.Once
-	done      chan struct{}
-	committed bool
-	failed    bool
+	w             http.ResponseWriter
+	mu            sync.Mutex
+	activity      chan struct{}
+	stop          chan struct{}
+	stopOnce      sync.Once
+	done          chan struct{}
+	committed     bool
+	failed        bool
+	onWriteFailed func()
 }
 
 func startGeminiSSEKeepAlive(w http.ResponseWriter, interval time.Duration) *geminiSSEKeepAliveWriter {
+	return startGeminiSSEKeepAliveWithFailureCallback(w, interval, nil)
+}
+
+func startGeminiSSEKeepAliveWithFailureCallback(w http.ResponseWriter, interval time.Duration, onWriteFailed func()) *geminiSSEKeepAliveWriter {
 	if interval <= 0 {
 		return nil
 	}
 	kw := &geminiSSEKeepAliveWriter{
-		w:        w,
-		activity: make(chan struct{}, 1),
-		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
+		w:             w,
+		activity:      make(chan struct{}, 1),
+		stop:          make(chan struct{}),
+		done:          make(chan struct{}),
+		onWriteFailed: onWriteFailed,
 	}
 	go func() {
 		defer close(kw.done)
@@ -56,6 +62,7 @@ func startGeminiSSEKeepAlive(w http.ResponseWriter, interval time.Duration) *gem
 				timer.Reset(interval)
 			case <-timer.C:
 				kw.mu.Lock()
+				writeFailed := false
 				if !kw.failed {
 					if !kw.committed {
 						setSSEHeaders(kw.w)
@@ -63,11 +70,18 @@ func startGeminiSSEKeepAlive(w http.ResponseWriter, interval time.Duration) *gem
 					}
 					if _, err := io.WriteString(kw.w, "\n\n"); err != nil {
 						kw.failed = true
+						writeFailed = true
 					} else if f, ok := kw.w.(http.Flusher); ok {
 						f.Flush()
 					}
 				}
 				kw.mu.Unlock()
+				if writeFailed {
+					if kw.onWriteFailed != nil {
+						kw.onWriteFailed()
+					}
+					return
+				}
 				timer.Reset(interval)
 			}
 		}
@@ -134,6 +148,15 @@ func (kw *geminiSSEKeepAliveWriter) Committed() bool {
 	return kw.committed
 }
 
+func (kw *geminiSSEKeepAliveWriter) Failed() bool {
+	if kw == nil {
+		return false
+	}
+	kw.mu.Lock()
+	defer kw.mu.Unlock()
+	return kw.failed
+}
+
 func (kw *geminiSSEKeepAliveWriter) Close() {
 	if kw == nil {
 		return
@@ -198,7 +221,9 @@ func streamOpenAIToGeminiWithLifecycle(
 ) {
 	defer func() { _ = body.Close() }()
 	setSSEHeaders(w)
-	keepAlive := startGeminiSSEKeepAlive(w, geminiSSEKeepAliveInterval)
+	keepAlive := startGeminiSSEKeepAliveWithFailureCallback(w, geminiSSEKeepAliveInterval, func() {
+		_ = body.Close()
+	})
 	defer keepAlive.Close()
 	w = keepAlive
 
@@ -232,6 +257,11 @@ func streamOpenAIToGeminiWithLifecycle(
 		return
 	}
 	if err != nil {
+		keepAlive.Close()
+		if keepAlive.Failed() {
+			state.clientWriteFailed = true
+			return
+		}
 		var streamErr *openAIStreamError
 		if errors.As(err, &streamErr) {
 			status := streamErr.httpStatus()
@@ -241,7 +271,6 @@ func streamOpenAIToGeminiWithLifecycle(
 			state.writeError(status, streamErr.Error())
 			return
 		}
-		keepAlive.Close()
 		committed := keepAlive.Committed()
 		if lifecycle.suppressTransportCancellation(committed) {
 			if committed && !state.clientWriteFailed {
@@ -257,6 +286,10 @@ func streamOpenAIToGeminiWithLifecycle(
 	}
 	if !sawDone {
 		keepAlive.Close()
+		if keepAlive.Failed() {
+			state.clientWriteFailed = true
+			return
+		}
 		committed := keepAlive.Committed()
 		if lifecycle.suppressTransportCancellation(committed) {
 			if committed && !state.clientWriteFailed {

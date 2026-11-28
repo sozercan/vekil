@@ -10,7 +10,10 @@ import (
 )
 
 func (h *ProxyHandler) HandleGeminiListModels(w http.ResponseWriter, r *http.Request) {
-	modelsList, err := h.listGeminiModels(r)
+	modelsList, handled, err := h.listGeminiModels(w, r)
+	if handled {
+		return
+	}
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -29,7 +32,10 @@ func (h *ProxyHandler) HandleGeminiGetModel(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	modelsList, err := h.listGeminiModels(r)
+	modelsList, handled, err := h.listGeminiModels(w, r)
+	if handled {
+		return
+	}
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -64,15 +70,21 @@ func parseGeminiModelGetPath(path string) (string, bool) {
 	return "", false
 }
 
-func (h *ProxyHandler) listGeminiModels(r *http.Request) ([]models.GeminiModel, error) {
+func (h *ProxyHandler) listGeminiModels(w http.ResponseWriter, r *http.Request) ([]models.GeminiModel, bool, error) {
 	ctx, cancel := h.newLifecycleUpstreamContext(modelsUpstreamTimeout)
 	defer cancel()
 
 	entry, hasEntry, err := h.ensureCanonicalModelsCacheEntry(ctx, r.Context())
 	if err != nil {
+		if r.Context().Err() != nil {
+			return nil, true, nil
+		}
+		if h.handleShutdownError(w, r, ctx, err) {
+			return nil, true, nil
+		}
 		if !hasEntry {
 			h.log.Error("upstream request failed", logger.F("endpoint", "gemini_models"), logger.Err(err))
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -84,7 +96,7 @@ func (h *ProxyHandler) listGeminiModels(r *http.Request) ([]models.GeminiModel, 
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(entry.body, &parsed); err != nil {
-		return []models.GeminiModel{}, nil
+		return []models.GeminiModel{}, false, nil
 	}
 
 	result := make([]models.GeminiModel, 0, len(parsed.Data))
@@ -111,7 +123,7 @@ func (h *ProxyHandler) listGeminiModels(r *http.Request) ([]models.GeminiModel, 
 			SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent", "countTokens"},
 		})
 	}
-	return result, nil
+	return result, false, nil
 }
 
 func (h *ProxyHandler) supportsGeminiGenerationModel(modelID string, supportedEndpoints []string) bool {
