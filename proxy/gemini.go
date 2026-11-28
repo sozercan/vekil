@@ -452,7 +452,7 @@ func translateGeminiToOpenAIWithOptions(req *models.GeminiGenerateContentRequest
 	}
 
 	if len(oaiReq.Tools) > 0 && !openAIToolChoiceIsNone(oaiReq.ToolChoice) {
-		parallelToolCalls := !(hasGoogleSearch && len(declaredNames) > 0)
+		parallelToolCalls := !hasGoogleSearch || len(declaredNames) == 0
 		oaiReq.ParallelToolCalls = &parallelToolCalls
 	}
 
