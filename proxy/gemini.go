@@ -1679,18 +1679,24 @@ func buildGeminiUsageMetadata(usage *models.OpenAIUsage) *models.GeminiUsageMeta
 	if usage == nil {
 		return nil
 	}
+	thoughtsTokens := 0
+	if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.ReasoningTokens > 0 {
+		thoughtsTokens = usage.CompletionTokensDetails.ReasoningTokens
+	} else if usage.ReasoningTokens > 0 {
+		thoughtsTokens = usage.ReasoningTokens
+	}
+	candidatesTokens := usage.CompletionTokens - thoughtsTokens
+	if candidatesTokens < 0 {
+		candidatesTokens = 0
+	}
 	meta := &models.GeminiUsageMetadata{
 		PromptTokenCount:     usage.PromptTokens,
-		CandidatesTokenCount: usage.CompletionTokens,
+		CandidatesTokenCount: candidatesTokens,
 		TotalTokenCount:      usage.TotalTokens,
+		ThoughtsTokenCount:   thoughtsTokens,
 	}
 	if usage.PromptTokensDetails != nil && usage.PromptTokensDetails.CachedTokens > 0 {
 		meta.CachedContentTokenCount = usage.PromptTokensDetails.CachedTokens
-	}
-	if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.ReasoningTokens > 0 {
-		meta.ThoughtsTokenCount = usage.CompletionTokensDetails.ReasoningTokens
-	} else if usage.ReasoningTokens > 0 {
-		meta.ThoughtsTokenCount = usage.ReasoningTokens
 	}
 	return meta
 }

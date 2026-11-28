@@ -78,8 +78,9 @@ func (h *ProxyHandler) listGeminiModels(r *http.Request) ([]models.GeminiModel, 
 
 	var parsed struct {
 		Data []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID                 string   `json:"id"`
+			Name               string   `json:"name"`
+			SupportedEndpoints []string `json:"supported_endpoints"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(entry.body, &parsed); err != nil {
@@ -90,6 +91,9 @@ func (h *ProxyHandler) listGeminiModels(r *http.Request) ([]models.GeminiModel, 
 	for _, item := range parsed.Data {
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
+			continue
+		}
+		if !h.supportsGeminiGenerationModel(id, item.SupportedEndpoints) {
 			continue
 		}
 		name := id
@@ -108,4 +112,24 @@ func (h *ProxyHandler) listGeminiModels(r *http.Request) ([]models.GeminiModel, 
 		})
 	}
 	return result, nil
+}
+
+func (h *ProxyHandler) supportsGeminiGenerationModel(modelID string, supportedEndpoints []string) bool {
+	if h != nil {
+		if ps := h.providerSetup(); ps != nil {
+			if entry, ok := ps.lookupPublicModelEntry(modelID); ok && entry != nil && entry.kind == publicEntryPolicy {
+				return false
+			}
+			if registry := ps.routeRegistry(); registry != nil && registry.publicEntries != nil {
+				if entry, ok := registry.publicEntries.lookupPolicyID(modelID); ok && entry != nil {
+					return false
+				}
+			}
+		}
+	}
+	if len(supportedEndpoints) == 0 {
+		return true
+	}
+	return supportsEndpoint(supportedEndpoints, providerEndpointChatCompletions) ||
+		supportsEndpoint(supportedEndpoints, providerEndpointResponses)
 }

@@ -22,6 +22,7 @@ type geminiSSEKeepAliveWriter struct {
 	mu        sync.Mutex
 	activity  chan struct{}
 	stop      chan struct{}
+	stopOnce  sync.Once
 	done      chan struct{}
 	committed bool
 	failed    bool
@@ -124,11 +125,22 @@ func (kw *geminiSSEKeepAliveWriter) Flush() {
 	}
 }
 
+func (kw *geminiSSEKeepAliveWriter) Committed() bool {
+	if kw == nil {
+		return false
+	}
+	kw.mu.Lock()
+	defer kw.mu.Unlock()
+	return kw.committed
+}
+
 func (kw *geminiSSEKeepAliveWriter) Close() {
 	if kw == nil {
 		return
 	}
-	close(kw.stop)
+	kw.stopOnce.Do(func() {
+		close(kw.stop)
+	})
 	<-kw.done
 }
 
@@ -185,8 +197,6 @@ func streamOpenAIToGeminiWithLifecycle(
 	onUsageCallbacks ...func(*models.OpenAIUsage),
 ) {
 	defer func() { _ = body.Close() }()
-	trackedWriter := &commitTrackingResponseWriter{ResponseWriter: w}
-	w = trackedWriter
 	setSSEHeaders(w)
 	keepAlive := startGeminiSSEKeepAlive(w, geminiSSEKeepAliveInterval)
 	defer keepAlive.Close()
@@ -231,8 +241,10 @@ func streamOpenAIToGeminiWithLifecycle(
 			state.writeError(status, streamErr.Error())
 			return
 		}
-		if lifecycle.suppressTransportCancellation(trackedWriter.committed) {
-			if trackedWriter.committed && !state.clientWriteFailed {
+		keepAlive.Close()
+		committed := keepAlive.Committed()
+		if lifecycle.suppressTransportCancellation(committed) {
+			if committed && !state.clientWriteFailed {
 				state.writeError(http.StatusServiceUnavailable, "server shutting down")
 			}
 			return
@@ -244,8 +256,10 @@ func streamOpenAIToGeminiWithLifecycle(
 		return
 	}
 	if !sawDone {
-		if lifecycle.suppressTransportCancellation(trackedWriter.committed) {
-			if trackedWriter.committed && !state.clientWriteFailed {
+		keepAlive.Close()
+		committed := keepAlive.Committed()
+		if lifecycle.suppressTransportCancellation(committed) {
+			if committed && !state.clientWriteFailed {
 				state.writeError(http.StatusServiceUnavailable, "server shutting down")
 			}
 			return

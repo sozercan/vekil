@@ -1955,14 +1955,18 @@ func (s *anthropicStreamState) finish() bool {
 }
 
 type aggregatedOpenAIChoice struct {
-	role              string
-	content           strings.Builder
-	contentPresent    bool
-	refusal           strings.Builder
-	refusalPresent    bool
-	toolCalls         map[int]*models.OpenAIToolCall
-	toolCallArguments map[int]*strings.Builder
-	finishReason      *string
+	role                    string
+	content                 strings.Builder
+	contentPresent          bool
+	reasoningContent        strings.Builder
+	reasoningContentPresent bool
+	reasoningText           strings.Builder
+	reasoningTextPresent    bool
+	refusal                 strings.Builder
+	refusalPresent          bool
+	toolCalls               map[int]*models.OpenAIToolCall
+	toolCallArguments       map[int]*strings.Builder
+	finishReason            *string
 }
 
 type openAIResponseBuildOptions struct {
@@ -2038,6 +2042,20 @@ func (a *openAIResponseAggregator) addChoice(choice models.OpenAIStreamChoice) {
 		aggChoice.role = choice.Delta.Role
 	}
 
+	if choice.Delta.ReasoningContent != nil && !bytes.Equal(bytes.TrimSpace(choice.Delta.ReasoningContent), []byte("null")) {
+		var reasoning string
+		if err := json.Unmarshal(choice.Delta.ReasoningContent, &reasoning); err == nil {
+			aggChoice.reasoningContentPresent = true
+			aggChoice.reasoningContent.WriteString(reasoning)
+		}
+	}
+	if choice.Delta.ReasoningText != nil && !bytes.Equal(bytes.TrimSpace(choice.Delta.ReasoningText), []byte("null")) {
+		var reasoning string
+		if err := json.Unmarshal(choice.Delta.ReasoningText, &reasoning); err == nil {
+			aggChoice.reasoningTextPresent = true
+			aggChoice.reasoningText.WriteString(reasoning)
+		}
+	}
 	if choice.Delta.Content != nil && !bytes.Equal(bytes.TrimSpace(choice.Delta.Content), []byte("null")) {
 		var text string
 		if err := json.Unmarshal(choice.Delta.Content, &text); err == nil {
@@ -2156,6 +2174,14 @@ func (a *openAIResponseAggregator) buildResponseWithOptions(options openAIRespon
 
 func (a *openAIResponseAggregator) buildMessage(choice *aggregatedOpenAIChoice, options openAIResponseBuildOptions) models.OpenAIMessage {
 	message := models.OpenAIMessage{Role: choice.role}
+	if choice.reasoningContentPresent {
+		reasoning, _ := json.Marshal(choice.reasoningContent.String())
+		message.ReasoningContent = reasoning
+	}
+	if choice.reasoningTextPresent {
+		reasoning, _ := json.Marshal(choice.reasoningText.String())
+		message.ReasoningText = reasoning
+	}
 	if choice.contentPresent {
 		content, _ := json.Marshal(choice.content.String())
 		message.Content = content
