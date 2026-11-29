@@ -928,6 +928,27 @@ func translateGeminiFunctionResponseParts(parts []models.GeminiFunctionResponseP
 	return textSegments, images, nil
 }
 
+func geminiDroppedNativeToolPaths(tools []models.GeminiTool) []string {
+	var paths []string
+	for toolIdx, tool := range tools {
+		for _, field := range []struct {
+			name string
+			raw  json.RawMessage
+		}{
+			{"urlContext", tool.URLContext},
+			{"codeExecution", tool.CodeExecution},
+			{"googleMaps", tool.GoogleMaps},
+			{"computerUse", tool.ComputerUse},
+			{"enterpriseWebSearch", tool.EnterpriseWebSearch},
+		} {
+			if hasRawJSON(field.raw) {
+				paths = append(paths, fmt.Sprintf("tools[%d].%s", toolIdx, field.name))
+			}
+		}
+	}
+	return paths
+}
+
 func translateGeminiTools(tools []models.GeminiTool, enableGoogleSearch bool) ([]models.OpenAITool, map[string]struct{}, bool, error) {
 	var translated []models.OpenAITool
 	declaredNames := make(map[string]struct{})
@@ -946,22 +967,6 @@ func translateGeminiTools(tools []models.GeminiTool, enableGoogleSearch bool) ([
 			}
 			hasGoogleSearch = true
 		}
-		if hasRawJSON(tool.URLContext) {
-			return nil, nil, false, unsupportedGemini("tools[%d].urlContext is not supported; Gemini native web tools cannot be translated to Copilot function calls", toolIdx)
-		}
-		if hasRawJSON(tool.CodeExecution) {
-			return nil, nil, false, unsupportedGemini("tools[%d].codeExecution is not supported; Gemini native execution tools cannot be translated to Copilot function calls", toolIdx)
-		}
-		if hasRawJSON(tool.GoogleMaps) {
-			return nil, nil, false, unsupportedGemini("tools[%d].googleMaps is not supported; Gemini native map tools cannot be translated to Copilot function calls", toolIdx)
-		}
-		if hasRawJSON(tool.ComputerUse) {
-			return nil, nil, false, unsupportedGemini("tools[%d].computerUse is not supported; Gemini native computer-use tools cannot be translated to Copilot function calls", toolIdx)
-		}
-		if hasRawJSON(tool.EnterpriseWebSearch) {
-			return nil, nil, false, unsupportedGemini("tools[%d].enterpriseWebSearch is not supported; Gemini native enterprise web search tools cannot be translated to Copilot function calls", toolIdx)
-		}
-
 		for declIdx, decl := range tool.FunctionDeclarations {
 			if strings.TrimSpace(decl.Name) == "" {
 				return nil, nil, false, invalidGeminiArgument("tools[%d].functionDeclarations[%d].name is required", toolIdx, declIdx)
