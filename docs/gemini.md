@@ -53,7 +53,7 @@ Supported subset:
 - `toolConfig.functionCallingConfig`
 - `generationConfig.temperature`, `topP`, `maxOutputTokens`, `stopSequences`
 - `generationConfig.mediaResolution` (`MEDIA_RESOLUTION_LOW` → `low`, `MEDIA_RESOLUTION_MEDIUM` → `auto`, `MEDIA_RESOLUTION_HIGH` → `high` on translated `image_url.detail`; `MEDIA_RESOLUTION_UNSPECIFIED` is a no-op)
-- `generationConfig.thinkingConfig.thinkingLevel` (`MINIMAL`/`LOW` → `low`, `MEDIUM` → `medium`, `HIGH` → `high` on `reasoning_effort`; `THINKING_LEVEL_UNSPECIFIED`, `includeThoughts`, and `thinkingBudget` are accepted and ignored)
+- `generationConfig.thinkingConfig.thinkingLevel` (`MINIMAL`/`LOW` → `low`, `MEDIUM` → `medium`, `HIGH` → `high`) and numeric `thinkingBudget` fallback (`1..1024` → `low`, `1025..8192` → `medium`, `>8192` → `high`; `<= 0` omitted) mapped to `reasoning_effort`
 - `generationConfig.responseMimeType`, `responseSchema`, `responseJsonSchema`
 - `generationConfig.presencePenalty`, `frequencyPenalty`, `seed`
 
@@ -62,7 +62,7 @@ Accepted but ignored because upstream has no equivalent:
 - `labels`, a string-to-string metadata map that Antigravity CLI sends; it is not forwarded upstream
 - `safetySettings`
 - `generationConfig.topK`
-- `generationConfig.thinkingConfig.includeThoughts` and `generationConfig.thinkingConfig.thinkingBudget`
+- `generationConfig.thinkingConfig.includeThoughts`
 - `generationConfig.responseModalities` when limited to `TEXT` / `MODALITY_UNSPECIFIED`
 - `generationConfig.responseLogprobs: false`
 
@@ -81,6 +81,10 @@ Validation failures (`400 INVALID_ARGUMENT`) include path/body model mismatches,
 
 `functionResponse.response` objects retain their JSON structure when translated for generic Gemini clients. For Gemini CLI requests, an exact one-field `{"output":"<text>"}` response is unwrapped to the text value; responses with metadata or non-string `output` values remain structured JSON.
 
+## `GET /v1beta/models`, `GET /v1beta/models/{model}`, `GET /models`, and `GET /models/{model}` (Gemini)
+
+The proxy exposes Gemini-format model discovery endpoints backed by its canonical `/v1/models` catalog (leaving `GET /v1/models` unchanged in OpenAI format). List responses return `{"models": [...]}` with `models/`-prefixed names and `supportedGenerationMethods` (`generateContent`, `streamGenerateContent`, `countTokens`). Individual lookups match with or without the `models/` prefix and return `404 NOT_FOUND` when unknown.
+
 ## `POST /v1beta/models/{model}:streamGenerateContent`, `POST /v1/models/{model}:streamGenerateContent`, and `POST /models/{model}:streamGenerateContent` (Gemini)
 
 `streamGenerateContent` uses the same request body, translation rules, and validation behavior as `generateContent`, but returns data-only SSE frames instead of a single JSON response.
@@ -88,10 +92,13 @@ Validation failures (`400 INVALID_ARGUMENT`) include path/body model mismatches,
 Streaming behavior:
 
 - each SSE `data:` frame contains a partial Gemini `GenerateContentResponse` payload
+- upstream reasoning deltas (`reasoning_content` / `reasoning_text`) are emitted as Gemini `candidates[].content.parts[]` with `thought: true`
+- HTTP `200` and the SSE headers are flushed as soon as the upstream stream is accepted, before any output, so clients with a response-header timeout don't time out while the model reasons or a tool call is buffered
 - text deltas are emitted as Gemini `candidates[].content.parts[].text` parts
 - tool calls are buffered across the upstream turn and emitted as Gemini `functionCall` parts in numeric index order when the turn completes
 - sparse upstream tool-call indices are ordered by their actual numeric keys without scanning missing indices; negative indices are rejected as malformed upstream data
-- a final frame can include Gemini `finishReason` and `usageMetadata`
+- blank SSE keepalive frames (`\n\n`) are emitted during extended silent stalls without using SSE comment lines
+- a final frame can include Gemini `finishReason` and `usageMetadata` (including `cachedContentTokenCount` and `thoughtsTokenCount` when reported upstream)
 
 After the SSE response has committed HTTP `200`, an upstream rate-limit frame is translated to a Gemini error frame with code `429` and status `RESOURCE_EXHAUSTED`; overload is translated to code `503` and status `UNAVAILABLE`. A truncated stream that ends before `[DONE]` produces code `502` and status `UNAVAILABLE`. The outer HTTP status remains the already-committed `200` in all three cases. When a non-streaming `generateContent` request is force-streamed upstream for tool-call reliability, the same failures are returned before the client response commits, so the HTTP status is respectively `429`, `503`, or `502`.
 

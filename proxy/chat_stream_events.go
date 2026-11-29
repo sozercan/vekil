@@ -251,6 +251,8 @@ func addChatStreamChunkForToolCapture(aggregator *openAIResponseAggregator, chun
 	for i := range toolOnly.Choices {
 		toolOnly.Choices[i].Delta.Content = nil
 		toolOnly.Choices[i].Delta.Refusal = nil
+		toolOnly.Choices[i].Delta.ReasoningContent = nil
+		toolOnly.Choices[i].Delta.ReasoningText = nil
 	}
 	aggregator.addChunk(toolOnly)
 }
@@ -455,12 +457,20 @@ func streamChatEventsToAnthropic(
 
 func streamChatEventsToGemini(w http.ResponseWriter, stream *chatStreamEventStream, callbackOptions ...chatStreamEventCallbacks) error {
 	setChatStreamSSEHeaders(w)
+	keepAlive := startGeminiSSEKeepAliveWithFailureCallback(w, geminiSSEKeepAliveInterval, func() {
+		if stream != nil {
+			stream.stop(errChatStreamClientWriteFailed)
+		}
+	})
+	defer keepAlive.Close()
+	w = keepAlive
 	callbacks := selectChatStreamEventCallbacks(callbackOptions)
 	var aggregator *openAIResponseAggregator
 	if callbacks.OnFinal != nil {
 		aggregator = newOpenAIResponseAggregator()
 	}
 	state := newGeminiStreamState(w)
+	state.commitHeaders()
 
 	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
 		if callbacks.OnCopilotUsage != nil && !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {

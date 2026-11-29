@@ -763,7 +763,7 @@ func (h *ProxyHandler) WriteShutdownServiceUnavailable(w http.ResponseWriter, r 
 	switch {
 	case path == "/v1/messages" || path == "/v1/messages/count_tokens":
 		writeAnthropicError(w, http.StatusServiceUnavailable, "overloaded_error", "server shutting down")
-	case isGeminiModelsPath(path):
+	case isGeminiModelsPath(path) || path == "/v1beta/models" || path == "/models":
 		writeGeminiError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "server shutting down")
 	default:
 		writeOpenAIError(w, http.StatusServiceUnavailable, "server shutting down", "service_unavailable")

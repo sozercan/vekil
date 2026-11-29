@@ -1337,7 +1337,6 @@ func translateGeminiThinkingConfig(raw json.RawMessage) (string, error) {
 		level := strings.ToLower(strings.TrimSpace(*config.ThinkingLevel))
 		switch level {
 		case "", "thinking_level_unspecified":
-			return "", nil
 		case "minimal":
 			return "low", nil
 		case "low", "medium", "high":
@@ -1347,7 +1346,24 @@ func translateGeminiThinkingConfig(raw json.RawMessage) (string, error) {
 		}
 	}
 
+	if config.ThinkingBudget != nil {
+		return mapGeminiThinkingBudgetToReasoningEffort(*config.ThinkingBudget), nil
+	}
+
 	return "", nil
+}
+
+func mapGeminiThinkingBudgetToReasoningEffort(budget int) string {
+	switch {
+	case budget <= 0:
+		return ""
+	case budget <= 1024:
+		return "low"
+	case budget <= 8192:
+		return "medium"
+	default:
+		return "high"
+	}
 }
 
 func geminiPartKind(part models.GeminiPart) (string, error) {
@@ -1601,11 +1617,7 @@ func TranslateOpenAIToGemini(resp *models.OpenAIResponse) *models.GeminiGenerate
 	}
 
 	if resp.Usage != nil {
-		result.UsageMetadata = &models.GeminiUsageMetadata{
-			PromptTokenCount:     resp.Usage.PromptTokens,
-			CandidatesTokenCount: resp.Usage.CompletionTokens,
-			TotalTokenCount:      resp.Usage.TotalTokens,
-		}
+		result.UsageMetadata = buildGeminiUsageMetadata(resp.Usage)
 	}
 
 	if len(resp.Choices) == 0 {
@@ -1619,6 +1631,13 @@ func TranslateOpenAIToGemini(resp *models.OpenAIResponse) *models.GeminiGenerate
 		Parts: []models.GeminiPart{},
 	}
 
+	if thoughtText := extractOpenAIMessageReasoningText(choice.Message); thoughtText != "" {
+		thought := true
+		content.Parts = append(content.Parts, models.GeminiPart{
+			Thought: &thought,
+			Text:    stringPtr(thoughtText),
+		})
+	}
 	if len(choice.Message.Content) > 0 {
 		var text string
 		if err := json.Unmarshal(choice.Message.Content, &text); err == nil {
@@ -1654,6 +1673,45 @@ func TranslateOpenAIToGemini(resp *models.OpenAIResponse) *models.GeminiGenerate
 	}}
 
 	return result
+}
+
+func buildGeminiUsageMetadata(usage *models.OpenAIUsage) *models.GeminiUsageMetadata {
+	if usage == nil {
+		return nil
+	}
+	thoughtsTokens := 0
+	if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.ReasoningTokens > 0 {
+		thoughtsTokens = usage.CompletionTokensDetails.ReasoningTokens
+	} else if usage.ReasoningTokens > 0 {
+		thoughtsTokens = usage.ReasoningTokens
+	}
+	candidatesTokens := usage.CompletionTokens - thoughtsTokens
+	if candidatesTokens < 0 {
+		candidatesTokens = 0
+	}
+	meta := &models.GeminiUsageMetadata{
+		PromptTokenCount:     usage.PromptTokens,
+		CandidatesTokenCount: candidatesTokens,
+		TotalTokenCount:      usage.TotalTokens,
+		ThoughtsTokenCount:   thoughtsTokens,
+	}
+	if usage.PromptTokensDetails != nil && usage.PromptTokensDetails.CachedTokens > 0 {
+		meta.CachedContentTokenCount = usage.PromptTokensDetails.CachedTokens
+	}
+	return meta
+}
+
+func extractOpenAIMessageReasoningText(msg models.OpenAIMessage) string {
+	for _, raw := range []json.RawMessage{msg.ReasoningContent, msg.ReasoningText} {
+		if len(raw) == 0 {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(raw, &text); err == nil && text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 func mapOpenAIFinishReasonToGemini(reason *string) string {
