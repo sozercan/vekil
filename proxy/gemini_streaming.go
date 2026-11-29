@@ -228,6 +228,7 @@ func streamOpenAIToGeminiWithLifecycle(
 	w = keepAlive
 
 	state := newGeminiStreamState(w)
+	state.commitHeaders()
 	var aggregator *openAIResponseAggregator
 	if onFinalResponse != nil {
 		aggregator = newOpenAIResponseAggregator()
@@ -351,6 +352,13 @@ func newGeminiStreamState(w http.ResponseWriter) *geminiStreamState {
 	return &geminiStreamState{
 		w:                 w,
 		bufferedToolCalls: make(map[int]*geminiStreamingToolCall),
+	}
+}
+
+func (s *geminiStreamState) commitHeaders() {
+	s.w.WriteHeader(http.StatusOK)
+	if f, ok := s.w.(http.Flusher); ok {
+		f.Flush()
 	}
 }
 

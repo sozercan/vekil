@@ -470,6 +470,7 @@ func streamChatEventsToGemini(w http.ResponseWriter, stream *chatStreamEventStre
 		aggregator = newOpenAIResponseAggregator()
 	}
 	state := newGeminiStreamState(w)
+	state.commitHeaders()
 
 	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
 		if callbacks.OnCopilotUsage != nil && !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {

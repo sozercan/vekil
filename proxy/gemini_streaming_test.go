@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -699,4 +700,114 @@ func TestAggregateGeminiStreamToResponseWithProgressReportsToolActivity(t *testi
 	if progress != upstreamProgressToolActivity {
 		t.Fatalf("progress = %q want %q", progress, upstreamProgressToolActivity)
 	}
+}
+
+type geminiCommitSignalWriter struct {
+	*httptest.ResponseRecorder
+	committed chan struct{}
+	once      sync.Once
+}
+
+func newGeminiCommitSignalWriter() *geminiCommitSignalWriter {
+	return &geminiCommitSignalWriter{ResponseRecorder: httptest.NewRecorder(), committed: make(chan struct{})}
+}
+
+func (w *geminiCommitSignalWriter) signal() { w.once.Do(func() { close(w.committed) }) }
+
+func (w *geminiCommitSignalWriter) Flush() {
+	w.ResponseRecorder.Flush()
+	w.signal()
+}
+
+func waitForGeminiCommit(t *testing.T, w *geminiCommitSignalWriter) {
+	t.Helper()
+	select {
+	case <-w.committed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Gemini stream did not commit response headers before upstream output")
+	}
+	if w.Code != http.StatusOK || !w.Flushed {
+		t.Fatalf("committed status = %d flushed = %v, want flushed 200", w.Code, w.Flushed)
+	}
+	if got := w.Header().Get("Content-Type"); got != "text/event-stream" {
+		t.Fatalf("Content-Type = %q, want text/event-stream", got)
+	}
+}
+
+func geminiBufferedToolCallChunks() []models.OpenAIStreamChunk {
+	toolIndex := 0
+	finishReason := "tool_calls"
+	return []models.OpenAIStreamChunk{{
+		ID: "chatcmpl-commit",
+		Choices: []models.OpenAIStreamChoice{{
+			Index: 0,
+			Delta: models.OpenAIMessage{ToolCalls: []models.OpenAIToolCall{{
+				ID:       "call_commit",
+				Type:     "function",
+				Index:    &toolIndex,
+				Function: models.OpenAIFunctionCall{Name: "write_file", Arguments: `{"path":"a.txt"}`},
+			}}},
+			FinishReason: &finishReason,
+		}},
+	}}
+}
+
+func assertGeminiFunctionCallFrame(t *testing.T, body string) {
+	t.Helper()
+	for _, frame := range parseGeminiSSEFrames(body) {
+		var response models.GeminiGenerateContentResponse
+		if err := json.Unmarshal([]byte(frame), &response); err != nil {
+			t.Fatalf("unmarshal frame %q: %v", frame, err)
+		}
+		for _, candidate := range response.Candidates {
+			if candidate.Content == nil {
+				continue
+			}
+			for _, part := range candidate.Content.Parts {
+				if part.FunctionCall != nil && part.FunctionCall.Name == "write_file" {
+					return
+				}
+			}
+		}
+	}
+	t.Fatalf("missing write_file functionCall frame:\n%s", body)
+}
+
+func TestStreamOpenAIToGeminiCommitsHeadersBeforeBufferedOutput(t *testing.T) {
+	upstreamReader, upstreamWriter := io.Pipe()
+	w := newGeminiCommitSignalWriter()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		StreamOpenAIToGemini(w, upstreamReader)
+	}()
+
+	waitForGeminiCommit(t, w)
+
+	body := buildOpenAIChatSSEBody(t, geminiBufferedToolCallChunks())
+	if _, err := io.Copy(upstreamWriter, body); err != nil {
+		t.Fatalf("write upstream stream: %v", err)
+	}
+	_ = upstreamWriter.Close()
+	<-done
+
+	assertGeminiFunctionCallFrame(t, w.Body.String())
+}
+
+func TestStreamChatEventsToGeminiCommitsHeadersBeforeBufferedOutput(t *testing.T) {
+	writer, stream := newChatStreamEventPipe(context.Background())
+	w := newGeminiCommitSignalWriter()
+	done := make(chan error, 1)
+	go func() { done <- streamChatEventsToGemini(w, stream) }()
+
+	waitForGeminiCommit(t, w)
+
+	if err := <-produceSuccessfulChatStream(writer, geminiBufferedToolCallChunks()); err != nil {
+		t.Fatalf("producer error = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("streamChatEventsToGemini() error = %v", err)
+	}
+
+	assertGeminiFunctionCallFrame(t, w.Body.String())
 }

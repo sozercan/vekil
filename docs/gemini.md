@@ -93,6 +93,7 @@ Streaming behavior:
 
 - each SSE `data:` frame contains a partial Gemini `GenerateContentResponse` payload
 - upstream reasoning deltas (`reasoning_content` / `reasoning_text`) are emitted as Gemini `candidates[].content.parts[]` with `thought: true`
+- HTTP `200` and the SSE headers are flushed as soon as the upstream stream is accepted, before any output, so clients with a response-header timeout don't time out while the model reasons or a tool call is buffered
 - text deltas are emitted as Gemini `candidates[].content.parts[].text` parts
 - tool calls are buffered across the upstream turn and emitted as Gemini `functionCall` parts in numeric index order when the turn completes
 - sparse upstream tool-call indices are ordered by their actual numeric keys without scanning missing indices; negative indices are rejected as malformed upstream data
