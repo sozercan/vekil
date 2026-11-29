@@ -225,10 +225,11 @@ func consumeChatStreamEvents(stream *chatStreamEventStream, onChunk func(models.
 }
 
 type chatStreamEventCallbacks struct {
-	DropUsage      bool
-	OnUsage        func(*models.OpenAIUsage)
-	OnCopilotUsage func(json.RawMessage)
-	OnFinal        func(*models.OpenAIResponse)
+	DropUsage        bool
+	OnUsage          func(*models.OpenAIUsage)
+	OnCopilotUsage   func(json.RawMessage)
+	OnFinal          func(*models.OpenAIResponse)
+	GeminiURLContext *models.GeminiURLContextMetadata
 }
 
 func selectChatStreamEventCallbacks(callbacks []chatStreamEventCallbacks) chatStreamEventCallbacks {
@@ -470,6 +471,7 @@ func streamChatEventsToGemini(w http.ResponseWriter, stream *chatStreamEventStre
 		aggregator = newOpenAIResponseAggregator()
 	}
 	state := newGeminiStreamState(w)
+	state.urlContext = callbacks.GeminiURLContext
 	state.commitHeaders()
 
 	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {

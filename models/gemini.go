@@ -129,10 +129,20 @@ type GeminiGenerateContentResponse struct {
 }
 
 type GeminiCandidate struct {
-	Content           *GeminiContent           `json:"content,omitempty"`
-	FinishReason      string                   `json:"finishReason,omitempty"`
-	Index             *int                     `json:"index,omitempty"`
-	GroundingMetadata *GeminiGroundingMetadata `json:"groundingMetadata,omitempty"`
+	Content            *GeminiContent            `json:"content,omitempty"`
+	FinishReason       string                    `json:"finishReason,omitempty"`
+	Index              *int                      `json:"index,omitempty"`
+	GroundingMetadata  *GeminiGroundingMetadata  `json:"groundingMetadata,omitempty"`
+	URLContextMetadata *GeminiURLContextMetadata `json:"urlContextMetadata,omitempty"`
+}
+
+type GeminiURLContextMetadata struct {
+	URLMetadata []GeminiURLMetadata `json:"urlMetadata"`
+}
+
+type GeminiURLMetadata struct {
+	RetrievedURL       string `json:"retrievedUrl"`
+	URLRetrievalStatus string `json:"urlRetrievalStatus"`
 }
 
 type GeminiGroundingMetadata struct {

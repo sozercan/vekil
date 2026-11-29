@@ -228,6 +228,7 @@ func streamOpenAIToGeminiWithLifecycle(
 	w = keepAlive
 
 	state := newGeminiStreamState(w)
+	state.urlContext = lifecycle.geminiURLContext
 	state.commitHeaders()
 	var aggregator *openAIResponseAggregator
 	if onFinalResponse != nil {
@@ -345,6 +346,7 @@ type geminiStreamState struct {
 	storedFinishReason    string
 	storedUsage           *models.OpenAIUsage
 	groundingQueries      []string
+	urlContext            *models.GeminiURLContextMetadata
 	upstreamProtocolError error
 	clientWriteFailed     bool
 }
@@ -553,12 +555,12 @@ func (s *geminiStreamState) flushToolCalls(terminal bool) bool {
 }
 
 func (s *geminiStreamState) writeTail() bool {
-	if s.storedFinishReason == "" && s.storedUsage == nil && len(s.groundingQueries) == 0 {
+	if s.storedFinishReason == "" && s.storedUsage == nil && len(s.groundingQueries) == 0 && s.urlContext == nil {
 		return true
 	}
 
 	response := models.GeminiGenerateContentResponse{}
-	if s.storedFinishReason != "" || len(s.groundingQueries) > 0 {
+	if s.storedFinishReason != "" || len(s.groundingQueries) > 0 || s.urlContext != nil {
 		candidateIndex := 0
 		candidate := models.GeminiCandidate{
 			Index: &candidateIndex,
@@ -571,6 +573,7 @@ func (s *geminiStreamState) writeTail() bool {
 				WebSearchQueries: append([]string(nil), s.groundingQueries...),
 			}
 		}
+		candidate.URLContextMetadata = s.urlContext
 		response.Candidates = []models.GeminiCandidate{candidate}
 	}
 	if s.storedUsage != nil {
