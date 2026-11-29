@@ -123,12 +123,14 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 	workingReq.Tools = append([]models.OpenAITool(nil), oaiReq.Tools...)
 
 	var (
-		totalUsage      *models.OpenAIUsage
-		lastHeaders     http.Header
-		executedQueries []string
-		finalResp       *models.OpenAIResponse
-		prevOperation   *routeOperation
-		headerWritten   bool
+		totalUsage        *models.OpenAIUsage
+		totalCopilotUsage copilotUsageTotals
+		hasCopilotUsage   bool
+		lastHeaders       http.Header
+		executedQueries   []string
+		finalResp         *models.OpenAIResponse
+		prevOperation     *routeOperation
+		headerWritten     bool
 	)
 	clientStream := newGeminiGoogleSearchClientStream(w, stream)
 
@@ -149,7 +151,7 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 			roundOp = prevOperation.newContinuationOperation(r.Context())
 		}
 
-		outcome := h.executeGeminiGoogleSearchRound(w, r, &roundReq, clientStream, roundOp, totalUsage, executedQueries, scope)
+		outcome := h.executeGeminiGoogleSearchRound(w, r, &roundReq, clientStream, roundOp, totalUsage, totalCopilotUsage, executedQueries, scope)
 		if outcome.operation != nil {
 			prevOperation = outcome.operation
 			if !headerWritten {
@@ -193,7 +195,13 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 		lastHeaders = outcome.headers
 		totalUsage = accumulateOpenAIUsage(totalUsage, oaiResp.Usage)
 		observeOpenAIUsage(r.Context(), totalUsage)
-		observeCopilotUsage(r.Context(), oaiResp.CopilotUsage)
+		if roundCopilot, ok := parseCopilotUsage(oaiResp.CopilotUsage); ok {
+			totalCopilotUsage.add(roundCopilot)
+			hasCopilotUsage = true
+			observeCopilotUsageTotals(r.Context(), totalCopilotUsage)
+		} else if hasCopilotUsage {
+			observeCopilotUsageTotals(r.Context(), totalCopilotUsage)
+		}
 
 		searchCalls, otherCalls := splitGeminiSyntheticWebSearchCalls(oaiResp)
 		if len(searchCalls) == 0 || round == geminiMaxWebSearchRounds {
@@ -308,6 +316,7 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 	clientStream *geminiGoogleSearchClientStream,
 	roundOp *routeOperation,
 	priorUsage *models.OpenAIUsage,
+	priorCopilotUsage copilotUsageTotals,
 	executedQueries []string,
 	scope string,
 ) (outcome geminiGoogleSearchRoundOutcome) {
@@ -388,7 +397,7 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 	}
 
 	if streaming {
-		return h.consumeGeminiGoogleSearchClientStreamRound(w, r, upstreamCtx, clientStream, routeOp, result, headers, priorUsage, executedQueries, scope)
+		return h.consumeGeminiGoogleSearchClientStreamRound(w, r, upstreamCtx, clientStream, routeOp, result, headers, priorUsage, priorCopilotUsage, executedQueries, scope)
 	}
 
 	if mode.forceUpstreamStream {
@@ -475,6 +484,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	result chatExecutionResult,
 	headers http.Header,
 	priorUsage *models.OpenAIUsage,
+	priorCopilotUsage copilotUsageTotals,
 	executedQueries []string,
 	scope string,
 ) geminiGoogleSearchRoundOutcome {
@@ -486,8 +496,23 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	var sawAnyToolCall bool
 	var roundUsage *models.OpenAIUsage
 	var roundCopilotUsage json.RawMessage
+	var roundCopilotTotals copilotUsageTotals
+	var hasRoundCopilotUsage bool
 	if clientStream.started() {
 		clientStream.state.groundingQueries = executedQueries
+	}
+
+	flushBufferedText := func() bool {
+		if len(bufferedText) == 0 {
+			return true
+		}
+		for _, text := range bufferedText {
+			if !clientStream.state.emitText(text) {
+				return false
+			}
+		}
+		bufferedText = nil
+		return true
 	}
 
 	startStreaming := func() bool {
@@ -496,25 +521,22 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
 		}
 		if clientStream.started() {
-			return true
+			return flushBufferedText()
 		}
 		mergeHeaderValues(w.Header(), convertedChatSafeHeaders(headers))
 		setSSEHeaders(tracked)
 		clientStream.state = newGeminiStreamState(tracked)
 		clientStream.state.groundingQueries = executedQueries
-		state := clientStream.state
-		for _, text := range bufferedText {
-			if !state.emitText(text) {
-				return false
-			}
-		}
-		bufferedText = nil
-		return true
+		return flushBufferedText()
 	}
 
 	handleChunk := func(chunk models.OpenAIStreamChunk) (bool, error) {
 		if !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
 			roundCopilotUsage = append(json.RawMessage(nil), chunk.CopilotUsage...)
+			if parsed, ok := parseCopilotUsage(chunk.CopilotUsage); ok {
+				roundCopilotTotals.merge(parsed)
+				hasRoundCopilotUsage = true
+			}
 		}
 		if chunk.Usage != nil {
 			roundUsage = chunk.Usage
@@ -620,7 +642,11 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	}
 
 	if streamErr != nil || !sawDone {
-		observeCopilotUsage(r.Context(), roundCopilotUsage)
+		if hasRoundCopilotUsage {
+			combinedCopilot := priorCopilotUsage
+			combinedCopilot.add(roundCopilotTotals)
+			observeCopilotUsageTotals(r.Context(), combinedCopilot)
+		}
 		if clientStream.started() {
 			if h.handleCanonicalChatStreamLifecycleError(w, r, upstreamCtx, tracked.committed, streamErr, clientStream.writeShutdown) {
 				return geminiGoogleSearchRoundOutcome{operation: routeOp, streamedToClient: true}
@@ -690,7 +716,15 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 		state := clientStream.state
 		finalUsage := accumulateOpenAIUsage(priorUsage, built.Usage)
 		observeOpenAIUsage(r.Context(), finalUsage)
-		observeCopilotUsage(r.Context(), built.CopilotUsage)
+		if hasRoundCopilotUsage {
+			combinedCopilot := priorCopilotUsage
+			combinedCopilot.add(roundCopilotTotals)
+			observeCopilotUsageTotals(r.Context(), combinedCopilot)
+		} else if parsed, ok := parseCopilotUsage(built.CopilotUsage); ok {
+			combinedCopilot := priorCopilotUsage
+			combinedCopilot.add(parsed)
+			observeCopilotUsageTotals(r.Context(), combinedCopilot)
+		}
 		if finalUsage != nil {
 			state.storedUsage = finalUsage
 		}
