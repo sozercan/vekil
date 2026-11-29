@@ -56,6 +56,61 @@ type geminiGoogleSearchRoundOutcome struct {
 	err              error
 }
 
+type geminiGoogleSearchClientStream struct {
+	tracked *commitTrackingResponseWriter
+	state   *geminiStreamState
+}
+
+func newGeminiGoogleSearchClientStream(w http.ResponseWriter, stream bool) *geminiGoogleSearchClientStream {
+	if !stream {
+		return nil
+	}
+	return &geminiGoogleSearchClientStream{tracked: &commitTrackingResponseWriter{ResponseWriter: w}}
+}
+
+func (s *geminiGoogleSearchClientStream) started() bool {
+	return s != nil && s.state != nil
+}
+
+func (s *geminiGoogleSearchClientStream) writeShutdown() {
+	_ = writeGeminiSSEData(s.tracked, models.GeminiErrorResponse{
+		Error: models.GeminiError{
+			Code:    http.StatusServiceUnavailable,
+			Message: "server shutting down",
+			Status:  "UNAVAILABLE",
+		},
+	})
+}
+
+func (s *geminiGoogleSearchClientStream) discardRoundToolCalls() {
+	s.state.bufferedToolCalls = make(map[int]*geminiStreamingToolCall)
+	s.state.storedFinishReason = ""
+}
+
+func (h *ProxyHandler) writeGeminiGoogleSearchStartedStreamFailure(r *http.Request, clientStream *geminiGoogleSearchClientStream, outcome geminiGoogleSearchRoundOutcome, priorUsage *models.OpenAIUsage) {
+	if errors.Is(outcome.err, errProxyLifecycleShutdown) && h.ShuttingDown() {
+		suppressRequestStats(r.Context())
+		clientStream.writeShutdown()
+		return
+	}
+	status := outcome.statusCode
+	message := outcome.err.Error()
+	var executionErr *chatExecutionError
+	if errors.As(outcome.err, &executionErr) {
+		observeChatExecutionError(r.Context(), executionErr)
+		if priorUsage != nil || executionErr.Usage != nil {
+			observeOpenAIUsage(r.Context(), accumulateOpenAIUsage(priorUsage, executionErr.Usage))
+		}
+		status = chatStreamErrorStatus(executionErr)
+		message = chatStreamErrorMessage(executionErr)
+	}
+	if status <= 0 {
+		status = http.StatusBadGateway
+	}
+	observeResponseFailureStatus(r.Context(), status)
+	clientStream.state.writeError(status, message)
+}
+
 func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -75,6 +130,7 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 		prevOperation   *routeOperation
 		headerWritten   bool
 	)
+	clientStream := newGeminiGoogleSearchClientStream(w, stream)
 
 	for round := 0; round <= geminiMaxWebSearchRounds; round++ {
 		roundReq := workingReq
@@ -93,7 +149,7 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 			roundOp = prevOperation.newContinuationOperation(r.Context())
 		}
 
-		outcome := h.executeGeminiGoogleSearchRound(w, r, &roundReq, stream, roundOp, totalUsage, executedQueries, scope)
+		outcome := h.executeGeminiGoogleSearchRound(w, r, &roundReq, clientStream, roundOp, totalUsage, executedQueries, scope)
 		if outcome.operation != nil {
 			prevOperation = outcome.operation
 			if !headerWritten {
@@ -105,6 +161,10 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 			return
 		}
 		if outcome.err != nil {
+			if clientStream.started() {
+				h.writeGeminiGoogleSearchStartedStreamFailure(r, clientStream, outcome, totalUsage)
+				return
+			}
 			if h.handleShutdownError(w, r, nil, outcome.err) {
 				return
 			}
@@ -181,6 +241,29 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 		observeOpenAIUsage(r.Context(), totalUsage)
 	}
 
+	if clientStream.started() {
+		state := clientStream.state
+		state.groundingQueries = executedQueries
+		state.storedUsage = totalUsage
+		if state.storedFinishReason == "" && len(finalResp.Choices) > 0 && finalResp.Choices[0].FinishReason != nil {
+			state.storedFinishReason = *finalResp.Choices[0].FinishReason
+		}
+		_, clientCalls := splitGeminiSyntheticWebSearchCalls(finalResp)
+		indexedCalls := make([]models.OpenAIToolCall, len(clientCalls))
+		for i, call := range clientCalls {
+			index := i
+			call.Index = &index
+			indexedCalls[i] = call
+		}
+		if len(indexedCalls) > 0 && !state.consumeToolCalls(indexedCalls) {
+			return
+		}
+		if state.finish() {
+			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), finalResp, h.toolContexts, scope, false)
+		}
+		return
+	}
+
 	h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), finalResp, h.toolContexts, scope, false)
 	mergeHeaderValues(w.Header(), convertedChatSafeHeaders(lastHeaders))
 
@@ -222,15 +305,16 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 	w http.ResponseWriter,
 	r *http.Request,
 	roundReq *models.OpenAIRequest,
-	clientStream bool,
+	clientStream *geminiGoogleSearchClientStream,
 	roundOp *routeOperation,
 	priorUsage *models.OpenAIUsage,
 	executedQueries []string,
 	scope string,
-) geminiGoogleSearchRoundOutcome {
+) (outcome geminiGoogleSearchRoundOutcome) {
+	streaming := clientStream != nil
 	reqCopy := *roundReq
-	forceStream := !clientStream && len(reqCopy.Tools) > 0 && !openAIToolChoiceIsNone(reqCopy.ToolChoice)
-	wantStream := clientStream || forceStream
+	forceStream := !streaming && len(reqCopy.Tools) > 0 && !openAIToolChoiceIsNone(reqCopy.ToolChoice)
+	wantStream := streaming || forceStream
 	if wantStream {
 		streamFlag := true
 		reqCopy.Stream = &streamFlag
@@ -251,6 +335,7 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 
 	upstreamCtx, upstreamCancel := h.newInferenceUpstreamContextFrom(r.Context(), wantStream)
 	defer upstreamCancel()
+	defer func() { outcome.err = normalizeGeminiGoogleSearchRoundError(upstreamCtx, outcome.err) }()
 	if roundOp != nil {
 		upstreamCtx = withRouteOperation(upstreamCtx, roundOp)
 	}
@@ -260,7 +345,7 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 	}
 
 	mode := chatCompletionsMode{
-		clientRequestedStream: clientStream,
+		clientRequestedStream: streaming,
 		forceUpstreamStream:   forceStream,
 		injectedStreamUsage:   wantStream,
 	}
@@ -302,8 +387,8 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 		}
 	}
 
-	if clientStream {
-		return h.consumeGeminiGoogleSearchClientStreamRound(w, r, upstreamCtx, routeOp, result, headers, priorUsage, executedQueries, scope)
+	if streaming {
+		return h.consumeGeminiGoogleSearchClientStreamRound(w, r, upstreamCtx, clientStream, routeOp, result, headers, priorUsage, executedQueries, scope)
 	}
 
 	if mode.forceUpstreamStream {
@@ -385,6 +470,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	w http.ResponseWriter,
 	r *http.Request,
 	upstreamCtx context.Context,
+	clientStream *geminiGoogleSearchClientStream,
 	routeOp *routeOperation,
 	result chatExecutionResult,
 	headers http.Header,
@@ -393,25 +479,30 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	scope string,
 ) geminiGoogleSearchRoundOutcome {
 	aggregator := newOpenAIResponseAggregator()
-	tracked := &commitTrackingResponseWriter{ResponseWriter: w}
-	var state *geminiStreamState
-	var startedStreaming bool
+	tracked := clientStream.tracked
+	var roundCommitted bool
 	var bufferedText []string
 	var sawSyntheticSearch bool
 	var sawAnyToolCall bool
 	var roundUsage *models.OpenAIUsage
 	var roundCopilotUsage json.RawMessage
+	if clientStream.started() {
+		clientStream.state.groundingQueries = executedQueries
+	}
 
 	startStreaming := func() bool {
-		if startedStreaming {
+		if !roundCommitted {
+			roundCommitted = true
+			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
+		}
+		if clientStream.started() {
 			return true
 		}
-		startedStreaming = true
-		markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
 		mergeHeaderValues(w.Header(), convertedChatSafeHeaders(headers))
 		setSSEHeaders(tracked)
-		state = newGeminiStreamState(tracked)
-		state.groundingQueries = executedQueries
+		clientStream.state = newGeminiStreamState(tracked)
+		clientStream.state.groundingQueries = executedQueries
+		state := clientStream.state
 		for _, text := range bufferedText {
 			if !state.emitText(text) {
 				return false
@@ -453,7 +544,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 						if !startStreaming() {
 							return false, errChatStreamClientWriteFailed
 						}
-						if !state.emitText(text) {
+						if !clientStream.state.emitText(text) {
 							return false, errChatStreamClientWriteFailed
 						}
 					} else {
@@ -468,7 +559,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 						if !startStreaming() {
 							return false, errChatStreamClientWriteFailed
 						}
-						if !state.emitText(refusal) {
+						if !clientStream.state.emitText(refusal) {
 							return false, errChatStreamClientWriteFailed
 						}
 					} else {
@@ -476,13 +567,13 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 					}
 				}
 			}
-			if startedStreaming && choice.FinishReason != nil {
-				state.storedFinishReason = *choice.FinishReason
+			if clientStream.started() && choice.FinishReason != nil {
+				clientStream.state.storedFinishReason = *choice.FinishReason
 			}
-			if startedStreaming && len(choice.Delta.ToolCalls) > 0 {
-				if !state.consumeToolCalls(choice.Delta.ToolCalls) {
-					if state.upstreamProtocolError != nil {
-						return false, state.upstreamProtocolError
+			if clientStream.started() && len(choice.Delta.ToolCalls) > 0 {
+				if !clientStream.state.consumeToolCalls(choice.Delta.ToolCalls) {
+					if clientStream.state.upstreamProtocolError != nil {
+						return false, clientStream.state.upstreamProtocolError
 					}
 					return false, errChatStreamClientWriteFailed
 				}
@@ -529,16 +620,9 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	}
 
 	if streamErr != nil || !sawDone {
-		if startedStreaming {
-			if h.handleCanonicalChatStreamLifecycleError(w, r, upstreamCtx, tracked.committed, streamErr, func() {
-				_ = writeGeminiSSEData(tracked, models.GeminiErrorResponse{
-					Error: models.GeminiError{
-						Code:    http.StatusServiceUnavailable,
-						Message: "server shutting down",
-						Status:  "UNAVAILABLE",
-					},
-				})
-			}) {
+		observeCopilotUsage(r.Context(), roundCopilotUsage)
+		if clientStream.started() {
+			if h.handleCanonicalChatStreamLifecycleError(w, r, upstreamCtx, tracked.committed, streamErr, clientStream.writeShutdown) {
 				return geminiGoogleSearchRoundOutcome{operation: routeOp, streamedToClient: true}
 			}
 			if errors.Is(streamErr, errChatStreamClientWriteFailed) {
@@ -560,7 +644,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 				message = streamErr.Error()
 			}
 			observeResponseFailureStatus(r.Context(), status)
-			state.writeError(status, message)
+			clientStream.state.writeError(status, message)
 			return geminiGoogleSearchRoundOutcome{operation: routeOp, streamedToClient: true}
 		}
 
@@ -592,11 +676,18 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 	}
 
 	searchCalls, _ := splitGeminiSyntheticWebSearchCalls(built)
-	if len(searchCalls) > 0 && !startedStreaming {
+	if len(searchCalls) > 0 {
+		if clientStream.started() {
+			clientStream.discardRoundToolCalls()
+		}
 		return geminiGoogleSearchRoundOutcome{response: built, headers: headers, operation: routeOp}
 	}
 
-	if startedStreaming {
+	if clientStream.started() {
+		if !startStreaming() {
+			return geminiGoogleSearchRoundOutcome{operation: routeOp, streamedToClient: true}
+		}
+		state := clientStream.state
 		finalUsage := accumulateOpenAIUsage(priorUsage, built.Usage)
 		observeOpenAIUsage(r.Context(), finalUsage)
 		observeCopilotUsage(r.Context(), built.CopilotUsage)
@@ -692,13 +783,42 @@ func accumulateOpenAIUsage(total, next *models.OpenAIUsage) *models.OpenAIUsage 
 		return total
 	}
 	if total == nil {
-		copied := *next
-		return &copied
+		total = &models.OpenAIUsage{}
 	}
 	merged := *total
 	merged.PromptTokens += next.PromptTokens
 	merged.CompletionTokens += next.CompletionTokens
 	merged.TotalTokens += next.TotalTokens
 	merged.ReasoningTokens += next.ReasoningTokens
+	if total.PromptTokensDetails != nil || next.PromptTokensDetails != nil {
+		details := models.OpenAIPromptTokensDetails{}
+		if total.PromptTokensDetails != nil {
+			details.CachedTokens = total.PromptTokensDetails.CachedTokens
+		}
+		if next.PromptTokensDetails != nil {
+			details.CachedTokens += next.PromptTokensDetails.CachedTokens
+		}
+		merged.PromptTokensDetails = &details
+	}
+	if total.CompletionTokensDetails != nil || next.CompletionTokensDetails != nil {
+		details := models.OpenAICompletionTokensDetails{}
+		if total.CompletionTokensDetails != nil {
+			details.ReasoningTokens = total.CompletionTokensDetails.ReasoningTokens
+		}
+		if next.CompletionTokensDetails != nil {
+			details.ReasoningTokens += next.CompletionTokensDetails.ReasoningTokens
+		}
+		merged.CompletionTokensDetails = &details
+	}
 	return &merged
+}
+
+func normalizeGeminiGoogleSearchRoundError(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, errProxyLifecycleShutdown) {
+		return err
+	}
+	if ctx != nil && errors.Is(context.Cause(ctx), errProxyLifecycleShutdown) && contextTerminationMatches(ctx, err) {
+		return errProxyLifecycleShutdown
+	}
+	return err
 }

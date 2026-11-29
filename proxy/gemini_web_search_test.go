@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -506,5 +508,268 @@ func TestHandleGeminiGoogleSearchMixedToolCallsContinueInsteadOfDropping(t *test
 	}
 	if !strings.Contains(w.Body.String(), `"name":"get_time"`) || !strings.Contains(w.Body.String(), `"webSearchQueries":["weather"]`) {
 		t.Errorf("body = %s, want client functionCall and webSearchQueries", w.Body.String())
+	}
+}
+
+func TestHandleGeminiGoogleSearchStreamingTextBeforeSearchRunsSearch(t *testing.T) {
+	fakeMCP := &fakeGitHubMCP{
+		t:          t,
+		tools:      []string{"web_search"},
+		callResult: `{"content":[{"type":"text","text":"Result from Bing"}]}`,
+	}
+	var mu sync.Mutex
+	round := 0
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/" {
+			fakeMCP.ServeHTTP(w, r)
+			return
+		}
+		mu.Lock()
+		round++
+		current := round
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if current == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Let me search that. \"},\"finish_reason\":null}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"__vekil_google_search\",\"arguments\":\"{\\\"query\\\":\\\"vekil\\\"}\"}}]},\"finish_reason\":null}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Grounded answer.\"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c2\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search vekil"}]}],
+		"tools": [{"googleSearch": {}}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	rounds := round
+	mu.Unlock()
+	if rounds != 2 {
+		t.Fatalf("upstream chat rounds = %d, want 2 (search must run after streamed preamble)", rounds)
+	}
+	body := w.Body.String()
+	if strings.Count(body, "Let me search that. ") != 1 || !strings.Contains(body, "Grounded answer.") {
+		t.Fatalf("stream body = %s, want preamble once followed by grounded answer", body)
+	}
+	if !strings.Contains(body, `"webSearchQueries":["vekil"]`) {
+		t.Fatalf("stream body = %s, want webSearchQueries", body)
+	}
+	if strings.Contains(body, geminiSyntheticWebSearchToolName) || strings.Contains(body, "functionCall") {
+		t.Fatalf("stream body leaked synthetic search call: %s", body)
+	}
+	if got := strings.Count(body, `"finishReason"`); got != 1 {
+		t.Fatalf("finishReason frames = %d, want 1: %s", got, body)
+	}
+}
+
+func TestHandleGeminiGoogleSearchStreamingFailureKeepsCopilotUsage(t *testing.T) {
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[],\"copilot_usage\":{\"total_nano_aiu\":27,\"compute_units\":2}}\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search vekil"}]}],
+		"tools": [{"googleSearch": {}}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	ctx, summary := WithRequestSummary(req.Context())
+	req = req.WithContext(ctx)
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code == http.StatusOK && !strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("status = %d body = %s, want a failure for a stream without [DONE]", w.Code, w.Body.String())
+	}
+	if summary.copilotUsage.TotalNanoAIU != 27 || summary.copilotUsage.ComputeUnits != 2 {
+		t.Fatalf("copilot usage = %#v, want reported accounting kept on failure", summary.copilotUsage)
+	}
+}
+
+func TestAccumulateOpenAIUsageSumsNestedDetails(t *testing.T) {
+	first := &models.OpenAIUsage{
+		PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15,
+		PromptTokensDetails:     &models.OpenAIPromptTokensDetails{CachedTokens: 4},
+		CompletionTokensDetails: &models.OpenAICompletionTokensDetails{ReasoningTokens: 2},
+	}
+	second := &models.OpenAIUsage{
+		PromptTokens: 20, CompletionTokens: 7, TotalTokens: 27,
+		PromptTokensDetails:     &models.OpenAIPromptTokensDetails{CachedTokens: 6},
+		CompletionTokensDetails: &models.OpenAICompletionTokensDetails{ReasoningTokens: 3},
+	}
+
+	total := accumulateOpenAIUsage(accumulateOpenAIUsage(nil, first), second)
+
+	if total.PromptTokens != 30 || total.CompletionTokens != 12 || total.TotalTokens != 42 {
+		t.Fatalf("totals = %+v, want 30/12/42", total)
+	}
+	if total.PromptTokensDetails == nil || total.PromptTokensDetails.CachedTokens != 10 {
+		t.Fatalf("cached tokens = %+v, want 10", total.PromptTokensDetails)
+	}
+	if total.CompletionTokensDetails == nil || total.CompletionTokensDetails.ReasoningTokens != 5 {
+		t.Fatalf("reasoning tokens = %+v, want 5", total.CompletionTokensDetails)
+	}
+	if first.PromptTokensDetails.CachedTokens != 4 || first.CompletionTokensDetails.ReasoningTokens != 2 ||
+		second.PromptTokensDetails.CachedTokens != 6 || second.CompletionTokensDetails.ReasoningTokens != 3 {
+		t.Fatalf("inputs were modified: first=%+v second=%+v", first, second)
+	}
+	onlySecond := accumulateOpenAIUsage(&models.OpenAIUsage{PromptTokens: 1}, second)
+	if onlySecond.PromptTokensDetails == second.PromptTokensDetails || onlySecond.PromptTokensDetails.CachedTokens != 6 {
+		t.Fatalf("details = %+v, want a fresh copy of the later round's details", onlySecond.PromptTokensDetails)
+	}
+}
+
+func TestNormalizeGeminiGoogleSearchRoundErrorMapsLifecycleShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	if got := normalizeGeminiGoogleSearchRoundError(ctx, context.Canceled); got != context.Canceled {
+		t.Fatalf("live context error = %v, want unchanged", got)
+	}
+	cancel(errProxyLifecycleShutdown)
+	if got := normalizeGeminiGoogleSearchRoundError(ctx, context.Canceled); !errors.Is(got, errProxyLifecycleShutdown) {
+		t.Fatalf("shutdown error = %v, want errProxyLifecycleShutdown", got)
+	}
+	other := errors.New("boom")
+	if got := normalizeGeminiGoogleSearchRoundError(ctx, other); got != other {
+		t.Fatalf("unrelated error = %v, want unchanged", got)
+	}
+
+	clientCtx, clientCancel := context.WithCancel(context.Background())
+	clientCancel()
+	if got := normalizeGeminiGoogleSearchRoundError(clientCtx, context.Canceled); errors.Is(got, errProxyLifecycleShutdown) {
+		t.Fatalf("client cancellation = %v, must not be treated as shutdown", got)
+	}
+}
+
+func TestHandleGeminiGoogleSearchStreamingContinuationFailureUsesSSEError(t *testing.T) {
+	fakeMCP := &fakeGitHubMCP{
+		t:          t,
+		tools:      []string{"web_search"},
+		callResult: `{"content":[{"type":"text","text":"Result from Bing"}]}`,
+	}
+	var mu sync.Mutex
+	round := 0
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/" {
+			fakeMCP.ServeHTTP(w, r)
+			return
+		}
+		mu.Lock()
+		round++
+		current := round
+		mu.Unlock()
+		if current > 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"continuation rejected","type":"invalid_request_error"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Let me search that. \"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"__vekil_google_search\",\"arguments\":\"{\\\"query\\\":\\\"vekil\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search vekil"}]}],
+		"tools": [{"googleSearch": {}}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want committed 200: %s", w.Code, w.Body.String())
+	}
+	frames := parseGeminiSSEFrames(w.Body.String())
+	if len(frames) != 2 || !strings.Contains(frames[0], "Let me search that. ") {
+		t.Fatalf("frames = %#v, want preamble then error frame\nraw:\n%s", frames, w.Body.String())
+	}
+	var errResp models.GeminiErrorResponse
+	if err := json.Unmarshal([]byte(frames[1]), &errResp); err != nil {
+		t.Fatalf("unmarshal error frame: %v", err)
+	}
+	if errResp.Error.Code != http.StatusBadRequest || !strings.Contains(errResp.Error.Message, "continuation rejected") {
+		t.Fatalf("error frame = %#v, want 400 continuation rejected", errResp.Error)
+	}
+}
+
+func TestHandleGeminiGoogleSearchStreamingExhaustedRoundsKeepClientCallsAfterPreamble(t *testing.T) {
+	fakeMCP := &fakeGitHubMCP{
+		t:          t,
+		tools:      []string{"web_search"},
+		callResult: `{"content":[{"type":"text","text":"Result from Bing"}]}`,
+	}
+	var mu sync.Mutex
+	round := 0
+	searchCall := "data: {\"id\":\"c\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":%d,\"id\":\"call_s%d\",\"type\":\"function\",\"function\":{\"name\":\"__vekil_google_search\",\"arguments\":\"{\\\"query\\\":\\\"vekil\\\"}\"}}]},\"finish_reason\":null}]}\n\n"
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/" {
+			fakeMCP.ServeHTTP(w, r)
+			return
+		}
+		mu.Lock()
+		round++
+		current := round
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if current == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Let me search that. \"},\"finish_reason\":null}]}\n\n")
+		}
+		if current == geminiMaxWebSearchRounds+1 {
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"c\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_lookup\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"id\\\":\\\"42\\\"}\"}}]},\"finish_reason\":null}]}\n\n")
+			_, _ = fmt.Fprintf(w, searchCall, 1, current)
+		} else {
+			_, _ = fmt.Fprintf(w, searchCall, 0, current)
+		}
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"c\",\"model\":\"gemini-2.5-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	reqBody := `{
+		"contents": [{"role": "user", "parts": [{"text": "Search vekil"}]}],
+		"tools": [{"googleSearch": {}}, {"functionDeclarations": [{"name": "lookup", "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}]}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", strings.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	handler.HandleGeminiModels(w, req)
+
+	mu.Lock()
+	rounds := round
+	mu.Unlock()
+	if rounds != geminiMaxWebSearchRounds+1 {
+		t.Fatalf("upstream chat rounds = %d, want %d", rounds, geminiMaxWebSearchRounds+1)
+	}
+	body := w.Body.String()
+	if strings.Count(body, "Let me search that. ") != 1 {
+		t.Fatalf("stream body = %s, want preamble exactly once", body)
+	}
+	if !strings.Contains(body, `"name":"lookup"`) || strings.Count(body, `"functionCall"`) != 1 {
+		t.Fatalf("stream body = %s, want exactly the client lookup functionCall", body)
+	}
+	if strings.Contains(body, geminiSyntheticWebSearchToolName) {
+		t.Fatalf("stream body leaked synthetic search call: %s", body)
 	}
 }
