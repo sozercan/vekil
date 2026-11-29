@@ -57,8 +57,9 @@ type geminiGoogleSearchRoundOutcome struct {
 }
 
 type geminiGoogleSearchClientStream struct {
-	tracked *commitTrackingResponseWriter
-	state   *geminiStreamState
+	tracked     *commitTrackingResponseWriter
+	state       *geminiStreamState
+	emittedText strings.Builder
 }
 
 func newGeminiGoogleSearchClientStream(w http.ResponseWriter, stream bool) *geminiGoogleSearchClientStream {
@@ -70,6 +71,34 @@ func newGeminiGoogleSearchClientStream(w http.ResponseWriter, stream bool) *gemi
 
 func (s *geminiGoogleSearchClientStream) started() bool {
 	return s != nil && s.state != nil
+}
+
+func (s *geminiGoogleSearchClientStream) emitText(text string) bool {
+	if !s.state.emitText(text) {
+		return false
+	}
+	s.emittedText.WriteString(text)
+	return true
+}
+
+func (s *geminiGoogleSearchClientStream) syncReplayAssistantContent(store *responsesChatReplayStore, calls []models.OpenAIToolCall) {
+	if s == nil || store == nil || s.emittedText.Len() == 0 || len(calls) == 0 {
+		return
+	}
+	callIDs := make([]string, 0, len(calls))
+	for _, call := range calls {
+		if call.ID != "" {
+			callIDs = append(callIDs, call.ID)
+		}
+	}
+	if len(callIDs) == 0 {
+		return
+	}
+	contentJSON, err := json.Marshal(s.emittedText.String())
+	if err != nil {
+		return
+	}
+	store.UpdateAssistantContent(callIDs, contentJSON)
 }
 
 func (s *geminiGoogleSearchClientStream) writeShutdown() {
@@ -257,6 +286,7 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 			state.storedFinishReason = *finalResp.Choices[0].FinishReason
 		}
 		_, clientCalls := splitGeminiSyntheticWebSearchCalls(finalResp)
+		clientStream.syncReplayAssistantContent(h.responsesChatReplayStore(), clientCalls)
 		indexedCalls := make([]models.OpenAIToolCall, len(clientCalls))
 		for i, call := range clientCalls {
 			index := i
@@ -507,7 +537,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 			return true
 		}
 		for _, text := range bufferedText {
-			if !clientStream.state.emitText(text) {
+			if !clientStream.emitText(text) {
 				return false
 			}
 		}
@@ -566,7 +596,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 						if !startStreaming() {
 							return false, errChatStreamClientWriteFailed
 						}
-						if !clientStream.state.emitText(text) {
+						if !clientStream.emitText(text) {
 							return false, errChatStreamClientWriteFailed
 						}
 					} else {
@@ -581,7 +611,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 						if !startStreaming() {
 							return false, errChatStreamClientWriteFailed
 						}
-						if !clientStream.state.emitText(refusal) {
+						if !clientStream.emitText(refusal) {
 							return false, errChatStreamClientWriteFailed
 						}
 					} else {
@@ -730,6 +760,9 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 		}
 		if len(built.Choices) > 0 && built.Choices[0].FinishReason != nil && state.storedFinishReason == "" {
 			state.storedFinishReason = *built.Choices[0].FinishReason
+		}
+		if len(built.Choices) > 0 && len(built.Choices[0].Message.ToolCalls) > 0 {
+			clientStream.syncReplayAssistantContent(h.responsesChatReplayStore(), built.Choices[0].Message.ToolCalls)
 		}
 		if state.finish() {
 			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), built, h.toolContexts, scope, false)

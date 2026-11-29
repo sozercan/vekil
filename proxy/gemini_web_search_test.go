@@ -849,3 +849,46 @@ func TestHandleGeminiGoogleSearchStreamingFlushesBufferedTextAfterClientToolCall
 		t.Fatalf("stream body = %s, want preamble, trailing note, and lookup functionCall", body)
 	}
 }
+
+func TestGeminiGoogleSearchClientStreamSyncsReplayAssistantContent(t *testing.T) {
+	store := newResponsesChatReplayStore()
+	route := responsesChatReplayRoute{ProviderID: "copilot", PublicModel: "gpt-5", UpstreamModel: "gpt-5"}
+	outputItem := json.RawMessage(`{"type":"function_call","call_id":"call_upstream","name":"lookup","arguments":"{\"id\":\"1\"}"}`)
+	published, err := store.Publish(responsesChatReplayPublishRequest{
+		Route:            route,
+		AssistantContent: json.RawMessage(`"After search."`),
+		OutputItems:      []json.RawMessage{outputItem},
+		Calls: []responsesChatReplayPublishCall{{
+			UpstreamCallID:   "call_upstream",
+			Name:             "lookup",
+			VisibleArguments: `{"id":"1"}`,
+			OutputItemIndex:  0,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Publish() error = %v", err)
+	}
+
+	w := httptest.NewRecorder()
+	clientStream := newGeminiGoogleSearchClientStream(w, true)
+	clientStream.state = newGeminiStreamState(clientStream.tracked)
+	if !clientStream.emitText("Let me search. ") || !clientStream.emitText("After search.") {
+		t.Fatal("emitText() returned false")
+	}
+	clientStream.syncReplayAssistantContent(store, []models.OpenAIToolCall{{
+		ID:       published.Projection.Calls[0].ID,
+		Type:     "function",
+		Function: models.OpenAIFunctionCall{Name: "lookup", Arguments: `{"id":"1"}`},
+	}})
+
+	resolved, err := store.Resolve(route, responsesChatReplayAssistantProjection{
+		Content: json.RawMessage(`"Let me search. After search."`),
+		Calls:   published.Projection.Calls,
+	})
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if resolved.ProjectionMatch != responsesChatReplayProjectionVisible {
+		t.Fatalf("ProjectionMatch = %v, want visible", resolved.ProjectionMatch)
+	}
+}

@@ -584,6 +584,55 @@ func (s *responsesChatReplayStore) Resolve(route responsesChatReplayRoute, proje
 	return cloneResponsesChatReplayResolution(group, match), nil
 }
 
+func (s *responsesChatReplayStore) UpdateAssistantContent(callIDs []string, content json.RawMessage) {
+	if s == nil || len(callIDs) == 0 {
+		return
+	}
+	canonicalContent, err := canonicalReplayJSONValue(content)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.expireLocked(s.now())
+
+	var group *responsesChatReplayGroup
+	for _, callID := range callIDs {
+		ref, ok := s.callsByID[callID]
+		if !ok {
+			return
+		}
+		candidate := s.groups[ref.groupID]
+		if candidate == nil {
+			return
+		}
+		if group == nil {
+			group = candidate
+			continue
+		}
+		if group.id != candidate.id {
+			return
+		}
+	}
+	if group == nil {
+		return
+	}
+
+	delta := len(canonicalContent) - len(group.assistantContent)
+	if group.byteSize+delta > s.maxGroupBytes || s.totalBytes+delta > s.maxTotalBytes {
+		return
+	}
+	group.assistantContent = cloneReplayBytes(canonicalContent)
+	group.byteSize += delta
+	s.totalBytes += delta
+	if s.totalBytes < 0 {
+		s.totalBytes = 0
+	}
+}
+
 func (s *responsesChatReplayStore) Stats() responsesChatReplayStoreStats {
 	if s == nil {
 		return responsesChatReplayStoreStats{Closed: true}
