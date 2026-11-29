@@ -51,6 +51,7 @@ type streamLifecycleHooks struct {
 	suppressStats          func()
 	writePrecommitShutdown func()
 	onCopilotUsage         func(json.RawMessage)
+	geminiURLContext       *models.GeminiURLContextMetadata
 }
 
 func (h streamLifecycleHooks) suppressTransportCancellation(committed bool) bool {
