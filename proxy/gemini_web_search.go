@@ -81,24 +81,30 @@ func (s *geminiGoogleSearchClientStream) emitText(text string) bool {
 	return true
 }
 
-func (s *geminiGoogleSearchClientStream) syncReplayAssistantContent(store *responsesChatReplayStore, calls []models.OpenAIToolCall) {
-	if s == nil || store == nil || s.emittedText.Len() == 0 || len(calls) == 0 {
-		return
+func (s *geminiGoogleSearchClientStream) syncReplayAssistantContent(store *responsesChatReplayStore, calls []models.OpenAIToolCall) error {
+	if s == nil || s.emittedText.Len() == 0 || len(calls) == 0 {
+		return nil
 	}
 	callIDs := make([]string, 0, len(calls))
 	for _, call := range calls {
-		if call.ID != "" {
+		if isResponsesChatReplayCallID(call.ID) {
 			callIDs = append(callIDs, call.ID)
 		}
 	}
 	if len(callIDs) == 0 {
-		return
+		return nil
+	}
+	if store == nil {
+		return newChatServerError("responses_replay_unavailable", "Responses replay storage is unavailable")
 	}
 	contentJSON, err := json.Marshal(s.emittedText.String())
 	if err != nil {
-		return
+		return err
 	}
-	store.UpdateAssistantContent(callIDs, contentJSON)
+	if err := store.UpdateAssistantContent(callIDs, contentJSON); err != nil {
+		return mapResponsesChatReplayPublishError(err)
+	}
+	return nil
 }
 
 func (s *geminiGoogleSearchClientStream) writeShutdown() {
@@ -286,7 +292,10 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 			state.storedFinishReason = *finalResp.Choices[0].FinishReason
 		}
 		_, clientCalls := splitGeminiSyntheticWebSearchCalls(finalResp)
-		clientStream.syncReplayAssistantContent(h.responsesChatReplayStore(), clientCalls)
+		if err := clientStream.syncReplayAssistantContent(h.responsesChatReplayStore(), clientCalls); err != nil {
+			h.writeGeminiGoogleSearchStartedStreamFailure(r, clientStream, geminiGoogleSearchRoundOutcome{err: err}, totalUsage)
+			return
+		}
 		indexedCalls := make([]models.OpenAIToolCall, len(clientCalls))
 		for i, call := range clientCalls {
 			index := i
@@ -762,7 +771,10 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 			state.storedFinishReason = *built.Choices[0].FinishReason
 		}
 		if len(built.Choices) > 0 && len(built.Choices[0].Message.ToolCalls) > 0 {
-			clientStream.syncReplayAssistantContent(h.responsesChatReplayStore(), built.Choices[0].Message.ToolCalls)
+			if err := clientStream.syncReplayAssistantContent(h.responsesChatReplayStore(), built.Choices[0].Message.ToolCalls); err != nil {
+				h.writeGeminiGoogleSearchStartedStreamFailure(r, clientStream, geminiGoogleSearchRoundOutcome{err: err}, finalUsage)
+				return geminiGoogleSearchRoundOutcome{operation: routeOp, streamedToClient: true}
+			}
 		}
 		if state.finish() {
 			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), built, h.toolContexts, scope, false)
