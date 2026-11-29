@@ -54,6 +54,14 @@ func observeCopilotUsage(ctx context.Context, raw json.RawMessage) {
 	}
 }
 
+func observeCopilotUsageTotals(ctx context.Context, totals copilotUsageTotals) {
+	if summary := RequestSummaryFromContext(ctx); summary != nil {
+		summary.mu.Lock()
+		summary.copilotUsage.merge(totals)
+		summary.mu.Unlock()
+	}
+}
+
 func observeChatCopilotUsage(ctx context.Context, body []byte) {
 	if RequestSummaryFromContext(ctx) == nil {
 		return

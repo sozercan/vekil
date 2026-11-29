@@ -344,6 +344,7 @@ type geminiStreamState struct {
 	bufferedToolCalls     map[int]*geminiStreamingToolCall
 	storedFinishReason    string
 	storedUsage           *models.OpenAIUsage
+	groundingQueries      []string
 	upstreamProtocolError error
 	clientWriteFailed     bool
 }
@@ -552,17 +553,25 @@ func (s *geminiStreamState) flushToolCalls(terminal bool) bool {
 }
 
 func (s *geminiStreamState) writeTail() bool {
-	if s.storedFinishReason == "" && s.storedUsage == nil {
+	if s.storedFinishReason == "" && s.storedUsage == nil && len(s.groundingQueries) == 0 {
 		return true
 	}
 
 	response := models.GeminiGenerateContentResponse{}
-	if s.storedFinishReason != "" {
+	if s.storedFinishReason != "" || len(s.groundingQueries) > 0 {
 		candidateIndex := 0
-		response.Candidates = []models.GeminiCandidate{{
-			FinishReason: mapOpenAIFinishReasonToGemini(&s.storedFinishReason),
-			Index:        &candidateIndex,
-		}}
+		candidate := models.GeminiCandidate{
+			Index: &candidateIndex,
+		}
+		if s.storedFinishReason != "" {
+			candidate.FinishReason = mapOpenAIFinishReasonToGemini(&s.storedFinishReason)
+		}
+		if len(s.groundingQueries) > 0 {
+			candidate.GroundingMetadata = &models.GeminiGroundingMetadata{
+				WebSearchQueries: append([]string(nil), s.groundingQueries...),
+			}
+		}
+		response.Candidates = []models.GeminiCandidate{candidate}
 	}
 	if s.storedUsage != nil {
 		response.UsageMetadata = buildGeminiUsageMetadata(s.storedUsage)

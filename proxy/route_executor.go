@@ -516,6 +516,42 @@ func (o *routeOperation) reserveSendAtDispatch(ctx context.Context, shuttingDown
 	return true, routeRetryAccepted
 }
 
+func (o *routeOperation) newContinuationOperation(inbound context.Context) *routeOperation {
+	if o == nil || o.route == nil || o.route.legacy {
+		return nil
+	}
+	o.mu.Lock()
+	id := o.id
+	route := o.route
+	pinned := o.pinnedTargetID
+	clientUA := o.clientUserAgent
+	var plan *chatOperationPlan
+	if o.chatPlan != nil {
+		copied := *o.chatPlan
+		copied.candidates = o.chatPlan.candidateSnapshot()
+		copied.contract = clonePublicModelContract(o.chatPlan.contract)
+		copied.terminalParallelToolCalls = cloneBoolPtr(o.chatPlan.terminalParallelToolCalls)
+		copied.completedPolicyReplayRoutes = o.chatPlan.completedPolicyReplayRouteSnapshot()
+		copied.operationRoute = o.chatPlan.routeSnapshot()
+		plan = &copied
+	}
+	o.mu.Unlock()
+
+	if inbound == nil {
+		inbound = o.inbound
+	}
+	next := newRouteOperationWithID(route, inbound, id)
+	if next == nil {
+		return nil
+	}
+	next.chatPlan = plan
+	next.clientUserAgent = clientUA
+	if pinned != "" {
+		_ = next.forcePinnedTarget(pinned)
+	}
+	return next
+}
+
 func (o *routeOperation) retryAdmissionOpen(ctx context.Context, shuttingDown bool) bool {
 	if o == nil {
 		return true

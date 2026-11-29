@@ -584,6 +584,75 @@ func (s *responsesChatReplayStore) Resolve(route responsesChatReplayRoute, proje
 	return cloneResponsesChatReplayResolution(group, match), nil
 }
 
+func (s *responsesChatReplayStore) UpdateAssistantContent(callIDs []string, content json.RawMessage) error {
+	if s == nil {
+		return errResponsesChatReplayClosed
+	}
+	if len(callIDs) == 0 {
+		return nil
+	}
+	canonicalContent, err := canonicalReplayJSONValue(content)
+	if err != nil {
+		return newResponsesChatReplayProjectionError("invalid assistant content")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errResponsesChatReplayClosed
+	}
+	s.expireLocked(s.now())
+
+	var group *responsesChatReplayGroup
+	for _, callID := range callIDs {
+		ref, ok := s.callsByID[callID]
+		if !ok {
+			return errResponsesChatReplayMissing
+		}
+		candidate := s.groups[ref.groupID]
+		if candidate == nil {
+			return errResponsesChatReplayMissing
+		}
+		if group == nil {
+			group = candidate
+			continue
+		}
+		if group.id != candidate.id {
+			return errResponsesChatReplayMixed
+		}
+	}
+	if group == nil {
+		return errResponsesChatReplayMissing
+	}
+
+	delta := len(canonicalContent) - len(group.assistantContent)
+	newGroupBytes := group.byteSize + delta
+	if newGroupBytes > s.maxGroupBytes {
+		return &responsesChatReplayTooLargeError{
+			Limit:   responsesChatReplayLimitGroupBytes,
+			Actual:  newGroupBytes,
+			Maximum: s.maxGroupBytes,
+		}
+	}
+	if newGroupBytes > s.maxTotalBytes {
+		return &responsesChatReplayTooLargeError{
+			Limit:   responsesChatReplayLimitTotalBytes,
+			Actual:  newGroupBytes,
+			Maximum: s.maxTotalBytes,
+		}
+	}
+	group.assistantContent = cloneReplayBytes(canonicalContent)
+	group.byteSize = newGroupBytes
+	s.totalBytes += delta
+	if s.totalBytes < 0 {
+		s.totalBytes = 0
+	}
+	if group.lruElement != nil {
+		s.lru.MoveToBack(group.lruElement)
+	}
+	s.enforceLimitsLocked()
+	return nil
+}
+
 func (s *responsesChatReplayStore) Stats() responsesChatReplayStoreStats {
 	if s == nil {
 		return responsesChatReplayStoreStats{Closed: true}

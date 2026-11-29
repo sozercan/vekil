@@ -50,6 +50,7 @@ Supported subset:
 - `contents[].parts[].functionCall`
 - `contents[].parts[].functionResponse`, in `user` or `model` contents (some clients, such as Antigravity, send tool results under `model`); each must match a prior `functionCall`. Results are grouped directly after the assistant turn that issued their calls, so text interleaved between results follows them. Optional `functionResponse.parts` may carry `text`, `inlineData`, and `fileData`: text is appended to the `tool` message, `image/*` `inlineData` and `http(s)://` `image/*` `fileData` are lowered to numbered placeholder slots in the `tool` message plus follow-up `user` image attachments emitted after the contiguous tool-result run, and non-image `inlineData` or non-image/non-HTTP `fileData` is replaced with a text omission placeholder in the `tool` message so tool outputs do not fail the turn
 - `tools[].functionDeclarations` with `parameters` or `parametersJsonSchema`; Gemini `Schema` values in `parameters` are converted to JSON Schema by lowercasing OpenAPI types such as `OBJECT`, turning string-encoded integer bounds such as `"minLength": "1"` into numbers, and expressing `nullable: true` as a `null` type, enum value, or `anyOf` branch, while `parametersJsonSchema` is forwarded unchanged
+- `tools[].googleSearch` and `tools[].googleSearchRetrieval` when a Copilot provider is configured: Vekil injects an internal web-search function tool, executes up to 3 bounded search rounds against GitHub Copilot's MCP `web_search` backend, and returns the grounded answer with `groundingMetadata.webSearchQueries` (without exposing the internal tool call). On `streamGenerateContent`, text the model streams before requesting a search stays on the same SSE stream, and the grounded answer follows it. A later round that fails is reported as a Gemini error frame. When no Copilot provider is configured, these tools return `501 UNIMPLEMENTED`
 - `toolConfig.functionCallingConfig`
 - `generationConfig.temperature`, `topP`, `maxOutputTokens`, `stopSequences`
 - `generationConfig.mediaResolution` (`MEDIA_RESOLUTION_LOW` → `low`, `MEDIA_RESOLUTION_MEDIUM` → `auto`, `MEDIA_RESOLUTION_HIGH` → `high` on translated `image_url.detail`; `MEDIA_RESOLUTION_UNSPECIFIED` is a no-op)
@@ -75,7 +76,7 @@ Explicit `501 UNIMPLEMENTED` cases include:
 - `generationConfig.responseLogprobs: true`
 - `generationConfig.logprobs`
 - `cachedContent`
-- Gemini built-in tools such as `googleSearch`, `urlContext`, `codeExecution`, `googleMaps`, `computerUse`, and `enterpriseWebSearch`
+- Gemini built-in tools such as `urlContext`, `codeExecution`, `googleMaps`, `computerUse`, and `enterpriseWebSearch` (plus `googleSearch` and `googleSearchRetrieval` when no Copilot provider is configured)
 
 Validation failures (`400 INVALID_ARGUMENT`) include path/body model mismatches, explicit content roles other than `user` or `model`, malformed content parts, invalid function-call history, unmatched `functionResponse` parts, and `functionResponse` parts that answer a call from an earlier tool-call batch after a newer batch has started (for example `call A, call B, response A, call C, response B`), which cannot be represented as valid Chat Completions history.
 
