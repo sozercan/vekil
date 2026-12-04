@@ -74,6 +74,16 @@ A model opted in with `--responses-over-chat-models` that classifies as [Respons
 
 The exact catalog still depends on configured routes/providers and dynamic discovery. Query `/v1/models` in your deployment instead of hard-coding one global model list.
 
+## Copilot Fusion (`copilot-fusion`)
+
+With `--copilot-fusion` (or `COPILOT_FUSION=true`), `/v1/models` lists a synthetic `copilot-fusion` model that behaves like the Standard level of GitHub's Copilot Fusion picker entry. Vekil asks Copilot's model router (`POST /auto` with the `balance` tier) which Copilot model should serve the conversation, rewrites the request to that model, and sends the router's session token as `Copilot-Session-Token` on that model's inference requests. Responses report the selected model's ID. Fusion High and Max are not supported: Copilot returns them as multi-model plans that GitHub's clients execute, which Vekil does not implement.
+
+- **Surfaces:** HTTP `POST /v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/responses/compact`, and the Gemini `generateContent`, `streamGenerateContent`, and `countTokens` routes. The `GET /v1/responses` websocket bridge, `/v1/memories/trace_summarize`, and `/v1/decisions` reject the model locally; disable websockets for Responses clients that use it.
+- **Conversation stickiness:** the first request of a conversation sends its latest user text (and whether it contains images) to the router. Later requests reuse the selection and token while the user and developer messages before the first assistant turn are unchanged, so tool loops and follow-up turns stay on one model. A new conversation or a compacted history routes again, as does a request that adds images to a text-only selection or that arrives within five minutes of the token's expiry. A request whose input carries no user text and has no earlier selection, such as a `previous_response_id` continuation, fails with `400`. Selections are process-local, bounded to 1024 conversations, and lost on restart. A failed refresh keeps a still-valid earlier selection.
+- **Selected-model contract:** the selected model must be in the Copilot catalog and allowed by `--allowed-models`. `/v1/responses` additionally needs a selection with native `/responses` or an opt-in through `--responses-over-chat-models`; otherwise the request fails with `400` instead of switching models. Client reasoning effort is forwarded unchanged, so prefer `low`, `medium`, or `high`.
+- **Catalog metadata:** the entry advertises the surfaces above, vision, tool calls, and conservative limits (128,000 prompt tokens, 64,000 output tokens) because the serving model is unknown until a conversation starts.
+- `vekil launch` does not expose `copilot-fusion`.
+
 ## Policy reasoning effort contract
 
 Policy profiles never advertise client-selectable reasoning effort. When both tier objects configure `reasoning_effort`, policy planning selects the effective tier and replaces any valid client value with that tier's configured value before terminal execution. When both tiers omit effort, a valid present client value is rejected before classifier or terminal dispatch. Client effort cannot force a tier; direct non-policy routes retain supported client-controlled effort.

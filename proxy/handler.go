@@ -229,6 +229,7 @@ type ProxyHandler struct {
 	allowedModels                    map[string]struct{}
 	auxiliaryModels                  map[string]struct{}
 	responsesOverChatModels          map[string]struct{}
+	copilotFusion                    *copilotFusionRouter
 	providersState                   *providerSetup
 	deferDynamicProviderModelRefresh bool
 	policyRoutingMode                PolicyRoutingMode
@@ -1052,6 +1053,10 @@ func NewProxyHandler(a *auth.Authenticator, log *logger.Logger, opts ...Option) 
 		h.BeginShutdown()
 		return nil, err
 	}
+	if err := h.validateCopilotFusion(); err != nil {
+		h.BeginShutdown()
+		return nil, err
+	}
 	initialized = true
 	return h, nil
 }
@@ -1766,6 +1771,16 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 		}
 	}
 
+	if h.copilotFusionModelListed() {
+		appendModel, err := reserveMergedModelOwner(owners, providerModel{publicID: CopilotFusionModelID, providerID: h.copilotFusionProvider().id})
+		if err != nil {
+			return cachedModelsResponse{}, false, err
+		}
+		if appendModel {
+			rawEntries = append(rawEntries, copilotFusionCatalogEntry)
+		}
+	}
+
 	if sawDynamicProvider && allDynamicProvidersUnchanged {
 		return cachedModelsResponse{etag: ifNoneMatch}, true, nil
 	}
@@ -1788,7 +1803,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 	annotated, responsesOverChat := h.annotateResponsesOverChatCatalog(body)
 	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat)
 	var responseETag string
-	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) {
+	if len(h.responsesOverChatModels) > 0 || h.copilotFusionModelListed() || !bytes.Equal(body, annotated) {
 		responseETag = fmt.Sprintf(`"vekil-%x"`, sha256.Sum256(representation))
 	}
 	return cachedModelsResponse{

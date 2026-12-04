@@ -394,6 +394,7 @@ type serveFlags struct {
 	logLevel                        *string
 	streamingUpstreamTimeout        *time.Duration
 	responsesOverChatModels         *string
+	copilotFusion                   *bool
 	copilotEditorVersion            *string
 	copilotPluginVersion            *string
 	copilotUserAgent                *string
@@ -426,6 +427,7 @@ func registerServeFlags(fs *flag.FlagSet) serveFlags {
 		logLevel:                        fs.String("log-level", getEnv("LOG_LEVEL", "info"), "Log level"),
 		streamingUpstreamTimeout:        fs.Duration("streaming-upstream-timeout", getEnvDuration("STREAMING_UPSTREAM_TIMEOUT", proxy.DefaultStreamingUpstreamTimeout()), "Timeout for streaming upstream inference requests"),
 		responsesOverChatModels:         fs.String("responses-over-chat-models", getEnv("RESPONSES_OVER_CHAT_MODELS", ""), "Comma-separated public model IDs to serve on POST /v1/responses through their native Chat Completions endpoint when they have no native Responses endpoint"),
+		copilotFusion:                   fs.Bool("copilot-fusion", getEnvBool("COPILOT_FUSION", false), "Expose the copilot-fusion model, which routes each conversation to a Copilot model chosen by Copilot Fusion Standard"),
 		copilotEditorVersion:            fs.String("copilot-editor-version", getEnv("COPILOT_EDITOR_VERSION", ""), "Upstream Copilot editor-version header"),
 		copilotPluginVersion:            fs.String("copilot-plugin-version", getEnv("COPILOT_PLUGIN_VERSION", ""), "Upstream Copilot editor-plugin-version header"),
 		copilotUserAgent:                fs.String("copilot-user-agent", getEnv("COPILOT_USER_AGENT", ""), "Upstream Copilot user-agent header"),
@@ -723,6 +725,7 @@ func runServe() {
 			proxy.WithStateBindingsConfig(stateBindings),
 			proxy.WithPolicyRoutingMode(policyRoutingMode),
 			proxy.WithResponsesOverChatModels(*serve.responsesOverChatModels),
+			proxy.WithCopilotFusion(*serve.copilotFusion),
 			proxy.WithDeferredDynamicProviderModelValidation(providersCfg.UsesCopilot()),
 		),
 	)
