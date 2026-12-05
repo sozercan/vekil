@@ -101,6 +101,11 @@ func (h *ProxyHandler) executeCopilotFusionCascade(ctx context.Context, body []b
 			return chatExecutionResult{}, &providerRequestError{statusCode: http.StatusBadRequest, err: fmt.Errorf("copilot fusion multi-model turns support only n = 1")}
 		}
 	}
+	for _, field := range []string{"logprobs", "top_logprobs"} {
+		if raw, ok := request[field]; ok && !rawJSONIsNullOrEmpty(raw) && string(raw) != "false" && string(raw) != "0" {
+			return chatExecutionResult{}, &providerRequestError{statusCode: http.StatusBadRequest, err: fmt.Errorf("copilot fusion multi-model turns do not support %s", field)}
+		}
+	}
 	var stream bool
 	_ = json.Unmarshal(request["stream"], &stream)
 	delete(request, "stream_options")
@@ -212,6 +217,9 @@ func (h *ProxyHandler) runCopilotFusionStep(ctx context.Context, session copilot
 		return nil, resolvedChatRoute{}, err
 	}
 	completion, err := copilotFusionStepCompletion(result)
+	if err == nil && len(completion.Choices) == 0 {
+		err = &providerRequestError{statusCode: http.StatusBadGateway, err: fmt.Errorf("copilot fusion step model %q returned no choices", step.model)}
+	}
 	return completion, result.route, err
 }
 
@@ -281,6 +289,10 @@ func (h *ProxyHandler) judgeCopilotFusionDraft(ctx context.Context, session copi
 		"stream":   json.RawMessage("false"),
 	}, chatExecutionOptions{})
 	if err != nil {
+		var executionErr *chatExecutionError
+		if errors.As(err, &executionErr) && executionErr.Usage != nil {
+			return copilotFusionVerdict{}, &models.OpenAIResponse{Usage: executionErr.Usage}, err
+		}
 		return copilotFusionVerdict{}, nil, err
 	}
 	text, ok := copilotFusionCompletionText(completion)

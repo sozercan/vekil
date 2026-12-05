@@ -264,6 +264,68 @@ func TestCopilotFusionPlanWithUnservedModelIsNotCached(t *testing.T) {
 	}
 }
 
+func TestCopilotFusionCascadeStepWithoutChatExecutionIsNotCached(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "cascade", "draft:claude-model:xhigh", "escalation:messages-model:high", "repair:chat-model:max"))
+	h := newCopilotFusionTestHandler(t, upstream)
+	body := `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}]}`
+
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body)
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "messages-model") {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	if sends := upstream.recordedSends(); len(sends) != 0 {
+		t.Fatalf("sends = %+v, want none", sends)
+	}
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:chat-model:max"))
+	if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+		t.Fatalf("retry status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if got := upstream.planCalls.Load(); got != 2 {
+		t.Fatalf("plan calls = %d, want the rejected plan not cached", got)
+	}
+}
+
+func TestCopilotFusionDisabledTierStopsExistingConversations(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:chat-model:max"))
+	h := newCopilotFusionTestHandler(t, upstream)
+	now := time.Now()
+	h.copilotFusion.now = func() time.Time { return now }
+	body := `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}]}`
+
+	if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	upstream.meta.Store(`{"auto":{"tiers":[{"id":"hydrafusion-max","status":{"enabled":false}}]}}`)
+	now = now.Add(copilotFusionTiersTTL + time.Minute)
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d body=%s, want the disabled tier to stop the cached plan", recorder.Code, recorder.Body.String())
+	}
+	if sends := upstream.recordedSends(); len(sends) != 1 {
+		t.Fatalf("sends = %d, want no inference after the tier was disabled", len(sends))
+	}
+}
+
+func TestCopilotFusionPlannedEffortReplacesClientEffortOnResponsesOverChat(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:chat-model:max"))
+	h := newCopilotFusionTestHandler(t, upstream, WithResponsesOverChatModels("chat-model"))
+
+	recorder := serveCopilotFusionTestRequest(h.HandleResponses, "/v1/responses", `{"model":"copilot-fusion-max","reasoning":{"effort":"high"},"input":"task"}`)
+	if recorder.Code == http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s, want the client effort replaced before validation", recorder.Code, recorder.Body.String())
+	}
+	sends := upstream.recordedSends()
+	if len(sends) != 1 || sends[0].path != providerEndpointChatCompletions {
+		t.Fatalf("sends = %+v, want one Chat send", sends)
+	}
+	if got := copilotFusionSendField(t, sends[0].body, "reasoning_effort"); got != "max" {
+		t.Fatalf("reasoning_effort = %v, want the planned effort", got)
+	}
+}
+
 func TestCopilotFusionCatalogRefreshPicksUpTierChanges(t *testing.T) {
 	upstream := newCopilotFusionTestUpstream(t, "chat-model")
 	upstream.meta.Store(`{"auto":{"tiers":[{"id":"hydrafusion","status":{"enabled":false}}]}}`)

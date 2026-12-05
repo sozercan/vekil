@@ -74,10 +74,13 @@ type copilotFusionConversation struct {
 	hasImage     bool
 	hasTools     bool
 	allowCascade bool
+	surface      copilotFusionSurface
 	level        copilotFusionLevel
 }
 
 type copilotFusionSessionContextKey struct{}
+
+type copilotFusionAccountContextKey struct{}
 
 type copilotFusionSession struct {
 	providerID string
@@ -220,9 +223,16 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 		conversation.key = level.modelID + "|" + hex.EncodeToString(credential.SourceFingerprint[:8]) + "|" + conversation.key
 	}
 	conversation.level = level
+	conversation.surface = surface
 	conversation.allowCascade = copilotFusionCascadeSurface(surface) && !conversation.hasTools
+	if level.planned() {
+		if enabled, err := h.copilotFusionTierEnabled(r.Context(), provider, level.mode); err == nil && !enabled {
+			return r, nil, copilotFusionTierDisabledError(level)
+		}
+	}
 
-	selection, routed, err := h.copilotFusion.resolve(r.Context(), conversation, func(ctx context.Context, prompt string, hasImage bool) (copilotFusionSelection, error) {
+	planningCtx := context.WithValue(r.Context(), copilotFusionAccountContextKey{}, credential.SourceFingerprint)
+	selection, routed, err := h.copilotFusion.resolve(planningCtx, conversation, func(ctx context.Context, prompt string, hasImage bool) (copilotFusionSelection, error) {
 		var selection copilotFusionSelection
 		var err error
 		if level.planned() {
@@ -237,7 +247,7 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 			return copilotFusionSelection{}, copilotFusionCascadeUnsupportedError(level, surface, selection.cascade)
 		}
 		for _, model := range selection.models() {
-			if err := h.validateCopilotFusionSelection(ctx, provider, surface, model); err != nil {
+			if err := h.validateCopilotFusionSelection(ctx, provider, surface, model, selection.cascade != nil); err != nil {
 				return copilotFusionSelection{}, err
 			}
 		}
@@ -247,7 +257,7 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 		return r, nil, err
 	}
 	for _, model := range selection.models() {
-		if err := h.validateCopilotFusionSelection(r.Context(), provider, surface, model); err != nil {
+		if err := h.validateCopilotFusionSelection(r.Context(), provider, surface, model, selection.cascade != nil); err != nil {
 			return r, nil, err
 		}
 	}
@@ -291,13 +301,16 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 	return r.WithContext(ctx), body, nil
 }
 
-func (h *ProxyHandler) validateCopilotFusionSelection(ctx context.Context, provider *providerRuntime, surface copilotFusionSurface, model string) error {
+func (h *ProxyHandler) validateCopilotFusionSelection(ctx context.Context, provider *providerRuntime, surface copilotFusionSurface, model string, cascadeStep bool) error {
 	endpoint := providerEndpointChatCompletions
 	if surface == copilotFusionResponses || surface == copilotFusionCompact {
 		endpoint = providerEndpointResponses
 	}
 	if !h.modelAllowedForRequest(model, endpoint) {
 		return &copilotFusionError{status: http.StatusBadGateway, message: fmt.Sprintf("copilot fusion selected model %q, which this proxy's allowed models do not include", model)}
+	}
+	if route, known := h.resolveModelRouteForRequest(model, endpoint); known && route != nil && !route.legacy {
+		return &copilotFusionError{status: http.StatusBadGateway, message: fmt.Sprintf("copilot fusion selected model %q, which this proxy serves through an explicit model route", model)}
 	}
 	selected, owner, known := h.resolveProviderModel(model, endpoint)
 	if !known && providerUsesDynamicModels(selected) {
@@ -308,6 +321,9 @@ func (h *ProxyHandler) validateCopilotFusionSelection(ctx context.Context, provi
 	}
 	if !known || selected == nil || selected.id != provider.id || strings.TrimSpace(owner.upstreamModel) != model {
 		return &copilotFusionError{status: http.StatusBadGateway, message: fmt.Sprintf("copilot fusion selected model %q, which this proxy does not serve from the Copilot provider", model)}
+	}
+	if cascadeStep && !providerModelSupportsEndpoint(owner, providerEndpointChatCompletions) && !providerModelSupportsEndpoint(owner, providerEndpointResponses) {
+		return &copilotFusionError{status: http.StatusBadGateway, message: fmt.Sprintf("copilot fusion selected model %q for a cascade step, which needs a native %s or %s endpoint", model, providerEndpointChatCompletions, providerEndpointResponses)}
 	}
 	if surface == copilotFusionCompact && !providerModelSupportsEndpoint(owner, providerEndpointResponses) {
 		return &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("copilot fusion selected model %q for compaction, which requires a native %s endpoint", model, providerEndpointResponses)}
@@ -332,7 +348,7 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 		f.mu.Unlock()
 		return selection, false, nil
 	}
-	flightKey := conversation.key + "|" + strconv.FormatBool(conversation.hasImage) + "|" + strconv.FormatBool(conversation.allowCascade)
+	flightKey := conversation.key + "|" + strconv.FormatBool(conversation.hasImage) + "|" + strconv.FormatBool(conversation.allowCascade) + "|" + strconv.Itoa(int(conversation.surface))
 	if flight := f.flights[flightKey]; flight != nil {
 		f.mu.Unlock()
 		select {
@@ -469,11 +485,18 @@ func (h *ProxyHandler) requestCopilotFusionDecision(ctx context.Context, provide
 }
 
 func (h *ProxyHandler) doCopilotFusionRequest(ctx context.Context, provider *providerRuntime, method, path, apiVersion string, body []byte, operation string, retry bool) ([]byte, http.Header, error) {
+	expected, bound := ctx.Value(copilotFusionAccountContextKey{}).([32]byte)
+	accountChanged := false
 	newRequest := func() (*http.Request, error) {
 		req, err := h.newProviderJSONRequest(ctx, provider, method, path, body, nil, "")
 		if err == nil && apiVersion != "" {
 			req.Header = req.Header.Clone()
 			req.Header.Set("X-Github-Api-Version", apiVersion)
+		}
+		if err == nil && bound {
+			if source, ok := req.Context().Value(copilotSourceFingerprintContextKey{}).([32]byte); ok && source != expected {
+				accountChanged = true
+			}
 		}
 		return req, err
 	}
@@ -498,6 +521,9 @@ func (h *ProxyHandler) doCopilotFusionRequest(ctx context.Context, provider *pro
 		return nil, nil, err
 	}
 	defer drainAndClose(resp.Body)
+	if accountChanged {
+		return nil, nil, &copilotFusionError{status: http.StatusServiceUnavailable, message: fmt.Sprintf("the Copilot account changed during copilot fusion %s; retry the request", operation)}
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, copilotFusionMaxDecisionBytes+1))
 	if err != nil {
 		return nil, nil, err

@@ -82,14 +82,19 @@ type copilotFusionTierCache struct {
 	mu        sync.Mutex
 	enabled   map[string]bool
 	err       error
+	source    [32]byte
 	expiresAt time.Time
 }
 
 func (h *ProxyHandler) copilotFusionTierEnabled(ctx context.Context, provider *providerRuntime, mode string) (bool, error) {
+	var source [32]byte
+	if credential, err := h.auth.GetCredential(ctx); err == nil {
+		source = credential.SourceFingerprint
+	}
 	cache := &h.copilotFusion.tiers
 	now := h.copilotFusion.now()
 	cache.mu.Lock()
-	if now.Before(cache.expiresAt) {
+	if now.Before(cache.expiresAt) && cache.source == source {
 		enabled, err := cache.enabled[mode], cache.err
 		cache.mu.Unlock()
 		return enabled, err
@@ -101,7 +106,7 @@ func (h *ProxyHandler) copilotFusionTierEnabled(ctx context.Context, provider *p
 		return false, err
 	}
 	cache.mu.Lock()
-	cache.enabled, cache.err = enabled, err
+	cache.enabled, cache.err, cache.source = enabled, err, source
 	cache.expiresAt = now.Add(copilotFusionTiersTTL)
 	if err != nil {
 		cache.expiresAt = now.Add(copilotFusionTiersRetryTTL)
@@ -163,7 +168,7 @@ func (h *ProxyHandler) requestCopilotFusionPlan(ctx context.Context, provider *p
 		return copilotFusionSelection{}, err
 	}
 	if !enabled {
-		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusForbidden, message: fmt.Sprintf("Copilot Fusion %s is not enabled for this Copilot account", level.name)}
+		return copilotFusionSelection{}, copilotFusionTierDisabledError(level)
 	}
 	body, err := json.Marshal(struct {
 		Prompt      string `json:"prompt"`
@@ -182,6 +187,10 @@ func (h *ProxyHandler) requestCopilotFusionPlan(ctx context.Context, provider *p
 		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusBadGateway, message: "copilot fusion planning returned an invalid plan"}
 	}
 	return validateCopilotFusionPlan(level, plan, header.Get(copilotFusionSessionTokenHeader))
+}
+
+func copilotFusionTierDisabledError(level copilotFusionLevel) error {
+	return &copilotFusionError{status: http.StatusForbidden, message: fmt.Sprintf("Copilot Fusion %s is not enabled for this Copilot account", level.name)}
 }
 
 func validateCopilotFusionPlan(level copilotFusionLevel, plan copilotFusionPlan, headerToken string) (copilotFusionSelection, error) {
@@ -349,4 +358,24 @@ func (h *ProxyHandler) appendCopilotFusionCatalogEntries(ctx context.Context, ow
 		planned = planned || level.planned()
 	}
 	return entries, strings.Join(appended, ","), planned
+}
+
+func withoutCopilotFusionPlannedEffort(ctx context.Context, model string, body []byte) []byte {
+	session, ok := copilotFusionSessionFromContext(ctx)
+	if !ok || session.effort == "" || session.model != strings.TrimSpace(model) {
+		return body
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(body, &payload) != nil || payload == nil {
+		return body
+	}
+	if _, ok := payload["reasoning_effort"]; !ok {
+		return body
+	}
+	delete(payload, "reasoning_effort")
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return encoded
 }

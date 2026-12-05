@@ -23,7 +23,8 @@ import (
 const copilotFusionTestCatalog = `{"data":[
 {"id":"resp-model","name":"Resp","model_picker_enabled":true,"supported_endpoints":["/responses"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}},
 {"id":"chat-model","name":"Chat","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}},
-{"id":"claude-model","name":"Claude","model_picker_enabled":true,"supported_endpoints":["/v1/messages","/chat/completions"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}}
+{"id":"claude-model","name":"Claude","model_picker_enabled":true,"supported_endpoints":["/v1/messages","/chat/completions"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}},
+{"id":"messages-model","name":"Messages","model_picker_enabled":true,"supported_endpoints":["/v1/messages"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}}
 ]}`
 
 type copilotFusionTestSend struct {
