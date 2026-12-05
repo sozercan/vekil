@@ -2379,6 +2379,10 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, body, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionAnthropic, body); !fusionOK {
+		return
+	}
 
 	var req models.AnthropicRequest
 	decodeErr := json.Unmarshal(body, &req)
@@ -2788,6 +2792,10 @@ func (h *ProxyHandler) HandleAnthropicMessagesCountTokens(w http.ResponseWriter,
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, body, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionAnthropic, body); !fusionOK {
+		return
+	}
 
 	admissionModel := extractOpenAIChatCompletionsRequestModel(body)
 	h.observePolicyRequestSummary(r.Context(), "anthropic_count_tokens", admissionModel, false)
@@ -3317,6 +3325,10 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionOpenAIChat, bodyBytes); !fusionOK {
+		return
+	}
 	requestInspection, requestInspectionOK := inspectOpenAIChatRequestFast(bodyBytes)
 	requestJSONValid := requestInspectionOK
 	var requestedModel string

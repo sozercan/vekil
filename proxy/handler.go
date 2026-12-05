@@ -229,6 +229,7 @@ type ProxyHandler struct {
 	allowedModels                    map[string]struct{}
 	auxiliaryModels                  map[string]struct{}
 	responsesOverChatModels          map[string]struct{}
+	copilotFusion                    *copilotFusionRouter
 	providersState                   *providerSetup
 	deferDynamicProviderModelRefresh bool
 	policyRoutingMode                PolicyRoutingMode
@@ -1005,6 +1006,7 @@ func NewProxyHandler(a *auth.Authenticator, log *logger.Logger, opts ...Option) 
 		chatRoutes:                      newChatRouteDiscoveryCache(),
 		policyRoutingMode:               PolicyRoutingModeConfig,
 		responsesChatReplay:             newResponsesChatReplayStore(),
+		copilotFusion:                   newCopilotFusionRouter(),
 		log:                             log,
 		stats:                           newStatsCollector(),
 	}
@@ -1764,6 +1766,11 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 				rawEntries = append(rawEntries, model.raw)
 			}
 		}
+	}
+
+	if _, owned := owners[CopilotFusionModelID]; !owned && h.copilotFusionEnabled() {
+		owners[CopilotFusionModelID] = mergedModelReservation{ownerID: h.copilotFusionProvider().id, rawPublicID: CopilotFusionModelID}
+		rawEntries = append(rawEntries, copilotFusionCatalogEntry)
 	}
 
 	if sawDynamicProvider && allDynamicProvidersUnchanged {

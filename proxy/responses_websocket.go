@@ -1406,6 +1406,17 @@ func (s *responsesWebSocketSession) handleCreateRequest(h *ProxyHandler, request
 			}
 			return err
 		}
+		if h.isCopilotFusionModel(request.Model) {
+			err := &providerRequestError{
+				statusCode: http.StatusBadRequest,
+				err:        fmt.Errorf("model %q supports HTTP POST /v1/responses only; disable websockets for this client", CopilotFusionModelID),
+			}
+			s.recordTurnStats(h, CopilotFusionModelID, "", "", http.StatusBadRequest, responsesUsage{}, nil)
+			if writeErr := s.sendWrappedError(http.StatusBadRequest, err.Error(), "invalid_request_error", nil); writeErr != nil {
+				return writeErr
+			}
+			return err
+		}
 		if compatibility := h.resolveResponsesCompatibility(s.ctx, request.Model); compatibility.mode != responsesExecutionNative {
 			model := strings.TrimSpace(request.Model)
 			message := fmt.Sprintf("model %q cannot serve Responses-over-Chat: %s", model, compatibility.reason)

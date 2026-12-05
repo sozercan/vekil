@@ -60,6 +60,7 @@ func withCopilotInferenceRequest(req *http.Request, provider *providerRuntime, e
 	if model == "" {
 		model = extractRequestModel(body)
 	}
+	applyCopilotFusionSessionHeader(req, provider, model)
 	origin := req.URL.Scheme + "://" + strings.ToLower(req.URL.Host)
 	credential := sha256.Sum256([]byte(req.Header.Get("Authorization")))
 	if sourceFingerprint, ok := req.Context().Value(copilotSourceFingerprintContextKey{}).([32]byte); ok {
