@@ -289,6 +289,9 @@ func (h *ProxyHandler) judgeCopilotFusionDraft(ctx context.Context, session copi
 		"stream":   json.RawMessage("false"),
 	}, chatExecutionOptions{})
 	if err != nil {
+		if completion != nil {
+			return copilotFusionVerdict{}, completion, err
+		}
 		var executionErr *chatExecutionError
 		if errors.As(err, &executionErr) && executionErr.Usage != nil {
 			return copilotFusionVerdict{}, &models.OpenAIResponse{Usage: executionErr.Usage}, err

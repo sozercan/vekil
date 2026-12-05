@@ -87,23 +87,30 @@ type copilotFusionTierCache struct {
 }
 
 func (h *ProxyHandler) copilotFusionTierEnabled(ctx context.Context, provider *providerRuntime, mode string) (bool, error) {
+	enabled, _, err := h.copilotFusionTierState(ctx, provider, mode)
+	return enabled, err
+}
+
+func (h *ProxyHandler) copilotFusionTierState(ctx context.Context, provider *providerRuntime, mode string) (bool, bool, error) {
 	var source [32]byte
 	if credential, err := h.auth.GetCredential(ctx); err == nil {
 		source = credential.SourceFingerprint
+		ctx = context.WithValue(ctx, copilotFusionAccountContextKey{}, source)
 	}
 	cache := &h.copilotFusion.tiers
 	now := h.copilotFusion.now()
 	cache.mu.Lock()
 	if now.Before(cache.expiresAt) && cache.source == source {
-		enabled, err := cache.enabled[mode], cache.err
+		enabled, known := cache.enabled[mode]
+		err := cache.err
 		cache.mu.Unlock()
-		return enabled, err
+		return enabled, known, err
 	}
 	cache.mu.Unlock()
 
 	enabled, err := h.fetchCopilotFusionTiers(ctx, provider)
 	if err != nil && ctx.Err() != nil {
-		return false, err
+		return false, false, err
 	}
 	cache.mu.Lock()
 	cache.enabled, cache.err, cache.source = enabled, err, source
@@ -112,7 +119,8 @@ func (h *ProxyHandler) copilotFusionTierEnabled(ctx context.Context, provider *p
 		cache.expiresAt = now.Add(copilotFusionTiersRetryTTL)
 	}
 	cache.mu.Unlock()
-	return enabled[mode], err
+	state, known := enabled[mode]
+	return state, known, err
 }
 
 func (h *ProxyHandler) fetchCopilotFusionTiers(ctx context.Context, provider *providerRuntime) (map[string]bool, error) {
@@ -127,7 +135,7 @@ func (h *ProxyHandler) fetchCopilotFusionTiers(ctx context.Context, provider *pr
 			Tiers []struct {
 				ID     string `json:"id"`
 				Status struct {
-					Enabled bool `json:"enabled"`
+					Enabled *bool `json:"enabled"`
 				} `json:"status"`
 			} `json:"tiers"`
 		} `json:"auto"`
@@ -137,8 +145,8 @@ func (h *ProxyHandler) fetchCopilotFusionTiers(ctx context.Context, provider *pr
 	}
 	enabled := make(map[string]bool, len(meta.Auto.Tiers))
 	for _, tier := range meta.Auto.Tiers {
-		if tier.Status.Enabled {
-			enabled[strings.TrimSpace(tier.ID)] = true
+		if tier.Status.Enabled != nil {
+			enabled[strings.TrimSpace(tier.ID)] = *tier.Status.Enabled
 		}
 	}
 	return enabled, nil

@@ -260,6 +260,24 @@ func TestCopilotFusionCascadeCountsUsageOfFailedReview(t *testing.T) {
 	}
 }
 
+func TestCopilotFusionCascadeCountsUsageOfReviewWithoutChoices(t *testing.T) {
+	upstream, h := newCopilotFusionCascadeTest(t, "")
+	upstream.reply.Store(copilotFusionTestReply(func(send copilotFusionTestSend) (int, string) {
+		if send.model == "chat-model" {
+			return http.StatusOK, `{"id":"chatcmpl-2","object":"chat.completion","model":"chat-model","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":0,"total_tokens":20}}`
+		}
+		return http.StatusOK, copilotFusionTestCompletion("claude-model", "draft answer", 10, 5)
+	}))
+
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"design the outbox"}]}`)
+	if recorder.Code != http.StatusOK || copilotFusionTestMessageContent(t, recorder.Body.Bytes()) != "draft answer" {
+		t.Fatalf("status/body = %d/%s, want the unreviewed draft", recorder.Code, recorder.Body.String())
+	}
+	if got := copilotFusionSendField(t, recorder.Body.Bytes(), "usage", "prompt_tokens"); got != float64(30) {
+		t.Fatalf("prompt_tokens = %v, want the review usage counted", got)
+	}
+}
+
 func TestCopilotFusionCascadeStreamsAcceptedDraftOnChat(t *testing.T) {
 	upstream, h := newCopilotFusionCascadeTest(t, `{"score":3,"rationale":"acceptable"}`)
 

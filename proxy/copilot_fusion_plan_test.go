@@ -538,3 +538,35 @@ func TestCopilotFusionGeminiSoloPlanForcesEffort(t *testing.T) {
 		t.Fatalf("sends = %+v", sends)
 	}
 }
+
+func TestCopilotFusionGeminiRejectsAliasedSelection(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion", "solo", "generation:gemini-2.5-flash:high"))
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	recorder := serveCopilotFusionTestRequest(h.HandleGeminiModels, "/v1beta/models/copilot-fusion-high:generateContent", `{"contents":[{"role":"user","parts":[{"text":"summarize the diff"}]}]}`)
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "gemini-3-flash-preview") {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	if sends := upstream.recordedSends(); len(sends) != 0 {
+		t.Fatalf("sends = %+v, want none", sends)
+	}
+}
+
+func TestCopilotFusionTierWithoutStatusKeepsExistingConversations(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:chat-model:max"))
+	h := newCopilotFusionTestHandler(t, upstream)
+	now := time.Now()
+	h.copilotFusion.now = func() time.Time { return now }
+	body := `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}]}`
+
+	if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	upstream.meta.Store(`{"auto":{"tiers":[{"id":"hydrafusion-max","status":{}}]}}`)
+	now = now.Add(copilotFusionTiersTTL + time.Minute)
+	if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s, want the cached plan kept without explicit disablement", recorder.Code, recorder.Body.String())
+	}
+}
