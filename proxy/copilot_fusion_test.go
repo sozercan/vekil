@@ -742,3 +742,59 @@ func TestCopilotFusionDetectsImagesInResponsesToolOutput(t *testing.T) {
 		t.Fatalf("conversation = %+v", conversation)
 	}
 }
+
+func TestCopilotFusionRejectsStoredResponsesStateBeforeRouting(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		body  string
+		field string
+	}{
+		{"previous response with new input", "/v1/responses", `{"model":"copilot-fusion","previous_response_id":"resp_1","input":[{"type":"message","role":"user","content":"next step"}]}`, "previous_response_id"},
+		{"stored conversation", "/v1/responses", `{"model":"copilot-fusion","conversation":"conv_1","input":"next step"}`, "conversation"},
+		{"compact previous response", "/v1/responses/compact", `{"model":"copilot-fusion","previous_response_id":"resp_1","input":[{"type":"message","role":"user","content":"task"}]}`, "previous_response_id"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newCopilotFusionTestUpstream(t, "resp-model")
+			h := newCopilotFusionTestHandler(t, upstream)
+			handler := h.HandleResponses
+			if tc.path == "/v1/responses/compact" {
+				handler = h.HandleCompact
+			}
+			recorder := serveCopilotFusionTestRequest(handler, tc.path, tc.body)
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), tc.field) {
+				t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+			}
+			if upstream.autoCalls.Load() != 0 || len(upstream.recordedSends()) != 0 {
+				t.Fatal("stored-state continuation reached upstream")
+			}
+		})
+	}
+}
+
+func TestCopilotFusionAllowsEmptyStoredResponsesState(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "resp-model")
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	recorder := serveCopilotFusionTestRequest(h.HandleResponses, "/v1/responses", `{"model":"copilot-fusion","previous_response_id":null,"conversation":"","input":"hello"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if upstream.autoCalls.Load() != 1 {
+		t.Fatalf("auto calls = %d, want one", upstream.autoCalls.Load())
+	}
+}
+
+func TestCopilotFusionStoredStateGuardLeavesOtherModelsUntouched(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "resp-model")
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	recorder := serveCopilotFusionTestRequest(h.HandleResponses, "/v1/responses", `{"model":"resp-model","previous_response_id":"resp_1","input":"next"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if upstream.autoCalls.Load() != 0 {
+		t.Fatal("non-fusion request called the router")
+	}
+}

@@ -175,6 +175,11 @@ func (h *ProxyHandler) writeCopilotFusionFailure(w http.ResponseWriter, r *http.
 }
 
 func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusionSurface, body []byte) (*http.Request, []byte, error) {
+	if surface == copilotFusionResponses || surface == copilotFusionCompact {
+		if field, ok := copilotFusionStoredStateField(body); ok {
+			return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("%s does not support %s; send the full conversation history in input", CopilotFusionModelID, field)}
+		}
+	}
 	conversation, err := parseCopilotFusionConversation(surface, body)
 	if err != nil {
 		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: %v", CopilotFusionModelID, err)}
@@ -667,6 +672,27 @@ func copilotFusionAnthropicMessages(body []byte) ([]copilotFusionMessage, error)
 		messages = append(messages, copilotFusionMessage{role: copilotFusionRole(message.Role), text: text, hasImage: hasImage})
 	}
 	return messages, nil
+}
+
+func copilotFusionStoredStateField(body []byte) (string, bool) {
+	var request struct {
+		PreviousResponseID json.RawMessage `json:"previous_response_id"`
+		Conversation       json.RawMessage `json:"conversation"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return "", false
+	}
+	for _, field := range []struct {
+		name string
+		raw  json.RawMessage
+	}{{"previous_response_id", request.PreviousResponseID}, {"conversation", request.Conversation}} {
+		raw := bytes.TrimSpace(field.raw)
+		if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte(`""`)) {
+			continue
+		}
+		return field.name, true
+	}
+	return "", false
 }
 
 func copilotFusionResponsesMessages(body []byte) ([]copilotFusionMessage, error) {
