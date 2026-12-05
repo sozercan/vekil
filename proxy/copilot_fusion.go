@@ -125,7 +125,7 @@ func (h *ProxyHandler) copilotFusionProvider() *providerRuntime {
 }
 
 func (h *ProxyHandler) routeCopilotFusionRequest(w http.ResponseWriter, r *http.Request, surface copilotFusionSurface, body []byte) (*http.Request, []byte, bool) {
-	if h == nil || h.copilotFusion == nil || !bytes.Contains(body, []byte(CopilotFusionModelID)) || !h.isCopilotFusionModel(extractRequestModel(body)) {
+	if h == nil || h.copilotFusion == nil || (!bytes.Contains(body, []byte(CopilotFusionModelID)) && !bytes.Contains(body, []byte(`\u`))) || !h.isCopilotFusionModel(extractRequestModel(body)) {
 		return r, body, true
 	}
 	if surface == copilotFusionUnsupported {
@@ -178,6 +178,10 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusion
 	if err != nil {
 		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: %v", CopilotFusionModelID, err)}
 	}
+	rewriteBodyModel := surface != copilotFusionGemini || normalizeGeminiModelName(extractRequestModel(body)) == CopilotFusionModelID
+	if _, ok := replaceSingleTopLevelRawJSONField(body, "model", []byte(`""`)); rewriteBodyModel && !ok {
+		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: the request must contain exactly one top-level model field", CopilotFusionModelID)}
+	}
 	provider := h.copilotFusionProvider()
 	if provider == nil {
 		return r, nil, &copilotFusionError{status: http.StatusServiceUnavailable, message: "copilot fusion requires GitHub Copilot as the default provider"}
@@ -197,10 +201,15 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusion
 		r = r.Clone(r.Context())
 		r.URL.Path = rewriteGeminiPathModel(r.URL.Path, selection.model)
 		r.URL.RawPath = ""
-	} else {
-		rewritten, ok, err := rewriteRequestModelForProvider(body, selection.model)
-		if err != nil || !ok {
-			return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: cannot rewrite model", CopilotFusionModelID)}
+	}
+	if rewriteBodyModel {
+		rawModel, err := json.Marshal(selection.model)
+		if err != nil {
+			return r, nil, err
+		}
+		rewritten, ok := replaceSingleTopLevelRawJSONField(body, "model", rawModel)
+		if !ok {
+			return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: the request must contain exactly one top-level model field", CopilotFusionModelID)}
 		}
 		body = rewritten
 	}
@@ -283,6 +292,9 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 			entry.usedAt = f.now()
 			selection, err = *entry, nil
 		}
+	} else if entry := f.sessions[conversation.key]; entry != nil && entry.withImage && !selection.withImage && entry.reusable(f.now(), true) {
+		entry.usedAt = f.now()
+		selection = *entry
 	} else {
 		f.storeLocked(conversation.key, selection)
 	}
@@ -510,10 +522,12 @@ func summarizeCopilotFusionConversation(messages []copilotFusionMessage) copilot
 		if message.role == "assistant" {
 			break
 		}
-		if message.role != "user" {
+		if message.role != "user" && message.role != "developer" && message.role != "checkpoint" {
 			continue
 		}
 		keyed = true
+		_, _ = io.WriteString(hash, message.role)
+		_, _ = io.WriteString(hash, ":")
 		_, _ = io.WriteString(hash, strconv.Itoa(len(message.text)))
 		_, _ = io.WriteString(hash, ":")
 		_, _ = io.WriteString(hash, message.text)
@@ -539,8 +553,10 @@ func summarizeCopilotFusionConversation(messages []copilotFusionMessage) copilot
 
 func copilotFusionRole(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "user", "developer":
+	case "user":
 		return "user"
+	case "developer":
+		return "developer"
 	case "system":
 		return "system"
 	case "tool", "function":
@@ -551,10 +567,9 @@ func copilotFusionRole(role string) string {
 }
 
 type copilotFusionContentPart struct {
-	Type     string          `json:"type"`
-	Text     *string         `json:"text"`
-	ImageURL json.RawMessage `json:"image_url"`
-	Source   json.RawMessage `json:"source"`
+	Type    string          `json:"type"`
+	Text    *string         `json:"text"`
+	Content json.RawMessage `json:"content"`
 }
 
 func copilotFusionContent(raw json.RawMessage, textTypes map[string]bool, imageTypes map[string]bool) (string, bool, error) {
@@ -584,6 +599,12 @@ func copilotFusionContent(raw json.RawMessage, textTypes map[string]bool, imageT
 			text.WriteString(*part.Text)
 		case imageTypes[part.Type]:
 			hasImage = true
+		case part.Type == "tool_result" && len(part.Content) > 0:
+			_, nestedImage, err := copilotFusionContent(part.Content, textTypes, imageTypes)
+			if err != nil {
+				return "", false, err
+			}
+			hasImage = hasImage || nestedImage
 		}
 	}
 	return text.String(), hasImage, nil
@@ -658,16 +679,27 @@ func copilotFusionResponsesMessages(body []byte) ([]copilotFusionMessage, error)
 		}
 		return []copilotFusionMessage{{role: "user", text: text}}, nil
 	}
-	var items []struct {
-		Type    string          `json:"type"`
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal(input, &items); err != nil {
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(input, &rawItems); err != nil {
 		return nil, err
 	}
-	messages := make([]copilotFusionMessage, 0, len(items))
-	for _, item := range items {
+	messages := make([]copilotFusionMessage, 0, len(rawItems))
+	for _, rawItem := range rawItems {
+		var item struct {
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal(rawItem, &item); err != nil {
+			return nil, err
+		}
+		switch item.Type {
+		case responsesAdditionalToolsType:
+			continue
+		case "compaction", "context_compaction":
+			messages = append(messages, copilotFusionMessage{role: "checkpoint", text: string(bytes.TrimSpace(rawItem))})
+			continue
+		}
 		if item.Type != "" && item.Type != "message" {
 			role := "assistant"
 			if strings.HasSuffix(item.Type, "_output") {
@@ -686,22 +718,8 @@ func copilotFusionResponsesMessages(body []byte) ([]copilotFusionMessage, error)
 }
 
 func copilotFusionGeminiMessages(body []byte) ([]copilotFusionMessage, error) {
-	var request struct {
-		Contents []struct {
-			Role  string `json:"role"`
-			Parts []struct {
-				Text       *string `json:"text"`
-				InlineData *struct {
-					MimeType string `json:"mimeType"`
-				} `json:"inlineData"`
-				FileData *struct {
-					MimeType string `json:"mimeType"`
-				} `json:"fileData"`
-				FunctionResponse json.RawMessage `json:"functionResponse"`
-			} `json:"parts"`
-		} `json:"contents"`
-	}
-	if err := json.Unmarshal(body, &request); err != nil {
+	request, err := decodeGeminiGenerateContentRequest(body)
+	if err != nil {
 		return nil, err
 	}
 	messages := make([]copilotFusionMessage, 0, len(request.Contents))
@@ -714,8 +732,12 @@ func copilotFusionGeminiMessages(body []byte) ([]copilotFusionMessage, error) {
 		hasImage := false
 		toolOnly := len(content.Parts) > 0
 		for _, part := range content.Parts {
-			if len(part.FunctionResponse) == 0 {
+			if part.FunctionResponse == nil {
 				toolOnly = false
+			} else {
+				for _, nested := range part.FunctionResponse.Parts {
+					hasImage = hasImage || geminiDataIsImage(nested.InlineData) || geminiDataIsImage(nested.FileData)
+				}
 			}
 			if part.Text != nil {
 				if text.Len() > 0 {
@@ -723,11 +745,7 @@ func copilotFusionGeminiMessages(body []byte) ([]copilotFusionMessage, error) {
 				}
 				text.WriteString(*part.Text)
 			}
-			for _, mimeType := range []string{geminiPartMimeType(part.InlineData), geminiPartMimeType(part.FileData)} {
-				if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
-					hasImage = true
-				}
-			}
+			hasImage = hasImage || geminiDataIsImage(part.InlineData) || geminiDataIsImage(part.FileData)
 		}
 		if role == "user" && toolOnly {
 			role = "tool"
@@ -737,11 +755,12 @@ func copilotFusionGeminiMessages(body []byte) ([]copilotFusionMessage, error) {
 	return messages, nil
 }
 
-func geminiPartMimeType(data *struct {
-	MimeType string `json:"mimeType"`
-}) string {
-	if data == nil {
-		return ""
+func geminiDataIsImage(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
 	}
-	return data.MimeType
+	var data struct {
+		MimeType string `json:"mimeType"`
+	}
+	return json.Unmarshal(raw, &data) == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.MimeType)), "image/")
 }

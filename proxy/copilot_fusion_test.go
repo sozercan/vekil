@@ -564,3 +564,127 @@ func TestCopilotFusionCompressedBodyIsDecoded(t *testing.T) {
 		t.Fatalf("sends = %+v", sends)
 	}
 }
+
+func TestCopilotFusionRoutesEscapedModelID(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "chat-model")
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"copilot\u002dfusion","messages":[{"role":"user","content":"hi"}]}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if sends := upstream.recordedSends(); upstream.autoCalls.Load() != 1 || len(sends) != 1 || sends[0].model != "chat-model" || sends[0].token != "token-chat-model" {
+		t.Fatalf("auto calls = %d sends = %+v", upstream.autoCalls.Load(), sends)
+	}
+}
+
+func TestCopilotFusionRejectsDuplicateModelFieldBeforeRouting(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "chat-model")
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	recorder := serveCopilotFusionTestRequest(h.HandleResponses, "/v1/responses", `{"model":"copilot-fusion","model":"copilot-fusion","input":"hi"}`)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "exactly one top-level model") {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	if upstream.autoCalls.Load() != 0 || len(upstream.recordedSends()) != 0 {
+		t.Fatal("ambiguous request reached upstream")
+	}
+}
+
+func TestCopilotFusionGeminiRewritesMatchingBodyModel(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "chat-model")
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	body := `{"model":"models/copilot-fusion","contents":[{"role":"user","parts":[{"text":"summarize"}]}]}`
+	recorder := serveCopilotFusionTestRequest(h.HandleGeminiModels, "/v1beta/models/copilot-fusion:generateContent", body)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if sends := upstream.recordedSends(); len(sends) != 1 || sends[0].model != "chat-model" {
+		t.Fatalf("sends = %+v", sends)
+	}
+}
+
+func TestCopilotFusionConversationRolesAndCheckpoints(t *testing.T) {
+	parse := func(surface copilotFusionSurface, body string) copilotFusionConversation {
+		t.Helper()
+		conversation, err := parseCopilotFusionConversation(surface, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conversation
+	}
+
+	trailingDeveloper := parse(copilotFusionOpenAIChat, `{"messages":[{"role":"user","content":"real task"},{"role":"developer","content":"policy reminder"}]}`)
+	if trailingDeveloper.prompt != "real task" {
+		t.Fatalf("prompt = %q, want the latest user text", trailingDeveloper.prompt)
+	}
+	if developerOnly := parse(copilotFusionOpenAIChat, `{"messages":[{"role":"developer","content":"only instructions"}]}`); developerOnly.prompt != "" {
+		t.Fatalf("developer-only prompt = %q", developerOnly.prompt)
+	}
+	asUser := parse(copilotFusionOpenAIChat, `{"messages":[{"role":"user","content":"same"}]}`)
+	asDeveloper := parse(copilotFusionOpenAIChat, `{"messages":[{"role":"developer","content":"same"},{"role":"user","content":"x"}]}`)
+	if asUser.key == asDeveloper.key {
+		t.Fatal("user and developer prefixes share a conversation key")
+	}
+
+	liteFirst := parse(copilotFusionResponses, `{"input":[{"type":"additional_tools","role":"developer","tools":[]},{"type":"message","role":"user","content":"task"}]}`)
+	liteLater := parse(copilotFusionResponses, `{"input":[{"type":"additional_tools","role":"developer","tools":[]},{"type":"message","role":"user","content":"task"},{"type":"function_call","call_id":"c","name":"n","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"ok"}]}`)
+	if liteFirst.key == "" || liteFirst.key != liteLater.key {
+		t.Fatalf("additional_tools keys first=%q later=%q", liteFirst.key, liteLater.key)
+	}
+
+	before := parse(copilotFusionResponses, `{"input":[{"type":"message","role":"user","content":"task"}]}`)
+	compacted := parse(copilotFusionResponses, `{"input":[{"type":"message","role":"user","content":"task"},{"type":"compaction","encrypted_content":"summary-1"},{"type":"message","role":"user","content":"next"}]}`)
+	compactedLater := parse(copilotFusionResponses, `{"input":[{"type":"message","role":"user","content":"task"},{"type":"compaction","encrypted_content":"summary-1"},{"type":"message","role":"user","content":"next"},{"type":"message","role":"assistant","content":"ok"},{"type":"message","role":"user","content":"more"}]}`)
+	leadingCheckpoint := parse(copilotFusionResponses, `{"input":[{"type":"compaction","encrypted_content":"summary-2"},{"type":"message","role":"user","content":"next"}]}`)
+	if compacted.key == before.key || compacted.key != compactedLater.key || leadingCheckpoint.key == "" {
+		t.Fatalf("checkpoint keys before=%q compacted=%q later=%q leading=%q", before.key, compacted.key, compactedLater.key, leadingCheckpoint.key)
+	}
+}
+
+func TestCopilotFusionDetectsNestedImages(t *testing.T) {
+	cases := map[copilotFusionSurface]string{
+		copilotFusionAnthropic: `{"messages":[{"role":"user","content":"look"},{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"shot","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}}]}]}]}`,
+		copilotFusionGemini:    `{"contents":[{"role":"user","parts":[{"text":"look"},{"inline_data":{"mime_type":"image/png","data":"AA"}}]}]}`,
+	}
+	for surface, body := range cases {
+		conversation, err := parseCopilotFusionConversation(surface, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !conversation.hasImage || conversation.prompt != "look" {
+			t.Fatalf("surface %d conversation = %+v", surface, conversation)
+		}
+	}
+	functionResponse := `{"contents":[{"role":"user","parts":[{"text":"look"}]},{"role":"model","parts":[{"functionCall":{"name":"shot","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"shot","response":{},"parts":[{"inlineData":{"mimeType":"image/png","data":"AA"}}]}}]}]}`
+	conversation, err := parseCopilotFusionConversation(copilotFusionGemini, []byte(functionResponse))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !conversation.hasImage || conversation.prompt != "look" {
+		t.Fatalf("function response conversation = %+v", conversation)
+	}
+}
+
+func TestCopilotFusionRouterKeepsImageSelectionOverLaterTextDecision(t *testing.T) {
+	router := newCopilotFusionRouter()
+	expires := time.Now().Add(time.Hour)
+	imageSelection := copilotFusionSelection{model: "vision", token: "t", expiresAt: expires, withImage: true}
+	decide := func(context.Context, string, bool) (copilotFusionSelection, error) {
+		router.mu.Lock()
+		router.sessions["k"] = &imageSelection
+		router.mu.Unlock()
+		return copilotFusionSelection{model: "text", token: "t2", expiresAt: expires}, nil
+	}
+	selection, _, err := router.resolve(context.Background(), copilotFusionConversation{key: "k", prompt: "p"}, decide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.mu.Lock()
+	stored := *router.sessions["k"]
+	router.mu.Unlock()
+	if selection.model != "vision" || stored.model != "vision" || !stored.withImage {
+		t.Fatalf("selection=%+v stored=%+v, want the image selection published during the text decision to survive", selection, stored)
+	}
+}
