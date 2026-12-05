@@ -60,6 +60,7 @@ type copilotFusionSelection struct {
 	withImage bool
 	usedAt    time.Time
 	cascade   *copilotFusionCascade
+	surface   copilotFusionSurface
 }
 
 type copilotFusionFlight struct {
@@ -388,7 +389,7 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 			entry.usedAt = f.now()
 			selection, err = *entry, nil
 		}
-	} else if entry := f.sessions[conversation.key]; entry != nil && entry.reusable(f.now(), conversation) {
+	} else if entry := f.sessions[conversation.key]; entry != nil && entry.surface == conversation.surface && entry.reusable(f.now(), conversation) {
 		entry.usedAt = f.now()
 		selection = *entry
 	} else if entry := f.sessions[conversation.key]; entry != nil && entry.withImage && !selection.withImage && entry.reusable(f.now(), copilotFusionConversation{hasImage: true, allowCascade: conversation.allowCascade}) {
@@ -421,6 +422,7 @@ func (f *copilotFusionRouter) decide(ctx context.Context, conversation copilotFu
 		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusBadGateway, message: "copilot fusion returned an expired session"}
 	}
 	selection.withImage = selection.withImage || conversation.hasImage
+	selection.surface = conversation.surface
 	return selection, nil
 }
 

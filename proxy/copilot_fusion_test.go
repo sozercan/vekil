@@ -845,3 +845,31 @@ func TestCopilotFusionStoredStateGuardLeavesOtherModelsUntouched(t *testing.T) {
 		t.Fatal("non-fusion request called the router")
 	}
 }
+
+func TestCopilotFusionRouterKeepsConcurrentSelectionOnlyForTheSameSurface(t *testing.T) {
+	expires := time.Now().Add(time.Hour)
+	for name, tc := range map[string]struct {
+		stored copilotFusionSurface
+		want   string
+	}{
+		"same surface":      {stored: copilotFusionOpenAIChat, want: "first"},
+		"different surface": {stored: copilotFusionResponses, want: "second"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := newCopilotFusionRouter()
+			decide := func(context.Context, string, bool) (copilotFusionSelection, error) {
+				router.mu.Lock()
+				router.sessions["k"] = &copilotFusionSelection{model: "first", token: "t1", expiresAt: expires, surface: tc.stored}
+				router.mu.Unlock()
+				return copilotFusionSelection{model: "second", token: "t2", expiresAt: expires}, nil
+			}
+			selection, _, err := router.resolve(context.Background(), copilotFusionConversation{key: "k", prompt: "p", surface: copilotFusionOpenAIChat}, decide)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selection.model != tc.want {
+				t.Fatalf("selection = %q, want %q", selection.model, tc.want)
+			}
+		})
+	}
+}

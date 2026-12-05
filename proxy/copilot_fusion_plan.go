@@ -92,10 +92,12 @@ func (h *ProxyHandler) copilotFusionTierEnabled(ctx context.Context, provider *p
 }
 
 func (h *ProxyHandler) copilotFusionTierState(ctx context.Context, provider *providerRuntime, mode string) (bool, bool, error) {
-	var source [32]byte
-	if credential, err := h.auth.GetCredential(ctx); err == nil {
-		source = credential.SourceFingerprint
-		ctx = context.WithValue(ctx, copilotFusionAccountContextKey{}, source)
+	source, bound := ctx.Value(copilotFusionAccountContextKey{}).([32]byte)
+	if !bound {
+		if credential, err := h.auth.GetCredential(ctx); err == nil {
+			source = credential.SourceFingerprint
+			ctx = context.WithValue(ctx, copilotFusionAccountContextKey{}, source)
+		}
 	}
 	cache := &h.copilotFusion.tiers
 	now := h.copilotFusion.now()
