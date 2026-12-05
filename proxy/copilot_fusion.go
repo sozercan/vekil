@@ -59,6 +59,7 @@ type copilotFusionSelection struct {
 	expiresAt time.Time
 	withImage bool
 	usedAt    time.Time
+	cascade   *copilotFusionCascade
 }
 
 type copilotFusionFlight struct {
@@ -68,10 +69,12 @@ type copilotFusionFlight struct {
 }
 
 type copilotFusionConversation struct {
-	key      string
-	prompt   string
-	hasImage bool
-	level    copilotFusionLevel
+	key          string
+	prompt       string
+	hasImage     bool
+	hasTools     bool
+	allowCascade bool
+	level        copilotFusionLevel
 }
 
 type copilotFusionSessionContextKey struct{}
@@ -83,6 +86,7 @@ type copilotFusionSession struct {
 	effort     string
 	source     [32]byte
 	expiresAt  time.Time
+	cascade    *copilotFusionCascade
 }
 
 type copilotFusionError struct {
@@ -216,18 +220,25 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 		conversation.key = level.modelID + "|" + hex.EncodeToString(credential.SourceFingerprint[:8]) + "|" + conversation.key
 	}
 	conversation.level = level
+	conversation.allowCascade = copilotFusionCascadeSurface(surface) && !conversation.hasTools
 
 	selection, routed, err := h.copilotFusion.resolve(r.Context(), conversation, func(ctx context.Context, prompt string, hasImage bool) (copilotFusionSelection, error) {
-		if level.planned() {
-			return h.requestCopilotFusionPlan(ctx, provider, level, prompt)
+		if !level.planned() {
+			return h.requestCopilotFusionDecision(ctx, provider, prompt, hasImage)
 		}
-		return h.requestCopilotFusionDecision(ctx, provider, prompt, hasImage)
+		selection, err := h.requestCopilotFusionPlan(ctx, provider, level, prompt)
+		if err == nil && selection.cascade != nil && !conversation.allowCascade {
+			return copilotFusionSelection{}, copilotFusionCascadeUnsupportedError(level, surface, selection.cascade)
+		}
+		return selection, err
 	})
 	if err != nil {
 		return r, nil, err
 	}
-	if err := h.validateCopilotFusionSelection(r.Context(), provider, surface, selection.model); err != nil {
-		return r, nil, err
+	for _, model := range selection.models() {
+		if err := h.validateCopilotFusionSelection(r.Context(), provider, surface, model); err != nil {
+			return r, nil, err
+		}
 	}
 
 	if surface == copilotFusionGemini {
@@ -252,6 +263,7 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 			logger.F("model", selection.model),
 			logger.F("level", level.name),
 			logger.F("reasoning_effort", selection.effort),
+			logger.F("pattern", selection.pattern()),
 			logger.F("reason", selection.reason),
 			logger.F("conversation", shortCopilotFusionKey(conversation.key)),
 		)
@@ -263,6 +275,7 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 		effort:     selection.effort,
 		source:     credential.SourceFingerprint,
 		expiresAt:  selection.expiresAt,
+		cascade:    selection.cascade,
 	})
 	return r.WithContext(ctx), body, nil
 }
@@ -302,13 +315,13 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 
 	f.mu.Lock()
 	now := f.now()
-	if entry := f.sessions[conversation.key]; entry != nil && entry.reusable(now, conversation.hasImage) {
+	if entry := f.sessions[conversation.key]; entry != nil && entry.reusable(now, conversation) {
 		entry.usedAt = now
 		selection := *entry
 		f.mu.Unlock()
 		return selection, false, nil
 	}
-	flightKey := conversation.key + "|" + strconv.FormatBool(conversation.hasImage)
+	flightKey := conversation.key + "|" + strconv.FormatBool(conversation.hasImage) + "|" + strconv.FormatBool(conversation.allowCascade)
 	if flight := f.flights[flightKey]; flight != nil {
 		f.mu.Unlock()
 		select {
@@ -328,11 +341,11 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 	f.mu.Lock()
 	delete(f.flights, flightKey)
 	if err != nil {
-		if entry := f.sessions[conversation.key]; entry != nil && entry.usable(f.now(), conversation.hasImage) {
+		if entry := f.sessions[conversation.key]; entry != nil && entry.usable(f.now(), conversation) {
 			entry.usedAt = f.now()
 			selection, err = *entry, nil
 		}
-	} else if entry := f.sessions[conversation.key]; entry != nil && entry.withImage && !selection.withImage && entry.reusable(f.now(), true) {
+	} else if entry := f.sessions[conversation.key]; entry != nil && entry.withImage && !selection.withImage && entry.reusable(f.now(), copilotFusionConversation{hasImage: true, allowCascade: conversation.allowCascade}) {
 		entry.usedAt = f.now()
 		selection = *entry
 	} else {
@@ -380,12 +393,30 @@ func (f *copilotFusionRouter) storeLocked(key string, selection copilotFusionSel
 	f.sessions[key] = &selection
 }
 
-func (s *copilotFusionSelection) reusable(now time.Time, hasImage bool) bool {
-	return now.Before(s.expiresAt.Add(-copilotFusionRefreshMargin)) && (!hasImage || s.withImage)
+func (s *copilotFusionSelection) reusable(now time.Time, conversation copilotFusionConversation) bool {
+	return now.Before(s.expiresAt.Add(-copilotFusionRefreshMargin)) && s.serves(conversation)
 }
 
-func (s *copilotFusionSelection) usable(now time.Time, hasImage bool) bool {
-	return now.Before(s.expiresAt) && (!hasImage || s.withImage)
+func (s *copilotFusionSelection) usable(now time.Time, conversation copilotFusionConversation) bool {
+	return now.Before(s.expiresAt) && s.serves(conversation)
+}
+
+func (s *copilotFusionSelection) serves(conversation copilotFusionConversation) bool {
+	return (!conversation.hasImage || s.withImage) && (s.cascade == nil || conversation.allowCascade)
+}
+
+func (s copilotFusionSelection) models() []string {
+	if s.cascade == nil {
+		return []string{s.model}
+	}
+	return []string{s.cascade.draft.model, s.cascade.judge.model, s.cascade.repair.model}
+}
+
+func (s copilotFusionSelection) pattern() string {
+	if s.cascade != nil {
+		return "cascade"
+	}
+	return "single"
 }
 
 func (h *ProxyHandler) requestCopilotFusionDecision(ctx context.Context, provider *providerRuntime, prompt string, hasImage bool) (copilotFusionSelection, error) {
@@ -610,7 +641,26 @@ func parseCopilotFusionConversation(surface copilotFusionSurface, body []byte) (
 	if err != nil {
 		return copilotFusionConversation{}, err
 	}
-	return summarizeCopilotFusionConversation(messages), nil
+	conversation := summarizeCopilotFusionConversation(messages)
+	conversation.hasTools = copilotFusionRequestHasTools(body)
+	return conversation, nil
+}
+
+func copilotFusionRequestHasTools(body []byte) bool {
+	var request struct {
+		Tools     json.RawMessage `json:"tools"`
+		Functions json.RawMessage `json:"functions"`
+	}
+	if json.Unmarshal(body, &request) != nil {
+		return false
+	}
+	for _, raw := range []json.RawMessage{request.Tools, request.Functions} {
+		var entries []json.RawMessage
+		if json.Unmarshal(raw, &entries) == nil && len(entries) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func summarizeCopilotFusionConversation(messages []copilotFusionMessage) copilotFusionConversation {

@@ -48,7 +48,10 @@ type copilotFusionTestUpstream struct {
 	metaCalls atomic.Int32
 	planBody  []map[string]any
 	versions  map[string]string
+	reply     atomic.Value
 }
+
+type copilotFusionTestReply func(copilotFusionTestSend) (int, string)
 
 func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionTestUpstream {
 	t.Helper()
@@ -106,14 +109,22 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 			})
 			return
 		}
-		upstream.mu.Lock()
-		upstream.sends = append(upstream.sends, copilotFusionTestSend{
+		send := copilotFusionTestSend{
 			path:  r.URL.Path,
 			model: extractRequestModel(body),
 			token: r.Header.Get(copilotFusionSessionTokenHeader),
 			body:  body,
-		})
+		}
+		upstream.mu.Lock()
+		upstream.sends = append(upstream.sends, send)
 		upstream.mu.Unlock()
+		if reply, ok := upstream.reply.Load().(copilotFusionTestReply); ok && reply != nil {
+			if status, payload := reply(send); status != 0 {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, payload)
+				return
+			}
+		}
 		switch r.URL.Path {
 		case providerEndpointResponses:
 			_, _ = w.Write(fixture)

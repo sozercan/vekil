@@ -209,28 +209,31 @@ func validateCopilotFusionPlan(level copilotFusionLevel, plan copilotFusionPlan,
 			return copilotFusionSelection{}, invalid(fmt.Sprintf("step %d has unsupported reasoning_effort %q", index, *step.ReasoningEffort))
 		}
 	}
+	selection := copilotFusionSelection{
+		token:     token,
+		reason:    strings.TrimSpace(plan.MatchedRule),
+		expiresAt: time.Unix(plan.Session.ExpiresAt, 0),
+		withImage: true,
+	}
 	switch plan.FusionPattern {
 	case "solo":
 		if !copilotFusionPlanRoles(plan.Steps, "generation") {
 			return copilotFusionSelection{}, invalid("solo plan must have exactly one generation step")
 		}
-		step := plan.Steps[0]
-		effort := ""
-		if step.ReasoningEffort != nil {
-			effort = *step.ReasoningEffort
-		}
-		return copilotFusionSelection{
-			model:     strings.TrimSpace(step.ModelID),
-			token:     token,
-			effort:    effort,
-			reason:    strings.TrimSpace(plan.MatchedRule),
-			expiresAt: time.Unix(plan.Session.ExpiresAt, 0),
-			withImage: true,
-		}, nil
+		step := copilotFusionStepFromPlan(plan.Steps[0])
+		selection.model, selection.effort = step.model, step.effort
+		return selection, nil
 	case "cascade":
 		if !copilotFusionPlanRoles(plan.Steps, "draft", "escalation", "repair") {
 			return copilotFusionSelection{}, invalid("cascade plan must have draft, escalation, and repair steps")
 		}
+		selection.cascade = &copilotFusionCascade{
+			draft:  copilotFusionStepFromPlan(plan.Steps[0]),
+			judge:  copilotFusionStepFromPlan(plan.Steps[1]),
+			repair: copilotFusionStepFromPlan(plan.Steps[2]),
+		}
+		selection.model, selection.effort = selection.cascade.draft.model, selection.cascade.draft.effort
+		return selection, nil
 	case "critique":
 		if !copilotFusionPlanRoles(plan.Steps, "draft", "critic", "revision") || plan.Steps[0].ModelID != plan.Steps[2].ModelID {
 			return copilotFusionSelection{}, invalid("critique plan must have draft, critic, and revision steps with the draft model revising")
@@ -242,6 +245,14 @@ func validateCopilotFusionPlan(level copilotFusionLevel, plan copilotFusionPlan,
 		status:  http.StatusNotImplemented,
 		message: fmt.Sprintf("%s planned a multi-model %s turn (%s), which this proxy does not run yet; retry the request to plan again, or use %s", level.modelID, plan.FusionPattern, describeCopilotFusionPlanSteps(plan.Steps), CopilotFusionModelID),
 	}
+}
+
+func copilotFusionStepFromPlan(step copilotFusionPlanStep) copilotFusionStep {
+	target := copilotFusionStep{model: strings.TrimSpace(step.ModelID)}
+	if step.ReasoningEffort != nil {
+		target.effort = *step.ReasoningEffort
+	}
+	return target
 }
 
 func copilotFusionPlanRoles(steps []copilotFusionPlanStep, roles ...string) bool {

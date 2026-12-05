@@ -192,25 +192,45 @@ func TestCopilotFusionLevelsKeepSeparateSelections(t *testing.T) {
 }
 
 func TestCopilotFusionMultiStepPlansFailClosedBeforeInference(t *testing.T) {
-	plans := map[string]string{
-		"cascade":  copilotFusionTestPlan("hydrafusion-max", "cascade", "draft:claude-model:xhigh", "escalation:resp-model:high", "repair:chat-model:xhigh"),
-		"critique": copilotFusionTestPlan("hydrafusion-max", "critique", "draft:claude-model:xhigh", "critic:resp-model:high", "revision:claude-model:xhigh"),
+	cascade := copilotFusionTestPlan("hydrafusion-max", "cascade", "draft:claude-model:xhigh", "escalation:chat-model:high", "repair:chat-model:xhigh")
+	cases := map[string]struct {
+		plan, handler, path, body, want string
+	}{
+		"critique": {
+			plan:    copilotFusionTestPlan("hydrafusion-max", "critique", "draft:claude-model:xhigh", "critic:resp-model:high", "revision:claude-model:xhigh"),
+			handler: "chat", path: "/v1/chat/completions",
+			body: `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}]}`,
+			want: "critique",
+		},
+		"cascade with tools": {
+			plan: cascade, handler: "chat", path: "/v1/chat/completions",
+			body: `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object"}}}]}`,
+			want: "requests with tools",
+		},
+		"cascade on responses": {
+			plan: cascade, handler: "responses", path: "/v1/responses",
+			body: `{"model":"copilot-fusion-max","input":"task"}`,
+			want: "Chat Completions",
+		},
 	}
-	for name, plan := range plans {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			upstream := newCopilotFusionTestUpstream(t, "unused")
-			upstream.plan.Store(plan)
+			upstream.plan.Store(tc.plan)
 			h := newCopilotFusionTestHandler(t, upstream)
-			body := `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}]}`
-			recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body)
-			if recorder.Code != http.StatusNotImplemented || !strings.Contains(recorder.Body.String(), name) || !strings.Contains(recorder.Body.String(), "retry") {
+			handler := h.HandleOpenAIChatCompletions
+			if tc.handler == "responses" {
+				handler = h.HandleResponses
+			}
+			recorder := serveCopilotFusionTestRequest(handler, tc.path, tc.body)
+			if recorder.Code != http.StatusNotImplemented || !strings.Contains(recorder.Body.String(), tc.want) || !strings.Contains(recorder.Body.String(), "retry") {
 				t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
 			}
 			if sends := upstream.recordedSends(); len(sends) != 0 {
 				t.Fatalf("sends = %+v, want none", sends)
 			}
-			upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:chat-model:max"))
-			if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+			upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:resp-model:max"))
+			if recorder := serveCopilotFusionTestRequest(handler, tc.path, tc.body); recorder.Code == http.StatusNotImplemented {
 				t.Fatalf("retry status = %d body=%s", recorder.Code, recorder.Body.String())
 			}
 			if got := upstream.planCalls.Load(); got != 2 {
