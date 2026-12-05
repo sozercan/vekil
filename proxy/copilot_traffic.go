@@ -53,14 +53,7 @@ func withCopilotInferenceRequest(req *http.Request, provider *providerRuntime, e
 	default:
 		return req
 	}
-	model := ""
-	if len(owners) > 0 {
-		model = strings.TrimSpace(owners[0].upstreamModel)
-	}
-	if model == "" {
-		model = extractRequestModel(body)
-	}
-	applyCopilotFusionSessionHeader(req, provider, model)
+	model := copilotInferenceModel(body, owners)
 	origin := req.URL.Scheme + "://" + strings.ToLower(req.URL.Host)
 	credential := sha256.Sum256([]byte(req.Header.Get("Authorization")))
 	if sourceFingerprint, ok := req.Context().Value(copilotSourceFingerprintContextKey{}).([32]byte); ok {
@@ -78,6 +71,17 @@ func withCopilotInferenceRequest(req *http.Request, provider *providerRuntime, e
 		model:    model,
 	}
 	return req.WithContext(context.WithValue(req.Context(), copilotInferenceRequestContextKey{}, metadata))
+}
+
+func copilotInferenceModel(body []byte, owners []providerModel) string {
+	model := ""
+	if len(owners) > 0 {
+		model = strings.TrimSpace(owners[0].upstreamModel)
+	}
+	if model == "" {
+		model = extractRequestModel(body)
+	}
+	return model
 }
 
 func copilotTrafficFingerprint(parts ...string) [32]byte {

@@ -1406,12 +1406,12 @@ func (s *responsesWebSocketSession) handleCreateRequest(h *ProxyHandler, request
 			}
 			return err
 		}
-		if h.isCopilotFusionModel(request.Model) {
+		if level, ok := h.copilotFusionLevelForModel(request.Model); ok {
 			err := &providerRequestError{
 				statusCode: http.StatusBadRequest,
-				err:        fmt.Errorf("model %q supports HTTP POST /v1/responses only; disable websockets for this client", CopilotFusionModelID),
+				err:        fmt.Errorf("model %q supports HTTP POST /v1/responses only; disable websockets for this client", level.modelID),
 			}
-			s.recordTurnStats(h, CopilotFusionModelID, "", "", http.StatusBadRequest, responsesUsage{}, nil)
+			s.recordTurnStats(h, level.modelID, "", "", http.StatusBadRequest, responsesUsage{}, nil)
 			if writeErr := s.sendWrappedError(http.StatusBadRequest, err.Error(), "invalid_request_error", nil); writeErr != nil {
 				return writeErr
 			}

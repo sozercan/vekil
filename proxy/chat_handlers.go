@@ -1433,6 +1433,9 @@ func (h *ProxyHandler) executeChatCompletionsForRequestedModel(ctx context.Conte
 }
 
 func (h *ProxyHandler) executeRoutedChatCompletions(ctx context.Context, body []byte, mode chatCompletionsMode, options chatExecutionOptions, requestedModel string) (chatExecutionResult, error) {
+	if session, ok := copilotFusionCascadeFor(ctx, requestedModel, options); ok {
+		return h.executeCopilotFusionCascade(ctx, body, options, session)
+	}
 	operation := routeOperationFromContext(ctx)
 	if operation == nil || operation.route == nil || operation.route.legacy {
 		return h.executeChatCompletionsForRequestedModel(ctx, body, options, requestedModel)
@@ -2447,7 +2450,7 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 		provider, owner, known = h.resolveProviderModelForRequest(req.Model, providerEndpointMessages)
 	}
 
-	directAnthropic := shouldForwardAnthropicMessagesDirectResolved(provider, owner, known)
+	directAnthropic := shouldForwardAnthropicMessagesDirectResolved(provider, owner, known) && !copilotFusionCascadeRequested(r.Context())
 	providerEndpoint := providerEndpointChatCompletions
 	providerModel := req.Model
 	if directAnthropic {

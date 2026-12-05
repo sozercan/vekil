@@ -77,6 +77,10 @@ func TestCopilotAPIVersionCatalogCompatibility(t *testing.T) {
 				wantVersion = "2026-08-20"
 			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == copilotEndpointMeta {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				if got := r.Header.Get("X-Github-Api-Version"); got != wantVersion {
 					t.Errorf("API version = %q, want %q", got, wantVersion)
 				}
