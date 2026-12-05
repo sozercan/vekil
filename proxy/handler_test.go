@@ -9216,6 +9216,10 @@ func TestNewProxyHandler_CopilotExcludeAndOpenAICodexIncludeAvoidsCollision(t *t
 	t.Setenv("CODEX_HOME", codexHome)
 
 	copilotServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == copilotEndpointMeta {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if got := r.URL.Path; got != "/models" {
 			t.Fatalf("expected Copilot /models lookup, got %s", got)
 		}
@@ -9650,6 +9654,10 @@ func TestNewProxyHandler_AllowsDuplicateModelIDsWithinSameProvider(t *testing.T)
 	t.Setenv("TEST_AZURE_API_KEY", "azure-test-key")
 
 	copilotServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == copilotEndpointMeta {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if got := r.URL.Path; got != "/models" {
 			t.Fatalf("expected /models lookup, got %s", got)
 		}

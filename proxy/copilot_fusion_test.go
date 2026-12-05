@@ -30,6 +30,7 @@ type copilotFusionTestSend struct {
 	path  string
 	model string
 	token string
+	body  []byte
 }
 
 type copilotFusionTestUpstream struct {
@@ -41,6 +42,12 @@ type copilotFusionTestUpstream struct {
 	mu        sync.Mutex
 	autoBody  []map[string]any
 	sends     []copilotFusionTestSend
+	plan      atomic.Value
+	meta      atomic.Value
+	planCalls atomic.Int32
+	metaCalls atomic.Int32
+	planBody  []map[string]any
+	versions  map[string]string
 }
 
 func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionTestUpstream {
@@ -49,8 +56,10 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 	if err != nil {
 		t.Fatal(err)
 	}
-	upstream := &copilotFusionTestUpstream{t: t}
+	upstream := &copilotFusionTestUpstream{t: t, versions: map[string]string{}}
 	upstream.selection.Store(selected)
+	upstream.meta.Store(`{"auto":{"tiers":[{"id":"balance","status":{"enabled":true}},{"id":"hydrafusion","status":{"enabled":true}},{"id":"hydrafusion-max","status":{"enabled":true}}]}}`)
+	upstream.plan.Store("")
 	upstream.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == providerEndpointModels {
@@ -58,6 +67,24 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		upstream.mu.Lock()
+		upstream.versions[r.URL.Path] = r.Header.Get("X-Github-Api-Version")
+		upstream.mu.Unlock()
+		if r.URL.Path == copilotEndpointMeta {
+			upstream.metaCalls.Add(1)
+			_, _ = io.WriteString(w, upstream.meta.Load().(string))
+			return
+		}
+		if r.URL.Path == copilotEndpointFusionPlan {
+			upstream.planCalls.Add(1)
+			var payload map[string]any
+			_ = json.Unmarshal(body, &payload)
+			upstream.mu.Lock()
+			upstream.planBody = append(upstream.planBody, payload)
+			upstream.mu.Unlock()
+			_, _ = io.WriteString(w, upstream.plan.Load().(string))
+			return
+		}
 		if r.URL.Path == copilotEndpointAuto {
 			upstream.autoCalls.Add(1)
 			var payload map[string]any
@@ -84,6 +111,7 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 			path:  r.URL.Path,
 			model: extractRequestModel(body),
 			token: r.Header.Get(copilotFusionSessionTokenHeader),
+			body:  body,
 		})
 		upstream.mu.Unlock()
 		switch r.URL.Path {
@@ -380,7 +408,7 @@ func TestCopilotFusionWebSocketRejectsModel(t *testing.T) {
 
 func TestCopilotFusionRequiresCopilotDefaultProvider(t *testing.T) {
 	h := &ProxyHandler{copilotFusion: newCopilotFusionRouter(), providersState: &providerSetup{}}
-	if h.copilotFusionEnabled() || h.isCopilotFusionModel(CopilotFusionModelID) {
+	if h.copilotFusionEnabled(CopilotFusionModelID) || h.copilotFusionEnabled(CopilotFusionMaxModelID) {
 		t.Fatal("copilot fusion enabled without a default Copilot provider")
 	}
 }

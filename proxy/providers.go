@@ -2805,6 +2805,10 @@ func (h *ProxyHandler) newProviderJSONInferenceRequest(ctx context.Context, prov
 	if err != nil {
 		return nil, &providerRequestError{statusCode: http.StatusBadRequest, err: err}
 	}
+	body, err = applyCopilotFusionReasoningEffort(ctx, provider, path, body, owners)
+	if err != nil {
+		return nil, &providerRequestError{statusCode: http.StatusBadRequest, err: err}
+	}
 	body, omitted := omitChatImagesBeyondOwnerLimit(body, path, owners)
 	if omitted > 0 && h.log != nil {
 		providerID := ""
@@ -2827,6 +2831,9 @@ func (h *ProxyHandler) newProviderJSONInferenceRequest(ctx context.Context, prov
 		}
 		if client != nil && client.Jar != nil {
 			req.Header = shallowCloneHeader(req.Header)
+		}
+		if err := h.bindCopilotFusionSession(req, provider, path, copilotInferenceModel(body, owners)); err != nil {
+			return nil, err
 		}
 		req = withCopilotInferenceRequest(req, provider, path, body, owners...)
 		req = withTaskInferenceRequest(req, path)

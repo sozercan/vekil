@@ -1768,10 +1768,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 		}
 	}
 
-	if _, owned := owners[CopilotFusionModelID]; !owned && h.copilotFusionEnabled() {
-		owners[CopilotFusionModelID] = mergedModelReservation{ownerID: h.copilotFusionProvider().id, rawPublicID: CopilotFusionModelID}
-		rawEntries = append(rawEntries, copilotFusionCatalogEntry)
-	}
+	rawEntries = h.appendCopilotFusionCatalogEntries(ctx, owners, rawEntries)
 
 	if sawDynamicProvider && allDynamicProvidersUnchanged {
 		return cachedModelsResponse{etag: ifNoneMatch}, true, nil

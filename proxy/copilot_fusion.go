@@ -48,11 +48,13 @@ type copilotFusionRouter struct {
 	now         func() time.Time
 	timeout     time.Duration
 	maxSessions int
+	tiers       copilotFusionTierCache
 }
 
 type copilotFusionSelection struct {
 	model     string
 	token     string
+	effort    string
 	reason    string
 	expiresAt time.Time
 	withImage bool
@@ -69,6 +71,7 @@ type copilotFusionConversation struct {
 	key      string
 	prompt   string
 	hasImage bool
+	level    copilotFusionLevel
 }
 
 type copilotFusionSessionContextKey struct{}
@@ -77,6 +80,9 @@ type copilotFusionSession struct {
 	providerID string
 	model      string
 	token      string
+	effort     string
+	source     [32]byte
+	expiresAt  time.Time
 }
 
 type copilotFusionError struct {
@@ -98,21 +104,22 @@ func newCopilotFusionRouter() *copilotFusionRouter {
 	}
 }
 
-func (h *ProxyHandler) copilotFusionEnabled() bool {
+func (h *ProxyHandler) copilotFusionEnabled(modelID string) bool {
 	if h == nil || h.copilotFusion == nil || h.copilotFusionProvider() == nil {
 		return false
 	}
 	if len(h.allowedModels) > 0 {
-		if _, ok := h.allowedModels[CopilotFusionModelID]; !ok {
+		if _, ok := h.allowedModels[modelID]; !ok {
 			return false
 		}
 	}
-	_, configured := h.providerSetup().lookupPublicModelEntry(CopilotFusionModelID)
+	_, configured := h.providerSetup().lookupPublicModelEntry(modelID)
 	return !configured
 }
 
-func (h *ProxyHandler) isCopilotFusionModel(model string) bool {
-	return strings.TrimSpace(model) == CopilotFusionModelID && h.copilotFusionEnabled()
+func (h *ProxyHandler) copilotFusionLevelForModel(model string) (copilotFusionLevel, bool) {
+	level, ok := copilotFusionLevelByModelID(strings.TrimSpace(model))
+	return level, ok && h.copilotFusionEnabled(level.modelID)
 }
 
 var copilotFusionCatalogEntry = json.RawMessage(`{"id":"copilot-fusion","object":"model","name":"Copilot Fusion","vendor":"GitHub","version":"copilot-fusion","preview":false,"model_picker_enabled":true,"model_picker_category":"versatile","capabilities":{"family":"copilot-fusion","object":"model_capabilities","type":"chat","tokenizer":"o200k_base","limits":{"max_context_window_tokens":256000,"max_prompt_tokens":128000,"max_output_tokens":64000},"supports":{"streaming":true,"tool_calls":true,"parallel_tool_calls":true,"vision":true,"structured_outputs":true,"reasoning_effort":["low","medium","high"]}},"supported_endpoints":["/chat/completions","/responses","/v1/messages"]}`)
@@ -126,14 +133,18 @@ func (h *ProxyHandler) copilotFusionProvider() *providerRuntime {
 }
 
 func (h *ProxyHandler) routeCopilotFusionRequest(w http.ResponseWriter, r *http.Request, surface copilotFusionSurface, body []byte) (*http.Request, []byte, bool) {
-	if h == nil || h.copilotFusion == nil || (!bytes.Contains(body, []byte(CopilotFusionModelID)) && !bytes.Contains(body, []byte(`\u`))) || !h.isCopilotFusionModel(extractRequestModel(body)) {
+	if h == nil || h.copilotFusion == nil || (!bytes.Contains(body, []byte(CopilotFusionModelID)) && !bytes.Contains(body, []byte(`\u`))) {
+		return r, body, true
+	}
+	level, ok := h.copilotFusionLevelForModel(extractRequestModel(body))
+	if !ok {
 		return r, body, true
 	}
 	if surface == copilotFusionUnsupported {
-		writeCopilotFusionError(w, surface, http.StatusBadRequest, fmt.Sprintf("model %q is not supported on %s", CopilotFusionModelID, r.URL.Path))
+		writeCopilotFusionError(w, surface, http.StatusBadRequest, fmt.Sprintf("model %q is not supported on %s", level.modelID, r.URL.Path))
 		return r, nil, false
 	}
-	routed, rewritten, err := h.applyCopilotFusion(r, surface, body)
+	routed, rewritten, err := h.applyCopilotFusion(r, level, surface, body)
 	if err != nil {
 		h.writeCopilotFusionFailure(w, r, surface, err)
 		return r, nil, false
@@ -142,7 +153,8 @@ func (h *ProxyHandler) routeCopilotFusionRequest(w http.ResponseWriter, r *http.
 }
 
 func (h *ProxyHandler) routeCopilotFusionGeminiRequest(w http.ResponseWriter, r *http.Request, model string) (*http.Request, bool) {
-	if !h.isCopilotFusionModel(normalizeGeminiModelName(model)) {
+	level, ok := h.copilotFusionLevelForModel(normalizeGeminiModelName(model))
+	if !ok {
 		return r, true
 	}
 	body, err := readBody(r)
@@ -152,7 +164,7 @@ func (h *ProxyHandler) routeCopilotFusionGeminiRequest(w http.ResponseWriter, r 
 		return r, false
 	}
 	_ = r.Body.Close()
-	routed, body, err := h.applyCopilotFusion(r, copilotFusionGemini, body)
+	routed, body, err := h.applyCopilotFusion(r, level, copilotFusionGemini, body)
 	if err != nil {
 		h.writeCopilotFusionFailure(w, r, copilotFusionGemini, err)
 		return r, false
@@ -174,30 +186,41 @@ func (h *ProxyHandler) writeCopilotFusionFailure(w http.ResponseWriter, r *http.
 	writeCopilotFusionError(w, surface, status, err.Error())
 }
 
-func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusionSurface, body []byte) (*http.Request, []byte, error) {
+func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLevel, surface copilotFusionSurface, body []byte) (*http.Request, []byte, error) {
 	if surface == copilotFusionResponses || surface == copilotFusionCompact {
 		if field, ok := copilotFusionStoredStateField(body); ok {
-			return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("%s does not support %s; send the full conversation history in input", CopilotFusionModelID, field)}
+			return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("%s does not support %s; send the full conversation history in input", level.modelID, field)}
 		}
 	}
 	conversation, err := parseCopilotFusionConversation(surface, body)
 	if err != nil {
-		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: %v", CopilotFusionModelID, err)}
+		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: %v", level.modelID, err)}
 	}
 	bodyModel := extractRequestModel(body)
-	if surface == copilotFusionGemini && bodyModel != "" && normalizeGeminiModelName(bodyModel) != CopilotFusionModelID {
-		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("body model %q does not match path model %q", bodyModel, CopilotFusionModelID)}
+	if surface == copilotFusionGemini && bodyModel != "" && normalizeGeminiModelName(bodyModel) != level.modelID {
+		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("body model %q does not match path model %q", bodyModel, level.modelID)}
 	}
 	rewriteBodyModel := surface != copilotFusionGemini || bodyModel != ""
 	if _, ok := replaceSingleTopLevelRawJSONField(body, "model", []byte(`""`)); rewriteBodyModel && !ok {
-		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: the request must contain exactly one top-level model field", CopilotFusionModelID)}
+		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: the request must contain exactly one top-level model field", level.modelID)}
 	}
 	provider := h.copilotFusionProvider()
 	if provider == nil {
 		return r, nil, &copilotFusionError{status: http.StatusServiceUnavailable, message: "copilot fusion requires GitHub Copilot as the default provider"}
 	}
+	credential, err := h.auth.GetCredential(r.Context())
+	if err != nil {
+		return r, nil, &copilotFusionError{status: http.StatusServiceUnavailable, message: fmt.Sprintf("copilot fusion could not read the Copilot account: %v", err)}
+	}
+	if conversation.key != "" {
+		conversation.key = level.modelID + "|" + hex.EncodeToString(credential.SourceFingerprint[:8]) + "|" + conversation.key
+	}
+	conversation.level = level
 
 	selection, routed, err := h.copilotFusion.resolve(r.Context(), conversation, func(ctx context.Context, prompt string, hasImage bool) (copilotFusionSelection, error) {
+		if level.planned() {
+			return h.requestCopilotFusionPlan(ctx, provider, level, prompt)
+		}
 		return h.requestCopilotFusionDecision(ctx, provider, prompt, hasImage)
 	})
 	if err != nil {
@@ -227,7 +250,8 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusion
 	if routed && h.log != nil {
 		h.log.Info("copilot fusion selected model",
 			logger.F("model", selection.model),
-			logger.F("tier", copilotFusionTier),
+			logger.F("level", level.name),
+			logger.F("reasoning_effort", selection.effort),
 			logger.F("reason", selection.reason),
 			logger.F("conversation", shortCopilotFusionKey(conversation.key)),
 		)
@@ -236,6 +260,9 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusion
 		providerID: provider.id,
 		model:      selection.model,
 		token:      selection.token,
+		effort:     selection.effort,
+		source:     credential.SourceFingerprint,
+		expiresAt:  selection.expiresAt,
 	})
 	return r.WithContext(ctx), body, nil
 }
@@ -319,7 +346,11 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 
 func (f *copilotFusionRouter) decide(ctx context.Context, conversation copilotFusionConversation, decide func(context.Context, string, bool) (copilotFusionSelection, error)) (copilotFusionSelection, error) {
 	if strings.TrimSpace(conversation.prompt) == "" {
-		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("model %q needs a user text prompt to select a model", CopilotFusionModelID)}
+		modelID := conversation.level.modelID
+		if modelID == "" {
+			modelID = CopilotFusionModelID
+		}
+		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("model %q needs a user text prompt to select a model", modelID)}
 	}
 	decisionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.timeout)
 	defer cancel()
@@ -330,7 +361,7 @@ func (f *copilotFusionRouter) decide(ctx context.Context, conversation copilotFu
 	if !selection.expiresAt.After(f.now()) {
 		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusBadGateway, message: "copilot fusion returned an expired session"}
 	}
-	selection.withImage = conversation.hasImage
+	selection.withImage = selection.withImage || conversation.hasImage
 	return selection, nil
 }
 
@@ -367,35 +398,9 @@ func (h *ProxyHandler) requestCopilotFusionDecision(ctx context.Context, provide
 	if err != nil {
 		return copilotFusionSelection{}, err
 	}
-	resp, err := h.doWithRetry(func() (*http.Request, error) {
-		return h.newProviderJSONRequest(ctx, provider, http.MethodPost, copilotEndpointAuto, body, nil, "")
-	})
-	if err != nil {
-		var upstreamErr *upstreamError
-		if errors.As(err, &upstreamErr) {
-			return copilotFusionSelection{}, &copilotFusionError{
-				status:  copilotFusionUpstreamStatus(upstreamErr.statusCode),
-				message: fmt.Sprintf("copilot fusion model selection failed with status %d: %s", upstreamErr.statusCode, summarizeCopilotFusionBody(upstreamErr.body)),
-			}
-		}
-		if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return copilotFusionSelection{}, &copilotFusionError{status: http.StatusGatewayTimeout, message: "copilot fusion model selection timed out"}
-		}
-		return copilotFusionSelection{}, err
-	}
-	defer drainAndClose(resp.Body)
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, copilotFusionMaxDecisionBytes+1))
+	raw, _, err := h.doCopilotFusionRequest(ctx, provider, http.MethodPost, copilotEndpointAuto, "", body, "model selection", true)
 	if err != nil {
 		return copilotFusionSelection{}, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return copilotFusionSelection{}, &copilotFusionError{
-			status:  copilotFusionUpstreamStatus(resp.StatusCode),
-			message: fmt.Sprintf("copilot fusion model selection failed with status %d: %s", resp.StatusCode, summarizeCopilotFusionBody(raw)),
-		}
-	}
-	if len(raw) > copilotFusionMaxDecisionBytes {
-		return copilotFusionSelection{}, &copilotFusionError{status: http.StatusBadGateway, message: "copilot fusion model selection response is too large"}
 	}
 	var decision struct {
 		SessionToken  string `json:"session_token"`
@@ -419,6 +424,64 @@ func (h *ProxyHandler) requestCopilotFusionDecision(ctx context.Context, provide
 		reason:    strings.TrimSpace(decision.SelectionText),
 		expiresAt: time.Unix(decision.ExpiresAt, 0),
 	}, nil
+}
+
+func (h *ProxyHandler) doCopilotFusionRequest(ctx context.Context, provider *providerRuntime, method, path, apiVersion string, body []byte, operation string, retry bool) ([]byte, http.Header, error) {
+	newRequest := func() (*http.Request, error) {
+		req, err := h.newProviderJSONRequest(ctx, provider, method, path, body, nil, "")
+		if err == nil && apiVersion != "" {
+			req.Header = req.Header.Clone()
+			req.Header.Set("X-Github-Api-Version", apiVersion)
+		}
+		return req, err
+	}
+	var resp *http.Response
+	var err error
+	if retry {
+		resp, err = h.doWithRetry(newRequest)
+	} else {
+		resp, err = h.doCopilotFusionOnce(newRequest)
+	}
+	if err != nil {
+		var upstreamErr *upstreamError
+		if errors.As(err, &upstreamErr) {
+			return nil, nil, &copilotFusionError{
+				status:  copilotFusionUpstreamStatus(upstreamErr.statusCode),
+				message: fmt.Sprintf("copilot fusion %s failed with status %d: %s", operation, upstreamErr.statusCode, summarizeCopilotFusionBody(upstreamErr.body)),
+			}
+		}
+		if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, nil, &copilotFusionError{status: http.StatusGatewayTimeout, message: fmt.Sprintf("copilot fusion %s timed out", operation)}
+		}
+		return nil, nil, err
+	}
+	defer drainAndClose(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, copilotFusionMaxDecisionBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, &copilotFusionError{
+			status:  copilotFusionUpstreamStatus(resp.StatusCode),
+			message: fmt.Sprintf("copilot fusion %s failed with status %d: %s", operation, resp.StatusCode, summarizeCopilotFusionBody(raw)),
+		}
+	}
+	if len(raw) > copilotFusionMaxDecisionBytes {
+		return nil, nil, &copilotFusionError{status: http.StatusBadGateway, message: fmt.Sprintf("copilot fusion %s response is too large", operation)}
+	}
+	return raw, resp.Header, nil
+}
+
+func (h *ProxyHandler) doCopilotFusionOnce(newRequest func() (*http.Request, error)) (*http.Response, error) {
+	req, err := newRequest()
+	if err != nil {
+		return nil, err
+	}
+	client := h.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Do(req)
 }
 
 func copilotFusionUpstreamStatus(status int) int {
@@ -463,13 +526,36 @@ func copyCopilotFusionSessionContext(dst, src context.Context) context.Context {
 	return dst
 }
 
-func applyCopilotFusionSessionHeader(req *http.Request, provider *providerRuntime, model string) {
-	session, ok := copilotFusionSessionFromContext(req.Context())
+func copilotFusionSessionFor(ctx context.Context, provider *providerRuntime, model string) (copilotFusionSession, bool) {
+	session, ok := copilotFusionSessionFromContext(ctx)
 	if !ok || provider == nil || session.providerID != provider.id || session.model != strings.TrimSpace(model) {
-		return
+		return copilotFusionSession{}, false
+	}
+	return session, true
+}
+
+func (h *ProxyHandler) bindCopilotFusionSession(req *http.Request, provider *providerRuntime, path, model string) error {
+	if !copilotFusionInferencePath(path) {
+		return nil
+	}
+	session, ok := copilotFusionSessionFor(req.Context(), provider, model)
+	if !ok {
+		return nil
+	}
+	now := time.Now
+	if h != nil && h.copilotFusion != nil {
+		now = h.copilotFusion.now
+	}
+	if !now().Before(session.expiresAt) {
+		return &providerRequestError{statusCode: http.StatusConflict, err: fmt.Errorf("copilot fusion session for model %q expired; retry the request", session.model)}
+	}
+	source, ok := req.Context().Value(copilotSourceFingerprintContextKey{}).([32]byte)
+	if !ok || source != session.source {
+		return &providerRequestError{statusCode: http.StatusConflict, err: fmt.Errorf("copilot fusion session for model %q belongs to a different Copilot account; retry the request", session.model)}
 	}
 	req.Header = req.Header.Clone()
 	req.Header.Set(copilotFusionSessionTokenHeader, session.token)
+	return nil
 }
 
 func rewriteGeminiPathModel(path, model string) string {
