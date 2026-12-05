@@ -78,6 +78,7 @@ type cachedModelsResponse struct {
 	expiry       time.Time
 	etag         string
 	responseETag string
+	fusionModels string
 }
 
 type requestBodyError struct {
@@ -1354,6 +1355,9 @@ func (h *ProxyHandler) ensureCanonicalModelsCacheEntry(ctx, waitCtx context.Cont
 			ifNoneMatch = entry.etag
 		}
 		refreshed, notModified, err := h.buildMergedModelsEntry(ctx, "", ifNoneMatch)
+		if err == nil && notModified && ok && refreshed.fusionModels != entry.fusionModels {
+			refreshed, notModified, err = h.buildMergedModelsEntry(ctx, "", "")
+		}
 		if err != nil {
 			h.recordCanonicalModelsRefreshFailure(h.models.nowTime(), err)
 			return modelsCacheFlightResult{entry: entry, hasEntry: ok, err: err}
@@ -1768,10 +1772,10 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 		}
 	}
 
-	rawEntries = h.appendCopilotFusionCatalogEntries(ctx, owners, rawEntries)
+	rawEntries, fusionModels, fusionPlanned := h.appendCopilotFusionCatalogEntries(ctx, owners, rawEntries)
 
 	if sawDynamicProvider && allDynamicProvidersUnchanged {
-		return cachedModelsResponse{etag: ifNoneMatch}, true, nil
+		return cachedModelsResponse{etag: ifNoneMatch, fusionModels: fusionModels}, true, nil
 	}
 
 	body, err := json.Marshal(struct {
@@ -1792,7 +1796,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 	annotated, responsesOverChat := h.annotateResponsesOverChatCatalog(body)
 	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat)
 	var responseETag string
-	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) {
+	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) || fusionPlanned {
 		responseETag = fmt.Sprintf(`"vekil-%x"`, sha256.Sum256(representation))
 	}
 	return cachedModelsResponse{
@@ -1801,6 +1805,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 		expiry:       h.models.nowTime().Add(modelsCacheTTL),
 		etag:         mergedETag,
 		responseETag: responseETag,
+		fusionModels: fusionModels,
 	}, false, nil
 }
 

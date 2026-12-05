@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ Score the candidate with an integer from 1 to 5:
 4 - complete and well supported.
 5 - excellent: complete, correct, and clear.
 Respond with only a JSON object of the form {"score": <integer 1-5>, "rationale": "<brief explanation naming any defects>"}.`
+
+var copilotFusionJudgeDelimiters = regexp.MustCompile(`(?i)<\s*/?\s*(conversation|candidate_answer)\s*>`)
 
 const copilotFusionRepairInstructions = "A reviewer rejected the previous answer:\n\n%s\n\nWrite a complete, corrected answer to my original request. Reply with the final answer only, without mentioning the review."
 
@@ -113,19 +116,24 @@ func (h *ProxyHandler) executeCopilotFusionCascade(ctx context.Context, body []b
 	if err != nil {
 		return chatExecutionResult{}, err
 	}
-	candidate, ok := copilotFusionCompletionText(draft)
-	if !ok {
-		return chatExecutionResult{}, &providerRequestError{statusCode: http.StatusBadGateway, err: fmt.Errorf("copilot fusion draft model %q returned no text", cascade.draft.model)}
-	}
-	usage := addCopilotFusionUsage(nil, draft.Usage)
+	var accounting copilotFusionAccounting
+	accounting.add(draft)
 
 	final, outcome := draft, "accepted"
-	verdict, judgeUsage, judgeErr := h.judgeCopilotFusionDraft(cascadeCtx, session, cascade.judge, request, candidate)
-	usage = addCopilotFusionUsage(usage, judgeUsage)
-	if err := cascadeCtx.Err(); err != nil {
-		return chatExecutionResult{}, err
+	var verdict copilotFusionVerdict
+	var judgeErr error
+	candidate, hasText := copilotFusionCompletionText(draft)
+	if hasText {
+		var judged *models.OpenAIResponse
+		verdict, judged, judgeErr = h.judgeCopilotFusionDraft(cascadeCtx, session, cascade.judge, request, candidate)
+		accounting.add(judged)
+		if err := cascadeCtx.Err(); err != nil {
+			return chatExecutionResult{}, err
+		}
 	}
 	switch {
+	case !hasText:
+		outcome = "empty"
 	case judgeErr != nil:
 		outcome = "unreviewed"
 		if h.log != nil {
@@ -137,14 +145,11 @@ func (h *ProxyHandler) executeCopilotFusionCascade(ctx context.Context, body []b
 		if err != nil {
 			return chatExecutionResult{}, err
 		}
-		final, route, err = h.runCopilotFusionStep(cascadeCtx, session, cascade.repair, repairRequest, stepOptions)
+		final, route, err = h.runCopilotFusionStep(withoutAnthropicChatCacheControl(cascadeCtx), session, cascade.repair, repairRequest, stepOptions)
 		if err != nil {
 			return chatExecutionResult{}, err
 		}
-		if _, ok := copilotFusionCompletionText(final); !ok {
-			return chatExecutionResult{}, &providerRequestError{statusCode: http.StatusBadGateway, err: fmt.Errorf("copilot fusion repair model %q returned no text", cascade.repair.model)}
-		}
-		usage = addCopilotFusionUsage(usage, final.Usage)
+		accounting.add(final)
 	}
 	if h.log != nil {
 		h.log.Info("copilot fusion cascade finished",
@@ -157,7 +162,9 @@ func (h *ProxyHandler) executeCopilotFusionCascade(ctx context.Context, body []b
 		)
 	}
 
+	usage := accounting.usage
 	final.Usage = usage
+	final.CopilotUsage = accounting.copilotUsage()
 	for index := range final.Choices {
 		final.Choices[index].Message.ReasoningContent = nil
 		final.Choices[index].Message.ReasoningText = nil
@@ -248,11 +255,16 @@ func copilotFusionCompletionText(completion *models.OpenAIResponse) (string, boo
 	return text, err == nil && strings.TrimSpace(text) != ""
 }
 
-func (h *ProxyHandler) judgeCopilotFusionDraft(ctx context.Context, session copilotFusionSession, step copilotFusionStep, request map[string]json.RawMessage, candidate string) (copilotFusionVerdict, *models.OpenAIUsage, error) {
+func withoutAnthropicChatCacheControl(ctx context.Context) context.Context {
+	return context.WithValue(ctx, anthropicChatCacheControlContextKey{}, (*anthropicChatCacheRequest)(nil))
+}
+
+func (h *ProxyHandler) judgeCopilotFusionDraft(ctx context.Context, session copilotFusionSession, step copilotFusionStep, request map[string]json.RawMessage, candidate string) (copilotFusionVerdict, *models.OpenAIResponse, error) {
 	transcript, err := copilotFusionJudgeTranscript(request["messages"])
 	if err != nil {
 		return copilotFusionVerdict{}, nil, err
 	}
+	candidate = copilotFusionJudgeDelimiters.ReplaceAllString(candidate, "[$1 tag]")
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -264,7 +276,7 @@ func (h *ProxyHandler) judgeCopilotFusionDraft(ctx context.Context, session copi
 	if err != nil {
 		return copilotFusionVerdict{}, nil, err
 	}
-	completion, _, err := h.runCopilotFusionStep(ctx, session, step, map[string]json.RawMessage{
+	completion, _, err := h.runCopilotFusionStep(withoutAnthropicChatCacheControl(ctx), session, step, map[string]json.RawMessage{
 		"messages": messages,
 		"stream":   json.RawMessage("false"),
 	}, chatExecutionOptions{})
@@ -273,10 +285,10 @@ func (h *ProxyHandler) judgeCopilotFusionDraft(ctx context.Context, session copi
 	}
 	text, ok := copilotFusionCompletionText(completion)
 	if !ok {
-		return copilotFusionVerdict{}, completion.Usage, fmt.Errorf("judge returned no text")
+		return copilotFusionVerdict{}, completion, fmt.Errorf("judge returned no text")
 	}
 	verdict, err := parseCopilotFusionVerdict(text)
-	return verdict, completion.Usage, err
+	return verdict, completion, err
 }
 
 func copilotFusionJudgeTranscript(raw json.RawMessage) (string, error) {
@@ -305,7 +317,8 @@ func copilotFusionJudgeTranscript(raw json.RawMessage) (string, error) {
 		}
 		transcript.WriteString("\n\n")
 	}
-	return boundCopilotFusionText(strings.TrimSpace(transcript.String()), copilotFusionJudgeContextBytes), nil
+	text := copilotFusionJudgeDelimiters.ReplaceAllString(strings.TrimSpace(transcript.String()), "[$1 tag]")
+	return boundCopilotFusionText(text, copilotFusionJudgeContextBytes), nil
 }
 
 func boundCopilotFusionText(text string, limit int) string {
@@ -332,7 +345,7 @@ func parseCopilotFusionVerdict(text string) (copilotFusionVerdict, error) {
 	}
 	score, err := strconv.Atoi(strings.TrimSpace(string(raw.Score)))
 	if err != nil || score < 1 || score > 5 {
-		return copilotFusionVerdict{}, fmt.Errorf("judge score %s is not an integer from 1 to 5", strings.TrimSpace(string(raw.Score)))
+		return copilotFusionVerdict{}, errors.New("judge score is not an integer from 1 to 5")
 	}
 	rationale := strings.TrimSpace(raw.Rationale)
 	if rationale == "" {
@@ -371,6 +384,52 @@ func copilotFusionRepairRequest(request map[string]json.RawMessage, draft *model
 	}
 	repair["messages"] = encoded
 	return repair, nil
+}
+
+type copilotFusionAccounting struct {
+	usage   *models.OpenAIUsage
+	copilot []json.RawMessage
+}
+
+func (a *copilotFusionAccounting) add(completion *models.OpenAIResponse) {
+	if completion == nil {
+		return
+	}
+	a.usage = addCopilotFusionUsage(a.usage, completion.Usage)
+	if len(completion.CopilotUsage) > 0 {
+		a.copilot = append(a.copilot, completion.CopilotUsage)
+	}
+}
+
+func (a *copilotFusionAccounting) copilotUsage() json.RawMessage {
+	if len(a.copilot) <= 1 {
+		if len(a.copilot) == 0 {
+			return nil
+		}
+		return a.copilot[0]
+	}
+	var totals copilotUsageTotals
+	var details []json.RawMessage
+	for _, raw := range a.copilot {
+		if step, ok := parseCopilotUsage(raw); ok {
+			totals.add(step)
+		}
+		var envelope struct {
+			TokenDetails []json.RawMessage `json:"token_details"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil {
+			details = append(details, envelope.TokenDetails...)
+		}
+	}
+	encoded, err := json.Marshal(struct {
+		TotalNanoAIU int64             `json:"total_nano_aiu"`
+		ComputeUnits int64             `json:"compute_units"`
+		TokenDetails []json.RawMessage `json:"token_details,omitempty"`
+	}{totals.TotalNanoAIU, totals.ComputeUnits, details})
+	if err != nil {
+		return a.copilot[len(a.copilot)-1]
+	}
+	return encoded
 }
 
 func addCopilotFusionUsage(total, usage *models.OpenAIUsage) *models.OpenAIUsage {

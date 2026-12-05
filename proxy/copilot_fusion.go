@@ -223,14 +223,25 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, level copilotFusionLe
 	conversation.allowCascade = copilotFusionCascadeSurface(surface) && !conversation.hasTools
 
 	selection, routed, err := h.copilotFusion.resolve(r.Context(), conversation, func(ctx context.Context, prompt string, hasImage bool) (copilotFusionSelection, error) {
-		if !level.planned() {
-			return h.requestCopilotFusionDecision(ctx, provider, prompt, hasImage)
+		var selection copilotFusionSelection
+		var err error
+		if level.planned() {
+			selection, err = h.requestCopilotFusionPlan(ctx, provider, level, prompt)
+		} else {
+			selection, err = h.requestCopilotFusionDecision(ctx, provider, prompt, hasImage)
 		}
-		selection, err := h.requestCopilotFusionPlan(ctx, provider, level, prompt)
-		if err == nil && selection.cascade != nil && !conversation.allowCascade {
+		if err != nil {
+			return copilotFusionSelection{}, err
+		}
+		if selection.cascade != nil && !conversation.allowCascade {
 			return copilotFusionSelection{}, copilotFusionCascadeUnsupportedError(level, surface, selection.cascade)
 		}
-		return selection, err
+		for _, model := range selection.models() {
+			if err := h.validateCopilotFusionSelection(ctx, provider, surface, model); err != nil {
+				return copilotFusionSelection{}, err
+			}
+		}
+		return selection, nil
 	})
 	if err != nil {
 		return r, nil, err
@@ -648,11 +659,15 @@ func parseCopilotFusionConversation(surface copilotFusionSurface, body []byte) (
 
 func copilotFusionRequestHasTools(body []byte) bool {
 	var request struct {
-		Tools     json.RawMessage `json:"tools"`
-		Functions json.RawMessage `json:"functions"`
+		Tools            json.RawMessage `json:"tools"`
+		Functions        json.RawMessage `json:"functions"`
+		WebSearchOptions json.RawMessage `json:"web_search_options"`
 	}
 	if json.Unmarshal(body, &request) != nil {
 		return false
+	}
+	if !rawJSONIsNullOrEmpty(request.WebSearchOptions) {
+		return true
 	}
 	for _, raw := range []json.RawMessage{request.Tools, request.Functions} {
 		var entries []json.RawMessage

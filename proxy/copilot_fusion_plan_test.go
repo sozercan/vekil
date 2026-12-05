@@ -207,6 +207,11 @@ func TestCopilotFusionMultiStepPlansFailClosedBeforeInference(t *testing.T) {
 			body: `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}],"tools":[{"type":"function","function":{"name":"run","parameters":{"type":"object"}}}]}`,
 			want: "requests with tools",
 		},
+		"cascade with web search": {
+			plan: cascade, handler: "chat", path: "/v1/chat/completions",
+			body: `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}],"web_search_options":{}}`,
+			want: "requests with tools",
+		},
 		"cascade on responses": {
 			plan: cascade, handler: "responses", path: "/v1/responses",
 			body: `{"model":"copilot-fusion-max","input":"task"}`,
@@ -237,6 +242,51 @@ func TestCopilotFusionMultiStepPlansFailClosedBeforeInference(t *testing.T) {
 				t.Fatalf("plan calls = %d, want the failed plan not cached", got)
 			}
 		})
+	}
+}
+
+func TestCopilotFusionPlanWithUnservedModelIsNotCached(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "cascade", "draft:claude-model:xhigh", "escalation:chat-model:high", "repair:missing-model:max"))
+	h := newCopilotFusionTestHandler(t, upstream)
+	body := `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}]}`
+
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body)
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "missing-model") {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion-max", "solo", "generation:chat-model:max"))
+	if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+		t.Fatalf("retry status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if got := upstream.planCalls.Load(); got != 2 {
+		t.Fatalf("plan calls = %d, want the rejected plan not cached", got)
+	}
+}
+
+func TestCopilotFusionCatalogRefreshPicksUpTierChanges(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "chat-model")
+	upstream.meta.Store(`{"auto":{"tiers":[{"id":"hydrafusion","status":{"enabled":false}}]}}`)
+	h := newCopilotFusionTestHandler(t, upstream)
+	now := time.Now()
+	h.models.now = func() time.Time { return now }
+	h.copilotFusion.now = func() time.Time { return now }
+	catalog := func() string {
+		recorder := httptest.NewRecorder()
+		h.HandleModels(recorder, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		return recorder.Body.String()
+	}
+
+	if body := catalog(); strings.Contains(body, CopilotFusionHighModelID) {
+		t.Fatalf("catalog = %s, want High hidden while disabled", body)
+	}
+	upstream.meta.Store(`{"auto":{"tiers":[{"id":"hydrafusion","status":{"enabled":true}}]}}`)
+	now = now.Add(time.Hour)
+	if body := catalog(); !strings.Contains(body, CopilotFusionHighModelID) {
+		t.Fatalf("catalog = %s, want High listed after the tier is enabled", body)
+	}
+	if upstream.catalog304.Load() == 0 {
+		t.Fatal("refresh did not exercise the unchanged upstream catalog path")
 	}
 }
 

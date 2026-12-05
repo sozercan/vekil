@@ -330,7 +330,9 @@ func setCopilotFusionNestedField(raw json.RawMessage, key string, value json.Raw
 	return json.Marshal(object)
 }
 
-func (h *ProxyHandler) appendCopilotFusionCatalogEntries(ctx context.Context, owners map[string]mergedModelReservation, entries []json.RawMessage) []json.RawMessage {
+func (h *ProxyHandler) appendCopilotFusionCatalogEntries(ctx context.Context, owners map[string]mergedModelReservation, entries []json.RawMessage) ([]json.RawMessage, string, bool) {
+	var appended []string
+	planned := false
 	for _, level := range copilotFusionLevels {
 		if _, owned := owners[level.modelID]; owned || !h.copilotFusionEnabled(level.modelID) {
 			continue
@@ -343,6 +345,8 @@ func (h *ProxyHandler) appendCopilotFusionCatalogEntries(ctx context.Context, ow
 		}
 		owners[level.modelID] = mergedModelReservation{ownerID: provider.id, rawPublicID: level.modelID}
 		entries = append(entries, copilotFusionCatalogEntryFor(level))
+		appended = append(appended, level.modelID)
+		planned = planned || level.planned()
 	}
-	return entries
+	return entries, strings.Join(appended, ","), planned
 }

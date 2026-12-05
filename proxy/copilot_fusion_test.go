@@ -34,21 +34,22 @@ type copilotFusionTestSend struct {
 }
 
 type copilotFusionTestUpstream struct {
-	t         *testing.T
-	server    *httptest.Server
-	selection atomic.Value
-	autoCalls atomic.Int32
-	autoFail  atomic.Bool
-	mu        sync.Mutex
-	autoBody  []map[string]any
-	sends     []copilotFusionTestSend
-	plan      atomic.Value
-	meta      atomic.Value
-	planCalls atomic.Int32
-	metaCalls atomic.Int32
-	planBody  []map[string]any
-	versions  map[string]string
-	reply     atomic.Value
+	t          *testing.T
+	server     *httptest.Server
+	selection  atomic.Value
+	autoCalls  atomic.Int32
+	autoFail   atomic.Bool
+	mu         sync.Mutex
+	autoBody   []map[string]any
+	sends      []copilotFusionTestSend
+	plan       atomic.Value
+	meta       atomic.Value
+	planCalls  atomic.Int32
+	metaCalls  atomic.Int32
+	planBody   []map[string]any
+	versions   map[string]string
+	reply      atomic.Value
+	catalog304 atomic.Int32
 }
 
 type copilotFusionTestReply func(copilotFusionTestSend) (int, string)
@@ -66,6 +67,12 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 	upstream.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == providerEndpointModels {
+			w.Header().Set("ETag", `"catalog-v1"`)
+			if r.Header.Get("If-None-Match") == `"catalog-v1"` {
+				upstream.catalog304.Add(1)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			_, _ = io.WriteString(w, copilotFusionTestCatalog)
 			return
 		}
