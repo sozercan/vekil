@@ -44,7 +44,6 @@ configuration block, default application-data paths, retention, and pruning.
 | — | `INBOUND_AUTH_TOKEN` | unset | Shared caller token; see [Caller authentication](#caller-authentication). Environment or `--env-file` only, there is no flag |
 | `--streaming-upstream-timeout` | `STREAMING_UPSTREAM_TIMEOUT` | `1h0m0s` | Timeout for streaming upstream inference requests |
 | `--responses-over-chat-models` | `RESPONSES_OVER_CHAT_MODELS` | unset | Comma-separated public model IDs that may serve `POST /v1/responses` through their native Chat Completions endpoint when they have no native Responses endpoint. Off by default; see [Responses-over-Chat](responses.md#responses-compatibility-over-a-native-chat-model-responses-over-chat). The tray app reads the environment variable. |
-| `--copilot-fusion` | `COPILOT_FUSION` | `false` | Expose the `copilot-fusion` model, which serves each conversation with the Copilot model that Copilot Fusion Standard selects. Requires GitHub Copilot as the default provider; see [Copilot Fusion](api.md#copilot-fusion-copilot-fusion). The tray app reads the environment variable. |
 
 Native CLI and tray-app runs default to `127.0.0.1`. Container deployments that publish the proxy port must bind to `0.0.0.0`; the official image and sample Kubernetes manifest set `HOST=0.0.0.0` for that path.
 

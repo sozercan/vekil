@@ -113,7 +113,7 @@ func (u *copilotFusionTestUpstream) recordedAutoBodies() []map[string]any {
 
 func newCopilotFusionTestHandler(t *testing.T, upstream *copilotFusionTestUpstream, opts ...Option) *ProxyHandler {
 	t.Helper()
-	opts = append([]Option{WithCopilotBaseURL(upstream.server.URL), WithCopilotFusion(true)}, opts...)
+	opts = append([]Option{WithCopilotBaseURL(upstream.server.URL)}, opts...)
 	h, err := NewProxyHandler(auth.NewTestAuthenticator("test-token"), logger.NewWithWriter(logger.LevelError, io.Discard), opts...)
 	if err != nil {
 		t.Fatal(err)
@@ -122,11 +122,11 @@ func newCopilotFusionTestHandler(t *testing.T, upstream *copilotFusionTestUpstre
 	return h
 }
 
-func serveCopilotFusionTestRequest(h *ProxyHandler, surface CopilotFusionSurface, next http.HandlerFunc, path, body string) *httptest.ResponseRecorder {
+func serveCopilotFusionTestRequest(handler http.HandlerFunc, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
-	h.CopilotFusionHandler(surface, next)(recorder, req)
+	handler(recorder, req)
 	return recorder
 }
 
@@ -135,14 +135,14 @@ func TestCopilotFusionChatRoutesConversationToSelectedModelWithSessionToken(t *t
 	h := newCopilotFusionTestHandler(t, upstream)
 
 	first := `{"model":"copilot-fusion","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"fix the build"}]}`
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions, "/v1/chat/completions", first)
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", first)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("first status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 
 	upstream.selection.Store("claude-model")
 	second := `{"model":"copilot-fusion","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"fix the build"},{"role":"assistant","content":"done"},{"role":"user","content":"now add a test"}]}`
-	recorder = serveCopilotFusionTestRequest(h, CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions, "/v1/chat/completions", second)
+	recorder = serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", second)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("second status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -174,7 +174,7 @@ func TestCopilotFusionNewConversationRoutesAgain(t *testing.T) {
 
 	for _, prompt := range []string{"first task", "second task"} {
 		body := `{"model":"copilot-fusion","messages":[{"role":"user","content":"` + prompt + `"}]}`
-		if recorder := serveCopilotFusionTestRequest(h, CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
+		if recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body); recorder.Code != http.StatusOK {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 		}
 	}
@@ -187,7 +187,7 @@ func TestCopilotFusionLeavesOtherModelsUntouched(t *testing.T) {
 	upstream := newCopilotFusionTestUpstream(t, "chat-model")
 	h := newCopilotFusionTestHandler(t, upstream)
 
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"chat-model","messages":[{"role":"user","content":"hi"}]}`)
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"chat-model","messages":[{"role":"user","content":"hi"}]}`)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -200,19 +200,19 @@ func TestCopilotFusionLeavesOtherModelsUntouched(t *testing.T) {
 	}
 }
 
-func TestCopilotFusionDisabledPassesModelThrough(t *testing.T) {
+func TestCopilotFusionRespectsAllowedModels(t *testing.T) {
 	upstream := newCopilotFusionTestUpstream(t, "chat-model")
-	h := newCopilotFusionTestHandler(t, upstream, WithCopilotFusion(false))
+	h := newCopilotFusionTestHandler(t, upstream, WithAllowedModels("chat-model"))
 
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"copilot-fusion","messages":[{"role":"user","content":"hi"}]}`)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"copilot-fusion","messages":[{"role":"user","content":"hi"}]}`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s, want the allowlist to reject copilot-fusion", recorder.Code, recorder.Body.String())
 	}
 	if got := upstream.autoCalls.Load(); got != 0 {
-		t.Fatalf("auto calls = %d, want none while disabled", got)
+		t.Fatalf("auto calls = %d, want none", got)
 	}
-	if sends := upstream.recordedSends(); len(sends) != 1 || sends[0].model != "copilot-fusion" {
-		t.Fatalf("sends = %+v", sends)
+	if sends := upstream.recordedSends(); len(sends) != 0 {
+		t.Fatalf("sends = %+v, want none", sends)
 	}
 }
 
@@ -225,7 +225,7 @@ func TestCopilotFusionResponsesUsesNativeResponsesModel(t *testing.T) {
 		`{"type":"message","role":"user","content":[{"type":"input_text","text":"refactor the parser"}]},` +
 		`{"type":"function_call","call_id":"c1","name":"shell","arguments":"{}"},` +
 		`{"type":"function_call_output","call_id":"c1","output":"ok"}],"stream":false}`
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionResponses, h.HandleResponses, "/v1/responses", body)
+	recorder := serveCopilotFusionTestRequest(h.HandleResponses, "/v1/responses", body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -242,7 +242,7 @@ func TestCopilotFusionResponsesRejectsChatOnlySelection(t *testing.T) {
 	upstream := newCopilotFusionTestUpstream(t, "chat-model")
 	h := newCopilotFusionTestHandler(t, upstream)
 
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionResponses, h.HandleResponses, "/v1/responses", `{"model":"copilot-fusion","input":"hello"}`)
+	recorder := serveCopilotFusionTestRequest(h.HandleResponses, "/v1/responses", `{"model":"copilot-fusion","input":"hello"}`)
 	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "--responses-over-chat-models") {
 		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
 	}
@@ -255,7 +255,7 @@ func TestCopilotFusionChatOverResponsesSelectionKeepsSessionToken(t *testing.T) 
 	upstream := newCopilotFusionTestUpstream(t, "resp-model")
 	h := newCopilotFusionTestHandler(t, upstream)
 
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"copilot-fusion","messages":[{"role":"user","content":"hello"}]}`)
+	recorder := serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", `{"model":"copilot-fusion","messages":[{"role":"user","content":"hello"}]}`)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -270,7 +270,7 @@ func TestCopilotFusionAnthropicMessagesUsesSelectedModel(t *testing.T) {
 	h := newCopilotFusionTestHandler(t, upstream)
 
 	body := `{"model":"copilot-fusion","max_tokens":64,"system":"sys","messages":[{"role":"user","content":[{"type":"text","text":"explain this"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionAnthropic, h.HandleAnthropicMessages, "/v1/messages", body)
+	recorder := serveCopilotFusionTestRequest(h.HandleAnthropicMessages, "/v1/messages", body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -289,7 +289,7 @@ func TestCopilotFusionGeminiRewritesPathModel(t *testing.T) {
 	h := newCopilotFusionTestHandler(t, upstream)
 
 	body := `{"contents":[{"role":"user","parts":[{"text":"summarize the diff"}]}]}`
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionGemini, h.HandleGeminiModels, "/v1beta/models/copilot-fusion:generateContent", body)
+	recorder := serveCopilotFusionTestRequest(h.HandleGeminiModels, "/v1beta/models/copilot-fusion:generateContent", body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -303,7 +303,7 @@ func TestCopilotFusionRejectsUnsupportedSurfaceLocally(t *testing.T) {
 	upstream := newCopilotFusionTestUpstream(t, "resp-model")
 	h := newCopilotFusionTestHandler(t, upstream)
 
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionUnsupported, h.HandleMemorySummarize, "/v1/memories/trace_summarize", `{"model":"copilot-fusion","raw_memories":[]}`)
+	recorder := serveCopilotFusionTestRequest(h.HandleMemorySummarize, "/v1/memories/trace_summarize", `{"model":"copilot-fusion","raw_memories":[]}`)
 	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "not supported") {
 		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
 	}
@@ -318,7 +318,7 @@ func TestCopilotFusionDecisionFailureUsesProtocolError(t *testing.T) {
 	h := newCopilotFusionTestHandler(t, upstream)
 	h.maxRetries = 1
 
-	recorder := serveCopilotFusionTestRequest(h, CopilotFusionAnthropic, h.HandleAnthropicMessages, "/v1/messages", `{"model":"copilot-fusion","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`)
+	recorder := serveCopilotFusionTestRequest(h.HandleAnthropicMessages, "/v1/messages", `{"model":"copilot-fusion","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`)
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -339,7 +339,11 @@ func TestCopilotFusionDecisionFailureUsesProtocolError(t *testing.T) {
 func TestCopilotFusionModelsCatalogListsModel(t *testing.T) {
 	upstream := newCopilotFusionTestUpstream(t, "chat-model")
 	for _, enabled := range []bool{true, false} {
-		h := newCopilotFusionTestHandler(t, upstream, WithCopilotFusion(enabled))
+		var opts []Option
+		if !enabled {
+			opts = append(opts, WithAllowedModels("chat-model"))
+		}
+		h := newCopilotFusionTestHandler(t, upstream, opts...)
 		recorder := httptest.NewRecorder()
 		h.HandleModels(recorder, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
 		if recorder.Code != http.StatusOK {
@@ -376,21 +380,21 @@ func TestCopilotFusionWebSocketRejectsModel(t *testing.T) {
 
 func TestCopilotFusionRequiresCopilotDefaultProvider(t *testing.T) {
 	h := &ProxyHandler{copilotFusion: newCopilotFusionRouter(), providersState: &providerSetup{}}
-	if err := h.validateCopilotFusion(); err == nil || !strings.Contains(err.Error(), "default provider") {
-		t.Fatalf("validate = %v", err)
+	if h.copilotFusionEnabled() || h.isCopilotFusionModel(CopilotFusionModelID) {
+		t.Fatal("copilot fusion enabled without a default Copilot provider")
 	}
 }
 
 func TestCopilotFusionConversationSummary(t *testing.T) {
-	first, err := parseCopilotFusionConversation(CopilotFusionResponses, []byte(`{"input":[{"role":"developer","content":"env"},{"role":"user","content":"task"}]}`))
+	first, err := parseCopilotFusionConversation(copilotFusionResponses, []byte(`{"input":[{"role":"developer","content":"env"},{"role":"user","content":"task"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := parseCopilotFusionConversation(CopilotFusionResponses, []byte(`{"input":[{"role":"developer","content":"env"},{"role":"user","content":"task"},{"type":"reasoning","summary":[]},{"role":"assistant","content":[{"type":"output_text","text":"ok"}]},{"role":"user","content":[{"type":"input_text","text":"follow up"},{"type":"input_image","image_url":"data:image/png;base64,AA"}]}]}`))
+	later, err := parseCopilotFusionConversation(copilotFusionResponses, []byte(`{"input":[{"role":"developer","content":"env"},{"role":"user","content":"task"},{"type":"reasoning","summary":[]},{"role":"assistant","content":[{"type":"output_text","text":"ok"}]},{"role":"user","content":[{"type":"input_text","text":"follow up"},{"type":"input_image","image_url":"data:image/png;base64,AA"}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := parseCopilotFusionConversation(CopilotFusionResponses, []byte(`{"input":[{"role":"developer","content":"env"},{"role":"user","content":"another task"}]}`))
+	other, err := parseCopilotFusionConversation(copilotFusionResponses, []byte(`{"input":[{"role":"developer","content":"env"},{"role":"user","content":"another task"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,14 +405,14 @@ func TestCopilotFusionConversationSummary(t *testing.T) {
 		t.Fatalf("first=%+v later=%+v", first, later)
 	}
 
-	toolOnly, err := parseCopilotFusionConversation(CopilotFusionAnthropic, []byte(`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}]}`))
+	toolOnly, err := parseCopilotFusionConversation(copilotFusionAnthropic, []byte(`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if toolOnly.prompt != "" {
 		t.Fatalf("tool-result-only prompt = %q", toolOnly.prompt)
 	}
-	if _, err := parseCopilotFusionConversation(CopilotFusionOpenAIChat, []byte(`{"messages":"bad"}`)); err == nil {
+	if _, err := parseCopilotFusionConversation(copilotFusionOpenAIChat, []byte(`{"messages":"bad"}`)); err == nil {
 		t.Fatal("invalid chat messages parsed")
 	}
 }
@@ -552,7 +556,7 @@ func TestCopilotFusionCompressedBodyIsDecoded(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", &compressed)
 	req.Header.Set("Content-Encoding", "gzip")
 	recorder := httptest.NewRecorder()
-	h.CopilotFusionHandler(CopilotFusionOpenAIChat, h.HandleOpenAIChatCompletions)(recorder, req)
+	h.HandleOpenAIChatCompletions(recorder, req)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}

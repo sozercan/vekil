@@ -24,6 +24,10 @@ func (h *ProxyHandler) HandleDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, body, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionUnsupported, body); !fusionOK {
+		return
+	}
 
 	if err := rejectDuplicateJSONMappingKeys(body); err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid JSON in request body", "invalid_request_error")

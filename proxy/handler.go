@@ -1006,6 +1006,7 @@ func NewProxyHandler(a *auth.Authenticator, log *logger.Logger, opts ...Option) 
 		chatRoutes:                      newChatRouteDiscoveryCache(),
 		policyRoutingMode:               PolicyRoutingModeConfig,
 		responsesChatReplay:             newResponsesChatReplayStore(),
+		copilotFusion:                   newCopilotFusionRouter(),
 		log:                             log,
 		stats:                           newStatsCollector(),
 	}
@@ -1050,10 +1051,6 @@ func NewProxyHandler(a *auth.Authenticator, log *logger.Logger, opts ...Option) 
 	}
 	h.validateInsightModel()
 	if err := h.validateResponsesOverChatModels(); err != nil {
-		h.BeginShutdown()
-		return nil, err
-	}
-	if err := h.validateCopilotFusion(); err != nil {
 		h.BeginShutdown()
 		return nil, err
 	}
@@ -1771,14 +1768,9 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 		}
 	}
 
-	if h.copilotFusionModelListed() {
-		appendModel, err := reserveMergedModelOwner(owners, providerModel{publicID: CopilotFusionModelID, providerID: h.copilotFusionProvider().id})
-		if err != nil {
-			return cachedModelsResponse{}, false, err
-		}
-		if appendModel {
-			rawEntries = append(rawEntries, copilotFusionCatalogEntry)
-		}
+	if _, owned := owners[CopilotFusionModelID]; !owned && h.copilotFusionEnabled() {
+		owners[CopilotFusionModelID] = mergedModelReservation{ownerID: h.copilotFusionProvider().id, rawPublicID: CopilotFusionModelID}
+		rawEntries = append(rawEntries, copilotFusionCatalogEntry)
 	}
 
 	if sawDynamicProvider && allDynamicProvidersUnchanged {
@@ -1803,7 +1795,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 	annotated, responsesOverChat := h.annotateResponsesOverChatCatalog(body)
 	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat)
 	var responseETag string
-	if len(h.responsesOverChatModels) > 0 || h.copilotFusionModelListed() || !bytes.Equal(body, annotated) {
+	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) {
 		responseETag = fmt.Sprintf(`"vekil-%x"`, sha256.Sum256(representation))
 	}
 	return cachedModelsResponse{

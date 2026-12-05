@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -279,7 +278,6 @@ func runProxyStartupAt(ctx context.Context, authn *auth.Authenticator, cfg proxy
 	if err != nil {
 		return proxyStartFailure("invalid state bindings configuration", "Vekil Start Failed", fmt.Sprintf("Invalid state bindings override.\n\n%v", err), err)
 	}
-	copilotFusionEnabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("COPILOT_FUSION")))
 	nextSrv, err := server.New(
 		authn,
 		log,
@@ -290,7 +288,6 @@ func runProxyStartupAt(ctx context.Context, authn *auth.Authenticator, cfg proxy
 			proxy.WithStateBindingsConfig(stateBindings),
 			proxy.WithPolicyRoutingMode(policyMode),
 			proxy.WithResponsesOverChatModels(os.Getenv("RESPONSES_OVER_CHAT_MODELS")),
-			proxy.WithCopilotFusion(copilotFusionEnabled),
 			proxy.WithDeferredDynamicProviderModelValidation(cfg.UsesCopilot()),
 		),
 	)

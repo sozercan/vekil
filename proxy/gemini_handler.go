@@ -45,6 +45,14 @@ func (h *ProxyHandler) HandleGeminiModels(w http.ResponseWriter, r *http.Request
 		h.writeGeminiProtocolError(w, err)
 		return
 	}
+	var fusionOK bool
+	if r, fusionOK = h.routeCopilotFusionGeminiRequest(w, r, model); !fusionOK {
+		return
+	}
+	if model, action, err = parseGeminiPath(r.URL.Path); err != nil {
+		h.writeGeminiProtocolError(w, err)
+		return
+	}
 	normalizedModel := normalizeGeminiModelName(model)
 	switch action {
 	case "generateContent":
