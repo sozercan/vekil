@@ -658,7 +658,7 @@ func (h *ProxyHandler) HandleCompact(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = r.Body.Close() }()
 	var fusionOK bool
-	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionResponses, bodyBytes); !fusionOK {
+	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionCompact, bodyBytes); !fusionOK {
 		return
 	}
 	requestedModel := extractResponsesRequestModel(bodyBytes)

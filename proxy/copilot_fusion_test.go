@@ -688,3 +688,57 @@ func TestCopilotFusionRouterKeepsImageSelectionOverLaterTextDecision(t *testing.
 		t.Fatalf("selection=%+v stored=%+v, want the image selection published during the text decision to survive", selection, stored)
 	}
 }
+
+func TestCopilotFusionGeminiRejectsMismatchedBodyModelBeforeRouting(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "chat-model")
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	body := `{"model":"chat-model","contents":[{"role":"user","parts":[{"text":"summarize"}]}]}`
+	recorder := serveCopilotFusionTestRequest(h.HandleGeminiModels, "/v1beta/models/copilot-fusion:generateContent", body)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "does not match path model") {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	if upstream.autoCalls.Load() != 0 || len(upstream.recordedSends()) != 0 {
+		t.Fatal("mismatched Gemini request reached upstream")
+	}
+}
+
+func TestCopilotFusionCompactRequiresNativeResponsesSelection(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "chat-model")
+	h := newCopilotFusionTestHandler(t, upstream, WithResponsesOverChatModels("chat-model"))
+
+	recorder := serveCopilotFusionTestRequest(h.HandleCompact, "/v1/responses/compact", `{"model":"copilot-fusion","input":[{"type":"message","role":"user","content":"task"}]}`)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "for compaction") {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	if sends := upstream.recordedSends(); len(sends) != 0 {
+		t.Fatalf("sends = %+v, want none", sends)
+	}
+}
+
+func TestCopilotFusionRouterFallbackIgnoresLeaderCancellation(t *testing.T) {
+	now := time.Now()
+	router := newCopilotFusionRouter()
+	router.now = func() time.Time { return now }
+	router.sessions["k"] = &copilotFusionSelection{model: "cached", token: "t", expiresAt: now.Add(time.Minute)}
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	cancelLeader()
+	failing := func(context.Context, string, bool) (copilotFusionSelection, error) {
+		return copilotFusionSelection{}, errors.New("unavailable")
+	}
+	selection, _, err := router.resolve(leaderCtx, copilotFusionConversation{key: "k", prompt: "p"}, failing)
+	if err != nil || selection.model != "cached" {
+		t.Fatalf("selection = %+v err=%v, want the still-valid cached session", selection, err)
+	}
+}
+
+func TestCopilotFusionDetectsImagesInResponsesToolOutput(t *testing.T) {
+	body := `{"input":[{"type":"message","role":"user","content":"look"},{"type":"function_call","call_id":"c","name":"shot","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"screenshot"},{"type":"input_image","image_url":"data:image/png;base64,AA"}]}]}`
+	conversation, err := parseCopilotFusionConversation(copilotFusionResponses, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !conversation.hasImage || conversation.prompt != "look" {
+		t.Fatalf("conversation = %+v", conversation)
+	}
+}

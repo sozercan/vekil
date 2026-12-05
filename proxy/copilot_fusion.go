@@ -36,6 +36,7 @@ const (
 	copilotFusionOpenAIChat copilotFusionSurface = iota + 1
 	copilotFusionAnthropic
 	copilotFusionResponses
+	copilotFusionCompact
 	copilotFusionGemini
 	copilotFusionUnsupported
 )
@@ -178,7 +179,11 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusion
 	if err != nil {
 		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: %v", CopilotFusionModelID, err)}
 	}
-	rewriteBodyModel := surface != copilotFusionGemini || normalizeGeminiModelName(extractRequestModel(body)) == CopilotFusionModelID
+	bodyModel := extractRequestModel(body)
+	if surface == copilotFusionGemini && bodyModel != "" && normalizeGeminiModelName(bodyModel) != CopilotFusionModelID {
+		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("body model %q does not match path model %q", bodyModel, CopilotFusionModelID)}
+	}
+	rewriteBodyModel := surface != copilotFusionGemini || bodyModel != ""
 	if _, ok := replaceSingleTopLevelRawJSONField(body, "model", []byte(`""`)); rewriteBodyModel && !ok {
 		return r, nil, &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("invalid %s request: the request must contain exactly one top-level model field", CopilotFusionModelID)}
 	}
@@ -232,7 +237,7 @@ func (h *ProxyHandler) applyCopilotFusion(r *http.Request, surface copilotFusion
 
 func (h *ProxyHandler) validateCopilotFusionSelection(ctx context.Context, provider *providerRuntime, surface copilotFusionSurface, model string) error {
 	endpoint := providerEndpointChatCompletions
-	if surface == copilotFusionResponses {
+	if surface == copilotFusionResponses || surface == copilotFusionCompact {
 		endpoint = providerEndpointResponses
 	}
 	if !h.modelAllowedForRequest(model, endpoint) {
@@ -247,6 +252,9 @@ func (h *ProxyHandler) validateCopilotFusionSelection(ctx context.Context, provi
 	}
 	if !known || selected == nil || selected.id != provider.id || strings.TrimSpace(owner.upstreamModel) != model {
 		return &copilotFusionError{status: http.StatusBadGateway, message: fmt.Sprintf("copilot fusion selected model %q, which this proxy does not serve from the Copilot provider", model)}
+	}
+	if surface == copilotFusionCompact && !providerModelSupportsEndpoint(owner, providerEndpointResponses) {
+		return &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("copilot fusion selected model %q for compaction, which requires a native %s endpoint", model, providerEndpointResponses)}
 	}
 	if surface == copilotFusionResponses && !providerModelSupportsEndpoint(owner, providerEndpointResponses) && !h.responsesOverChatOptedIn(model) {
 		return &copilotFusionError{status: http.StatusBadRequest, message: fmt.Sprintf("copilot fusion selected model %q, which has no native %s endpoint; add it to --responses-over-chat-models or use Chat Completions", model, providerEndpointResponses)}
@@ -288,7 +296,7 @@ func (f *copilotFusionRouter) resolve(ctx context.Context, conversation copilotF
 	f.mu.Lock()
 	delete(f.flights, flightKey)
 	if err != nil {
-		if entry := f.sessions[conversation.key]; entry != nil && entry.usable(f.now(), conversation.hasImage) && ctx.Err() == nil {
+		if entry := f.sessions[conversation.key]; entry != nil && entry.usable(f.now(), conversation.hasImage) {
 			entry.usedAt = f.now()
 			selection, err = *entry, nil
 		}
@@ -501,7 +509,7 @@ func parseCopilotFusionConversation(surface copilotFusionSurface, body []byte) (
 		messages, err = copilotFusionChatMessages(body)
 	case copilotFusionAnthropic:
 		messages, err = copilotFusionAnthropicMessages(body)
-	case copilotFusionResponses:
+	case copilotFusionResponses, copilotFusionCompact:
 		messages, err = copilotFusionResponsesMessages(body)
 	case copilotFusionGemini:
 		messages, err = copilotFusionGeminiMessages(body)
@@ -689,6 +697,7 @@ func copilotFusionResponsesMessages(body []byte) ([]copilotFusionMessage, error)
 			Type    string          `json:"type"`
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
+			Output  json.RawMessage `json:"output"`
 		}
 		if err := json.Unmarshal(rawItem, &item); err != nil {
 			return nil, err
@@ -701,11 +710,18 @@ func copilotFusionResponsesMessages(body []byte) ([]copilotFusionMessage, error)
 			continue
 		}
 		if item.Type != "" && item.Type != "message" {
-			role := "assistant"
+			message := copilotFusionMessage{role: "assistant"}
 			if strings.HasSuffix(item.Type, "_output") {
-				role = "tool"
+				message.role = "tool"
+				if output := bytes.TrimSpace(item.Output); len(output) > 0 && output[0] == '[' {
+					_, hasImage, err := copilotFusionContent(output, copilotFusionResponsesTextTypes, copilotFusionResponsesImageTypes)
+					if err != nil {
+						return nil, err
+					}
+					message.hasImage = hasImage
+				}
 			}
-			messages = append(messages, copilotFusionMessage{role: role})
+			messages = append(messages, message)
 			continue
 		}
 		text, hasImage, err := copilotFusionContent(item.Content, copilotFusionResponsesTextTypes, copilotFusionResponsesImageTypes)
