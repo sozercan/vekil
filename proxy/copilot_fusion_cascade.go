@@ -64,7 +64,7 @@ func copilotFusionCascadeSurface(surface copilotFusionSurface) bool {
 }
 
 func copilotFusionCascadeUnsupportedError(level copilotFusionLevel, surface copilotFusionSurface, cascade *copilotFusionCascade) error {
-	limit := "requests with tools"
+	limit := "requests with tools or Anthropic structured output"
 	if !copilotFusionCascadeSurface(surface) {
 		limit = "this API; use Chat Completions, Anthropic Messages, or Gemini"
 	}
@@ -203,7 +203,7 @@ func (h *ProxyHandler) runCopilotFusionStep(ctx context.Context, session copilot
 	if err != nil {
 		return nil, resolvedChatRoute{}, err
 	}
-	stepRequest := make(map[string]json.RawMessage, len(request)+1)
+	stepRequest := make(map[string]json.RawMessage, len(request))
 	for key, value := range request {
 		stepRequest[key] = value
 	}

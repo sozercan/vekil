@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -212,6 +213,11 @@ func TestCopilotFusionMultiStepPlansFailClosedBeforeInference(t *testing.T) {
 			body: `{"model":"copilot-fusion-max","messages":[{"role":"user","content":"task"}],"web_search_options":{}}`,
 			want: "requests with tools",
 		},
+		"cascade with anthropic structured output": {
+			plan: cascade, handler: "anthropic", path: "/v1/messages",
+			body: `{"model":"copilot-fusion-max","max_tokens":64,"messages":[{"role":"user","content":"task"}],"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}}`,
+			want: "structured output",
+		},
 		"cascade on responses": {
 			plan: cascade, handler: "responses", path: "/v1/responses",
 			body: `{"model":"copilot-fusion-max","input":"task"}`,
@@ -224,8 +230,11 @@ func TestCopilotFusionMultiStepPlansFailClosedBeforeInference(t *testing.T) {
 			upstream.plan.Store(tc.plan)
 			h := newCopilotFusionTestHandler(t, upstream)
 			handler := h.HandleOpenAIChatCompletions
-			if tc.handler == "responses" {
+			switch tc.handler {
+			case "responses":
 				handler = h.HandleResponses
+			case "anthropic":
+				handler = h.HandleAnthropicMessages
 			}
 			recorder := serveCopilotFusionTestRequest(handler, tc.path, tc.body)
 			if recorder.Code != http.StatusNotImplemented || !strings.Contains(recorder.Body.String(), tc.want) || !strings.Contains(recorder.Body.String(), "retry") {
@@ -433,6 +442,30 @@ func TestCopilotFusionTierGating(t *testing.T) {
 	}
 	if got := upstream.metaCalls.Load(); got != 1 {
 		t.Fatalf("meta calls = %d, want the tier list cached", got)
+	}
+}
+
+func TestCopilotFusionCoalescesConcurrentTierDiscovery(t *testing.T) {
+	upstream := newCopilotFusionTestUpstream(t, "unused")
+	upstream.plan.Store(copilotFusionTestPlan("hydrafusion", "solo", "generation:resp-model:max"))
+	upstream.metaDelay.Store(int64(200 * time.Millisecond))
+	h := newCopilotFusionTestHandler(t, upstream)
+
+	const callers = 8
+	codes := make(chan int, callers)
+	for i := 0; i < callers; i++ {
+		go func(i int) {
+			body := fmt.Sprintf(`{"model":"copilot-fusion-high","messages":[{"role":"user","content":"task %d"}]}`, i)
+			codes <- serveCopilotFusionTestRequest(h.HandleOpenAIChatCompletions, "/v1/chat/completions", body).Code
+		}(i)
+	}
+	for i := 0; i < callers; i++ {
+		if code := <-codes; code != http.StatusOK {
+			t.Fatalf("status = %d", code)
+		}
+	}
+	if got := upstream.metaCalls.Load(); got != 1 {
+		t.Fatalf("meta calls = %d, want one shared tier discovery", got)
 	}
 }
 

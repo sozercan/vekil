@@ -84,6 +84,12 @@ type copilotFusionTierCache struct {
 	err       error
 	source    [32]byte
 	expiresAt time.Time
+	refresh   *copilotFusionTierRefresh
+}
+
+type copilotFusionTierRefresh struct {
+	source [32]byte
+	done   chan struct{}
 }
 
 func (h *ProxyHandler) copilotFusionTierEnabled(ctx context.Context, provider *providerRuntime, mode string) (bool, error) {
@@ -100,27 +106,52 @@ func (h *ProxyHandler) copilotFusionTierState(ctx context.Context, provider *pro
 		}
 	}
 	cache := &h.copilotFusion.tiers
-	now := h.copilotFusion.now()
 	cache.mu.Lock()
-	if now.Before(cache.expiresAt) && cache.source == source {
-		enabled, known := cache.enabled[mode]
-		err := cache.err
+	for {
+		now := h.copilotFusion.now()
+		if now.Before(cache.expiresAt) && cache.source == source {
+			enabled, known := cache.enabled[mode]
+			err := cache.err
+			cache.mu.Unlock()
+			return enabled, known, err
+		}
+		refresh := cache.refresh
+		if refresh == nil || refresh.source != source {
+			break
+		}
 		cache.mu.Unlock()
-		return enabled, known, err
+		select {
+		case <-refresh.done:
+		case <-ctx.Done():
+			return false, false, ctx.Err()
+		}
+		cache.mu.Lock()
+	}
+	refresh := &copilotFusionTierRefresh{source: source, done: make(chan struct{})}
+	leader := cache.refresh == nil
+	if leader {
+		cache.refresh = refresh
 	}
 	cache.mu.Unlock()
 
 	enabled, err := h.fetchCopilotFusionTiers(ctx, provider)
+	cache.mu.Lock()
+	if err == nil || ctx.Err() == nil {
+		now := h.copilotFusion.now()
+		cache.enabled, cache.err, cache.source = enabled, err, source
+		cache.expiresAt = now.Add(copilotFusionTiersTTL)
+		if err != nil {
+			cache.expiresAt = now.Add(copilotFusionTiersRetryTTL)
+		}
+	}
+	if leader {
+		cache.refresh = nil
+		close(refresh.done)
+	}
+	cache.mu.Unlock()
 	if err != nil && ctx.Err() != nil {
 		return false, false, err
 	}
-	cache.mu.Lock()
-	cache.enabled, cache.err, cache.source = enabled, err, source
-	cache.expiresAt = now.Add(copilotFusionTiersTTL)
-	if err != nil {
-		cache.expiresAt = now.Add(copilotFusionTiersRetryTTL)
-	}
-	cache.mu.Unlock()
 	state, known := enabled[mode]
 	return state, known, err
 }

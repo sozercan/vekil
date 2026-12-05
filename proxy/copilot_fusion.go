@@ -705,11 +705,18 @@ func copilotFusionRequestHasTools(body []byte) bool {
 		Tools            json.RawMessage `json:"tools"`
 		Functions        json.RawMessage `json:"functions"`
 		WebSearchOptions json.RawMessage `json:"web_search_options"`
+		OutputConfig     json.RawMessage `json:"output_config"`
 	}
 	if json.Unmarshal(body, &request) != nil {
 		return false
 	}
 	if !rawJSONIsNullOrEmpty(request.WebSearchOptions) {
+		return true
+	}
+	var outputConfig struct {
+		Format json.RawMessage `json:"format"`
+	}
+	if json.Unmarshal(request.OutputConfig, &outputConfig) == nil && !rawJSONIsNullOrEmpty(outputConfig.Format) {
 		return true
 	}
 	for _, raw := range []json.RawMessage{request.Tools, request.Functions} {

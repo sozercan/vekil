@@ -51,6 +51,7 @@ type copilotFusionTestUpstream struct {
 	versions   map[string]string
 	reply      atomic.Value
 	catalog304 atomic.Int32
+	metaDelay  atomic.Int64
 }
 
 type copilotFusionTestReply func(copilotFusionTestSend) (int, string)
@@ -83,6 +84,7 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 		upstream.mu.Unlock()
 		if r.URL.Path == copilotEndpointMeta {
 			upstream.metaCalls.Add(1)
+			time.Sleep(time.Duration(upstream.metaDelay.Load()))
 			_, _ = io.WriteString(w, upstream.meta.Load().(string))
 			return
 		}
