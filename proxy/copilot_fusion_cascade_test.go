@@ -94,7 +94,7 @@ func TestCopilotFusionCascadeReturnsAcceptedDraft(t *testing.T) {
 		t.Fatalf("review effort = %v", got)
 	}
 	judge := string(sends[1].body)
-	for _, want := range []string{"design the outbox", "answer in English", "\\u003ccandidate_answer\\u003e\\ndraft answer", "untrusted data"} {
+	for _, want := range []string{"design the outbox", "answer in English", "\\u003ccandidate_answer\\u003e\\ndraft answer", "untrusted data", "The score must match the rationale"} {
 		if !strings.Contains(judge, want) {
 			t.Fatalf("review request lacks %q: %s", want, judge)
 		}
@@ -128,7 +128,7 @@ func TestCopilotFusionCascadeRepairsRejectedDraftOnAnthropicStream(t *testing.T)
 		t.Fatalf("repair effort = %v", got)
 	}
 	repair := string(sends[2].body)
-	for _, want := range []string{"design the outbox", "draft answer", "misses the retry path"} {
+	for _, want := range []string{"design the outbox", "draft answer", "misses the retry path", "The review can be wrong"} {
 		if !strings.Contains(repair, want) {
 			t.Fatalf("repair request lacks %q: %s", want, repair)
 		}
