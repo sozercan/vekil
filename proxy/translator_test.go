@@ -109,6 +109,62 @@ func TestTranslateAnthropicToOpenAI(t *testing.T) {
 		}
 	})
 
+	t.Run("output config format becomes a json schema response format", func(t *testing.T) {
+		req := &models.AnthropicRequest{
+			Model:     "gpt-6-luna",
+			MaxTokens: intPtr(100),
+			OutputConfig: &models.AnthropicOutputConfig{
+				Format: json.RawMessage(`{"type":"json_schema","schema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}`),
+			},
+			Messages: []models.AnthropicMessage{
+				{Role: "user", Content: json.RawMessage(`"Hello"`)},
+			},
+		}
+		got, err := TranslateAnthropicToOpenAI(req)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := `{"json_schema":{"name":"response","schema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}},"type":"json_schema"}`
+		if string(got.ResponseFormat) != want {
+			t.Fatalf("response_format = %s, want %s", got.ResponseFormat, want)
+		}
+	})
+
+	t.Run("output config format is validated", func(t *testing.T) {
+		for name, format := range map[string]string{
+			"not an object":     `"json"`,
+			"unsupported type":  `{"type":"text"}`,
+			"missing schema":    `{"type":"json_schema"}`,
+			"schema not object": `{"type":"json_schema","schema":[]}`,
+		} {
+			req := &models.AnthropicRequest{
+				Model:        "gpt-6-luna",
+				MaxTokens:    intPtr(100),
+				OutputConfig: &models.AnthropicOutputConfig{Format: json.RawMessage(format)},
+				Messages:     []models.AnthropicMessage{{Role: "user", Content: json.RawMessage(`"Hello"`)}},
+			}
+			if _, err := TranslateAnthropicToOpenAI(req); err == nil || !strings.Contains(err.Error(), "output_config.format") {
+				t.Fatalf("%s: error = %v, want an output_config.format error", name, err)
+			}
+		}
+	})
+
+	t.Run("null output config format is unset", func(t *testing.T) {
+		req := &models.AnthropicRequest{
+			Model:        "gpt-6-luna",
+			MaxTokens:    intPtr(100),
+			OutputConfig: &models.AnthropicOutputConfig{Format: json.RawMessage(`null`)},
+			Messages:     []models.AnthropicMessage{{Role: "user", Content: json.RawMessage(`"Hello"`)}},
+		}
+		got, err := TranslateAnthropicToOpenAI(req)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.ResponseFormat != nil {
+			t.Fatalf("response_format = %s, want unset", got.ResponseFormat)
+		}
+	})
+
 	t.Run("simple text message", func(t *testing.T) {
 		req := &models.AnthropicRequest{
 			Model:     "claude-3-opus",

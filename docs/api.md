@@ -82,7 +82,7 @@ Unset and malformed representations are surface-specific:
 
 - OpenAI Chat treats omitted or top-level `reasoning_effort: null` as unset; a present value must be a non-empty string.
 - Policy Responses treats omitted `reasoning`, `reasoning: null`, and `reasoning: {}` as unset; a present `reasoning.effort` must be a bounded non-empty string.
-- Anthropic Messages and count-tokens treat omitted/null `output_config`, or an object without `effort`, as unset. A present `output_config.effort` must be a non-empty string; null, empty, and whitespace-only values fail locally.
+- Anthropic Messages and count-tokens treat omitted/null `output_config`, or an object without `effort`, as unset. A present `output_config.effort` must be a non-empty string; null, empty, and whitespace-only values fail locally. When Vekil translates the request to Chat Completions (models not served through native Messages), `output_config.format` of type `json_schema` becomes Chat `response_format` with the same schema; other format types fail with `400`.
 
 ## Gemini Compatibility Endpoints
 

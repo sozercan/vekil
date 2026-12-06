@@ -253,7 +253,7 @@ func TestHandleAnthropicMessagesPolicyIngressUsesProfileTierReasoningEffort(t *t
 	}{
 		{name: "explicit Claude effort is overridden", outputConfig: `,"output_config":{"effort":"max"}`, wantEffort: `"low"`},
 		{name: "omitted Claude effort uses profile tier", wantEffort: `"low"`},
-		{name: "output config without effort uses profile tier", outputConfig: `,"output_config":{"format":{"type":"json_schema"}}`, wantEffort: `"low"`},
+		{name: "output config without effort uses profile tier", outputConfig: `,"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}`, wantEffort: `"low"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			light := newPolicyIntegrationUpstream(t, policyClassifierSignals{})
@@ -302,7 +302,7 @@ func TestAnthropicPolicyIngressUnmappedReasoningEffortContract(t *testing.T) {
 		wantError    string
 	}{
 		{name: "effort omitted", wantStatus: http.StatusOK},
-		{name: "output config without effort", outputConfig: `,"output_config":{"format":{"type":"json_schema"}}`, wantStatus: http.StatusOK},
+		{name: "output config without effort", outputConfig: `,"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}`, wantStatus: http.StatusOK},
 		{name: "explicit effort", outputConfig: `,"output_config":{"effort":"max"}`, wantStatus: http.StatusBadRequest, wantError: "reasoning_effort is not supported"},
 	}
 
