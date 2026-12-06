@@ -56,6 +56,7 @@ func (h *ProxyHandler) newInferenceUpstreamContextFrom(inbound context.Context, 
 	lifecycle := h.lifecycleContextForRetryStats(isRetryStatsTracked(inbound))
 	lifecycle = copyCopilotRequestMetadataContext(lifecycle, inbound)
 	lifecycle = copyTaskInferenceContext(lifecycle, inbound)
+	lifecycle = copyCopilotFusionSessionContext(lifecycle, inbound)
 	ctx, cancel := h.newLifecycleUpstreamContextFrom(lifecycle, timeout)
 	if inbound != nil && inbound.Done() != nil {
 		ctx = context.WithValue(ctx, copilotAdmissionInboundContextKey{}, inbound)

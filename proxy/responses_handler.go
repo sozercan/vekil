@@ -291,6 +291,10 @@ func (h *ProxyHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionResponses, bodyBytes); !fusionOK {
+		return
+	}
 	requestInspection, requestInspectionOK := inspectResponsesRequestFast(bodyBytes)
 	requestJSONValid := requestInspectionOK
 	var metadata responsesRequestMetadata
@@ -653,6 +657,10 @@ func (h *ProxyHandler) HandleCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionCompact, bodyBytes); !fusionOK {
+		return
+	}
 	requestedModel := extractResponsesRequestModel(bodyBytes)
 	h.observePolicyRequestSummary(r.Context(), "responses_compact", requestedModel, false)
 	admissionInbound := suppressRouteAttemptStats(r.Context())
@@ -778,6 +786,10 @@ func (h *ProxyHandler) HandleMemorySummarize(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+	var fusionOK bool
+	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionUnsupported, bodyBytes); !fusionOK {
+		return
+	}
 	requestedModel := extractResponsesRequestModel(bodyBytes)
 	h.observePolicyRequestSummary(r.Context(), "memory_summarize", requestedModel, false)
 	admissionInbound := suppressRouteAttemptStats(r.Context())

@@ -100,7 +100,7 @@ func TestCopilotAPIVersionCatalogCompatibility(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			if len(result.Data) != 1 || len(result.Data[0]["billing"]) == 0 || len(result.Data[0]["pricing"]) == 0 {
+			if len(result.Data) != 2 || len(result.Data[0]["billing"]) == 0 || len(result.Data[0]["pricing"]) == 0 || string(result.Data[1]["id"]) != `"copilot-fusion"` {
 				t.Fatalf("catalog lost extended metadata: %s", w.Body.String())
 			}
 		})
