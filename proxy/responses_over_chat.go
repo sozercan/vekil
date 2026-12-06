@@ -331,7 +331,7 @@ func (h *ProxyHandler) handleResponsesOverChat(w http.ResponseWriter, r *http.Re
 		return
 	}
 	h.observeRequestSummaryWithProviderModel(r.Context(), "responses", requestedModel, requestedModel, translated.Stream, providerEndpointChatCompletions)
-	chatBody, err := applyResponsesOverChatReasoning(translated.Body, compat)
+	chatBody, err := applyResponsesOverChatReasoning(withoutCopilotFusionPlannedEffort(r.Context(), requestedModel, translated.Body), compat)
 	if err != nil {
 		writeResponsesOverChatInvalidRequest(w, err)
 		return

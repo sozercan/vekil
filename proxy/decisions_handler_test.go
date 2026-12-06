@@ -39,6 +39,10 @@ func newDecisionsTestHandler(t *testing.T, upstream *decisionsTestUpstream, opts
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == copilotEndpointMeta {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.URL.Path == providerEndpointModels {
 			if upstream.noCatalog {
 				w.WriteHeader(http.StatusServiceUnavailable)

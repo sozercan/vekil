@@ -23,25 +23,38 @@ import (
 const copilotFusionTestCatalog = `{"data":[
 {"id":"resp-model","name":"Resp","model_picker_enabled":true,"supported_endpoints":["/responses"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}},
 {"id":"chat-model","name":"Chat","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}},
-{"id":"claude-model","name":"Claude","model_picker_enabled":true,"supported_endpoints":["/v1/messages","/chat/completions"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}}
+{"id":"claude-model","name":"Claude","model_picker_enabled":true,"supported_endpoints":["/v1/messages","/chat/completions"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}},
+{"id":"messages-model","name":"Messages","model_picker_enabled":true,"supported_endpoints":["/v1/messages"],"capabilities":{"type":"chat","supports":{"tool_calls":true}}}
 ]}`
 
 type copilotFusionTestSend struct {
 	path  string
 	model string
 	token string
+	body  []byte
 }
 
 type copilotFusionTestUpstream struct {
-	t         *testing.T
-	server    *httptest.Server
-	selection atomic.Value
-	autoCalls atomic.Int32
-	autoFail  atomic.Bool
-	mu        sync.Mutex
-	autoBody  []map[string]any
-	sends     []copilotFusionTestSend
+	t          *testing.T
+	server     *httptest.Server
+	selection  atomic.Value
+	autoCalls  atomic.Int32
+	autoFail   atomic.Bool
+	mu         sync.Mutex
+	autoBody   []map[string]any
+	sends      []copilotFusionTestSend
+	plan       atomic.Value
+	meta       atomic.Value
+	planCalls  atomic.Int32
+	metaCalls  atomic.Int32
+	planBody   []map[string]any
+	versions   map[string]string
+	reply      atomic.Value
+	catalog304 atomic.Int32
+	metaDelay  atomic.Int64
 }
+
+type copilotFusionTestReply func(copilotFusionTestSend) (int, string)
 
 func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionTestUpstream {
 	t.Helper()
@@ -49,15 +62,42 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 	if err != nil {
 		t.Fatal(err)
 	}
-	upstream := &copilotFusionTestUpstream{t: t}
+	upstream := &copilotFusionTestUpstream{t: t, versions: map[string]string{}}
 	upstream.selection.Store(selected)
+	upstream.meta.Store(`{"auto":{"tiers":[{"id":"balance","status":{"enabled":true}},{"id":"hydrafusion","status":{"enabled":true}},{"id":"hydrafusion-max","status":{"enabled":true}}]}}`)
+	upstream.plan.Store("")
 	upstream.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == providerEndpointModels {
+			w.Header().Set("ETag", `"catalog-v1"`)
+			if r.Header.Get("If-None-Match") == `"catalog-v1"` {
+				upstream.catalog304.Add(1)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			_, _ = io.WriteString(w, copilotFusionTestCatalog)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		upstream.mu.Lock()
+		upstream.versions[r.URL.Path] = r.Header.Get("X-Github-Api-Version")
+		upstream.mu.Unlock()
+		if r.URL.Path == copilotEndpointMeta {
+			upstream.metaCalls.Add(1)
+			time.Sleep(time.Duration(upstream.metaDelay.Load()))
+			_, _ = io.WriteString(w, upstream.meta.Load().(string))
+			return
+		}
+		if r.URL.Path == copilotEndpointFusionPlan {
+			upstream.planCalls.Add(1)
+			var payload map[string]any
+			_ = json.Unmarshal(body, &payload)
+			upstream.mu.Lock()
+			upstream.planBody = append(upstream.planBody, payload)
+			upstream.mu.Unlock()
+			_, _ = io.WriteString(w, upstream.plan.Load().(string))
+			return
+		}
 		if r.URL.Path == copilotEndpointAuto {
 			upstream.autoCalls.Add(1)
 			var payload map[string]any
@@ -79,13 +119,22 @@ func newCopilotFusionTestUpstream(t *testing.T, selected string) *copilotFusionT
 			})
 			return
 		}
-		upstream.mu.Lock()
-		upstream.sends = append(upstream.sends, copilotFusionTestSend{
+		send := copilotFusionTestSend{
 			path:  r.URL.Path,
 			model: extractRequestModel(body),
 			token: r.Header.Get(copilotFusionSessionTokenHeader),
-		})
+			body:  body,
+		}
+		upstream.mu.Lock()
+		upstream.sends = append(upstream.sends, send)
 		upstream.mu.Unlock()
+		if reply, ok := upstream.reply.Load().(copilotFusionTestReply); ok && reply != nil {
+			if status, payload := reply(send); status != 0 {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, payload)
+				return
+			}
+		}
 		switch r.URL.Path {
 		case providerEndpointResponses:
 			_, _ = w.Write(fixture)
@@ -380,7 +429,7 @@ func TestCopilotFusionWebSocketRejectsModel(t *testing.T) {
 
 func TestCopilotFusionRequiresCopilotDefaultProvider(t *testing.T) {
 	h := &ProxyHandler{copilotFusion: newCopilotFusionRouter(), providersState: &providerSetup{}}
-	if h.copilotFusionEnabled() || h.isCopilotFusionModel(CopilotFusionModelID) {
+	if h.copilotFusionEnabled(CopilotFusionModelID) || h.copilotFusionEnabled(CopilotFusionMaxModelID) {
 		t.Fatal("copilot fusion enabled without a default Copilot provider")
 	}
 }
@@ -796,5 +845,33 @@ func TestCopilotFusionStoredStateGuardLeavesOtherModelsUntouched(t *testing.T) {
 	}
 	if upstream.autoCalls.Load() != 0 {
 		t.Fatal("non-fusion request called the router")
+	}
+}
+
+func TestCopilotFusionRouterKeepsConcurrentSelectionOnlyForTheSameSurface(t *testing.T) {
+	expires := time.Now().Add(time.Hour)
+	for name, tc := range map[string]struct {
+		stored copilotFusionSurface
+		want   string
+	}{
+		"same surface":      {stored: copilotFusionOpenAIChat, want: "first"},
+		"different surface": {stored: copilotFusionResponses, want: "second"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := newCopilotFusionRouter()
+			decide := func(context.Context, string, bool) (copilotFusionSelection, error) {
+				router.mu.Lock()
+				router.sessions["k"] = &copilotFusionSelection{model: "first", token: "t1", expiresAt: expires, surface: tc.stored}
+				router.mu.Unlock()
+				return copilotFusionSelection{model: "second", token: "t2", expiresAt: expires}, nil
+			}
+			selection, _, err := router.resolve(context.Background(), copilotFusionConversation{key: "k", prompt: "p", surface: copilotFusionOpenAIChat}, decide)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selection.model != tc.want {
+				t.Fatalf("selection = %q, want %q", selection.model, tc.want)
+			}
+		})
 	}
 }

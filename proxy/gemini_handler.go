@@ -171,7 +171,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 		injectedStreamUsage:   streamUsageInjected,
 	}
 
-	nativeExplicit := routeOperation != nil
+	nativeExplicit := routeOperation != nil && !copilotFusionCascadeRequested(r.Context())
 	if nativeExplicit {
 		endpoint, _, routeErr := explicitChatExecutionEndpoint(routeOperation.route, oaiBody, false)
 		if routeErr != nil {
