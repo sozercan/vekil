@@ -89,6 +89,11 @@ func TranslateAnthropicToOpenAI(req *models.AnthropicRequest) (*models.OpenAIReq
 
 	if req.OutputConfig != nil {
 		oaiReq.ReasoningEffort = strings.TrimSpace(req.OutputConfig.Effort)
+		responseFormat, err := translateAnthropicOutputFormat(req.OutputConfig.Format)
+		if err != nil {
+			return nil, err
+		}
+		oaiReq.ResponseFormat = responseFormat
 	}
 
 	oaiReq.MaxTokens = req.MaxTokens
@@ -114,6 +119,33 @@ func TranslateAnthropicToOpenAI(req *models.AnthropicRequest) (*models.OpenAIReq
 	}
 
 	return oaiReq, nil
+}
+
+func translateAnthropicOutputFormat(raw json.RawMessage) (json.RawMessage, error) {
+	if rawJSONIsNullOrEmpty(raw) {
+		return nil, nil
+	}
+	var format struct {
+		Type   string          `json:"type"`
+		Schema json.RawMessage `json:"schema"`
+	}
+	if err := json.Unmarshal(raw, &format); err != nil {
+		return nil, fmt.Errorf("output_config.format must be an object")
+	}
+	if strings.TrimSpace(format.Type) != "json_schema" {
+		return nil, fmt.Errorf("output_config.format.type %q is not supported", format.Type)
+	}
+	var schema map[string]json.RawMessage
+	if err := json.Unmarshal(format.Schema, &schema); err != nil || schema == nil {
+		return nil, fmt.Errorf("output_config.format.schema must be a JSON object")
+	}
+	return json.Marshal(map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "response",
+			"schema": format.Schema,
+		},
+	})
 }
 
 func validateAnthropicOutputConfigEffort(body []byte) error {
