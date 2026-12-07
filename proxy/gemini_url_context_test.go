@@ -324,6 +324,13 @@ func TestGeminiURLContextHTMLTextHandlesImpliedEndTags(t *testing.T) {
 	}
 }
 
+func TestGeminiURLContextHTMLTextKeepsBoundariesAroundSkippedBlocks(t *testing.T) {
+	got := geminiURLContextHTMLText("<span>12</span><nav>menu</nav><span>34</span><footer>links</footer><span>56</span> a<script>x()</script>b")
+	if want := "12\n\n34\n\n56 ab"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
 func TestGeminiURLContextHTMLTextSkipsNestedAndUnclosedRegions(t *testing.T) {
 	got := geminiURLContextHTMLText("<title>T</title><nav><ul><li>menu<nav>inner</nav>more menu</li></ul></nav><p>a &amp; b</p><svg><title>icon</title><text>drawn</text></svg><p>end</p><footer>unclosed footer</body><p>after body</p>")
 	if want := "T\n\na & b\n\nend\n\nafter body"; got != want {

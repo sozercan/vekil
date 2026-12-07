@@ -369,6 +369,7 @@ var geminiURLContextBlockElements = map[string]int{
 	"p": 2, "div": 2, "ul": 2, "ol": 2, "table": 2, "pre": 2, "blockquote": 2, "hr": 2,
 	"h1": 2, "h2": 2, "h3": 2, "h4": 2, "h5": 2, "h6": 2,
 	"section": 2, "article": 2, "main": 2, "header": 2, "aside": 2,
+	"nav": 2, "footer": 2,
 }
 
 var geminiURLContextWhitespace = regexp.MustCompile(`\s+`)
@@ -459,6 +460,9 @@ func geminiURLContextHTMLText(document string) string {
 				continue
 			}
 			if opens && (name == "head" || geminiURLContextSkippedElements[name]) {
+				if len(skip) == 0 {
+					breakLines(geminiURLContextBlockElements[name])
+				}
 				skip = append(skip, name)
 				open[name]++
 				continue
@@ -482,6 +486,9 @@ func geminiURLContextHTMLText(document string) string {
 			}
 			if open[name] > 0 {
 				popThrough(name)
+				if len(skip) == 0 {
+					breakLines(geminiURLContextBlockElements[name])
+				}
 				continue
 			}
 			if name == "body" || name == "html" {
