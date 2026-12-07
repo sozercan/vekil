@@ -174,7 +174,7 @@ func geminiURLContextURLs(contents []models.GeminiContent) []string {
 		}
 		var found []string
 		for _, part := range content.Parts {
-			if part.Text == nil {
+			if part.Text == nil || shouldSkipGeminiPart(part) {
 				continue
 			}
 			for _, match := range geminiURLContextURLPattern.FindAllString(*part.Text, -1) {

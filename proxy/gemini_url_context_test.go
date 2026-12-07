@@ -44,6 +44,17 @@ func TestGeminiURLContextURLs(t *testing.T) {
 		}
 	})
 
+	t.Run("ignores thought parts", func(t *testing.T) {
+		thought := true
+		got := geminiURLContextURLs([]models.GeminiContent{{Role: "user", Parts: []models.GeminiPart{
+			{Text: stringPtr("Planning to read https://thought.example/ignored"), Thought: &thought},
+			{Text: stringPtr("Read https://example.com/real")},
+		}}})
+		if want := []string{"https://example.com/real"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("urls = %v, want %v", got, want)
+		}
+	})
+
 	t.Run("rejects credentials and non-http schemes", func(t *testing.T) {
 		got := geminiURLContextURLs([]models.GeminiContent{
 			text("user", "ftp://example.com/file https://user:pass@example.com/secret http:// https://ok.example/path"),
