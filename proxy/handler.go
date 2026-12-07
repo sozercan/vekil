@@ -221,6 +221,8 @@ func (c ResponsesWebSocketConfig) autoCompactEnabled() bool {
 
 type ProxyHandler struct {
 	auth                             *auth.Authenticator
+	urlContextFetcher                *geminiURLContextFetcher
+	urlContextFetcherOnce            sync.Once
 	client                           *http.Client
 	copilotURL                       string
 	copilotHeaders                   CopilotHeaderConfig

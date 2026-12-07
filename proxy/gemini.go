@@ -935,7 +935,6 @@ func geminiDroppedNativeToolPaths(tools []models.GeminiTool) []string {
 			name string
 			raw  json.RawMessage
 		}{
-			{"urlContext", tool.URLContext},
 			{"codeExecution", tool.CodeExecution},
 			{"googleMaps", tool.GoogleMaps},
 			{"computerUse", tool.ComputerUse},

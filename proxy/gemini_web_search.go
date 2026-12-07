@@ -314,7 +314,7 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 	h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), finalResp, h.toolContexts, scope, false)
 	mergeHeaderValues(w.Header(), convertedChatSafeHeaders(lastHeaders))
 
-	geminiResp := TranslateOpenAIToGemini(finalResp)
+	geminiResp := annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(finalResp))
 	if len(executedQueries) > 0 && len(geminiResp.Candidates) > 0 {
 		geminiResp.Candidates[0].GroundingMetadata = &models.GeminiGroundingMetadata{
 			WebSearchQueries: executedQueries,
@@ -566,6 +566,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 		setSSEHeaders(tracked)
 		clientStream.state = newGeminiStreamState(tracked)
 		clientStream.state.groundingQueries = executedQueries
+		clientStream.state.urlContext = geminiURLContextMetadataFromContext(r.Context())
 		return flushBufferedText()
 	}
 

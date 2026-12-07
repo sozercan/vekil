@@ -1952,7 +1952,6 @@ func TestTranslateGeminiToOpenAIAdditionalUnsupportedCases(t *testing.T) {
 
 func TestTranslateGeminiToOpenAIDropsNativeTools(t *testing.T) {
 	allNative := models.GeminiTool{
-		URLContext:          json.RawMessage(`{}`),
 		CodeExecution:       json.RawMessage(`{}`),
 		GoogleMaps:          json.RawMessage(`{}`),
 		ComputerUse:         json.RawMessage(`{"environment":"ENVIRONMENT_BROWSER"}`),
@@ -1972,7 +1971,7 @@ func TestTranslateGeminiToOpenAIDropsNativeTools(t *testing.T) {
 		{
 			name:      "only native tools forward no tools",
 			tools:     []models.GeminiTool{allNative},
-			wantPaths: []string{"tools[0].urlContext", "tools[0].codeExecution", "tools[0].googleMaps", "tools[0].computerUse", "tools[0].enterpriseWebSearch"},
+			wantPaths: []string{"tools[0].codeExecution", "tools[0].googleMaps", "tools[0].computerUse", "tools[0].enterpriseWebSearch"},
 		},
 		{
 			name: "native tool entry beside function declarations keeps the declarations",
@@ -1986,10 +1985,10 @@ func TestTranslateGeminiToOpenAIDropsNativeTools(t *testing.T) {
 		{
 			name: "native tool in the same entry as function declarations keeps the declarations",
 			tools: []models.GeminiTool{
-				{FunctionDeclarations: []models.GeminiFunctionDeclaration{readFile}, URLContext: json.RawMessage(`{}`)},
+				{FunctionDeclarations: []models.GeminiFunctionDeclaration{readFile}, GoogleMaps: json.RawMessage(`{}`)},
 			},
 			wantTools: []string{"read_file"},
-			wantPaths: []string{"tools[0].urlContext"},
+			wantPaths: []string{"tools[0].googleMaps"},
 		},
 		{
 			name: "function declarations without native tools are unchanged",
@@ -2001,7 +2000,7 @@ func TestTranslateGeminiToOpenAIDropsNativeTools(t *testing.T) {
 		{
 			name: "null native tool values are not counted",
 			tools: []models.GeminiTool{
-				{URLContext: json.RawMessage(`null`), FunctionDeclarations: []models.GeminiFunctionDeclaration{readFile}},
+				{CodeExecution: json.RawMessage(`null`), FunctionDeclarations: []models.GeminiFunctionDeclaration{readFile}},
 			},
 			wantTools: []string{"read_file"},
 		},
@@ -2332,10 +2331,10 @@ func TestHandleGeminiModelsDropsNativeTools(t *testing.T) {
 		{
 			name:         "dropped only streams without tools",
 			action:       "streamGenerateContent?alt=sse",
-			tools:        `[{"urlContext":{}}]`,
+			tools:        `[{"computerUse":{}}]`,
 			wantUpstream: nil,
 			wantStream:   true,
-			wantDropped:  []interface{}{"tools[0].urlContext"},
+			wantDropped:  []interface{}{"tools[0].computerUse"},
 		},
 		{
 			name:          "mixed keeps function declarations",
@@ -2349,10 +2348,10 @@ func TestHandleGeminiModelsDropsNativeTools(t *testing.T) {
 		{
 			name:         "snake case alias is dropped without forcing a stream",
 			action:       "generateContent",
-			tools:        `[{"code_execution":{},"url_context":{}}]`,
+			tools:        `[{"code_execution":{},"enterprise_web_search":{}}]`,
 			wantUpstream: nil,
 			wantStream:   false,
-			wantDropped:  []interface{}{"tools[0].urlContext", "tools[0].codeExecution"},
+			wantDropped:  []interface{}{"tools[0].codeExecution", "tools[0].enterpriseWebSearch"},
 		},
 		{
 			name:          "none leaves function declarations and logs nothing",

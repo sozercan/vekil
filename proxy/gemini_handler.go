@@ -136,6 +136,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 			logger.F("forwarded_tools", len(oaiReq.Tools)),
 		)
 	}
+	r = r.WithContext(h.applyGeminiURLContext(r.Context(), req, oaiReq, pathModel))
 	h.maybeReduceOpenAIChatToolOutputs(r.Context(), oaiReq, h.toolContexts, scope)
 
 	if enableGoogleSearch && geminiRequestHasGoogleSearch(req) {
@@ -206,7 +207,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 			observeCopilotUsage(r.Context(), oaiResp.CopilotUsage)
 			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), oaiResp, h.toolContexts, scope, false)
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(TranslateOpenAIToGemini(oaiResp))
+			_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(oaiResp)))
 		}
 
 		if mode.forceUpstreamStream {
@@ -256,7 +257,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 			stream: func(resp *http.Response) {
 				markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
 				body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
-				streamOpenAIToGeminiWithLifecycle(w, body, func(status int) { observeResponseFailureStatus(r.Context(), status) }, h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope), h.lifecycleStreamHooks(r.Context(), body.canceledAtFailure, func() { h.WriteShutdownServiceUnavailable(w, r) }), openAIChatStreamUsageCallback(r.Context()))
+				streamOpenAIToGeminiWithLifecycle(w, body, func(status int) { observeResponseFailureStatus(r.Context(), status) }, h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope), h.geminiLifecycleStreamHooks(r, body.canceledAtFailure, w), openAIChatStreamUsageCallback(r.Context()))
 			},
 			passthrough: func(resp *http.Response) error {
 				body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
@@ -274,7 +275,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 
 				markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentSemantic)
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(TranslateOpenAIToGemini(&parsed))
+				_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(&parsed)))
 				return nil
 			},
 		})
@@ -336,7 +337,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 		observeCopilotUsage(r.Context(), oaiResp.CopilotUsage)
 		h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), oaiResp, h.toolContexts, scope, false)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(TranslateOpenAIToGemini(oaiResp))
+		_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(oaiResp)))
 	}
 
 	if mode.forceUpstreamStream {
@@ -386,9 +387,10 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 		markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
 		tracked := &commitTrackingResponseWriter{ResponseWriter: w}
 		err := streamChatEventsToGemini(tracked, result.Stream, chatStreamEventCallbacks{
-			OnUsage:        openAIChatStreamUsageCallback(r.Context()),
-			OnCopilotUsage: func(raw json.RawMessage) { observeCopilotUsage(r.Context(), raw) },
-			OnFinal:        h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope),
+			OnUsage:          openAIChatStreamUsageCallback(r.Context()),
+			OnCopilotUsage:   func(raw json.RawMessage) { observeCopilotUsage(r.Context(), raw) },
+			OnFinal:          h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope),
+			GeminiURLContext: geminiURLContextMetadataFromContext(r.Context()),
 		})
 		if h.handleCanonicalChatStreamLifecycleError(w, r, upstreamCtx, tracked.committed, err, func() {
 			_ = writeGeminiSSEData(tracked, models.GeminiErrorResponse{
@@ -417,7 +419,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 	err = h.routeChatCompletionsResponse(w, resp, upstreamCtx, mode, chatCompletionsResponseHandlers{
 		stream: func(resp *http.Response) {
 			body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
-			streamOpenAIToGeminiWithLifecycle(w, body, func(status int) { observeResponseFailureStatus(r.Context(), status) }, h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope), h.lifecycleStreamHooks(r.Context(), body.canceledAtFailure, func() { h.WriteShutdownServiceUnavailable(w, r) }), openAIChatStreamUsageCallback(r.Context()))
+			streamOpenAIToGeminiWithLifecycle(w, body, func(status int) { observeResponseFailureStatus(r.Context(), status) }, h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope), h.geminiLifecycleStreamHooks(r, body.canceledAtFailure, w), openAIChatStreamUsageCallback(r.Context()))
 		},
 		passthrough: func(resp *http.Response) error {
 			body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
@@ -434,7 +436,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), &parsed, h.toolContexts, scope, false)
 
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(TranslateOpenAIToGemini(&parsed))
+			_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(&parsed)))
 			return nil
 		},
 	})
@@ -1019,4 +1021,10 @@ func oldestGeminiCountTokensCacheEntry(entries map[string]geminiCountTokensCache
 		}
 	}
 	return oldestKey, found
+}
+
+func (h *ProxyHandler) geminiLifecycleStreamHooks(r *http.Request, canceledAtFailure func() bool, w http.ResponseWriter) streamLifecycleHooks {
+	hooks := h.lifecycleStreamHooks(r.Context(), canceledAtFailure, func() { h.WriteShutdownServiceUnavailable(w, r) })
+	hooks.geminiURLContext = geminiURLContextMetadataFromContext(r.Context())
+	return hooks
 }
