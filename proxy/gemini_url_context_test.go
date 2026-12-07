@@ -63,6 +63,15 @@ func TestGeminiURLContextURLs(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects URLs longer than the cap", func(t *testing.T) {
+		long := "https://example.com/" + strings.Repeat("a", geminiURLContextMaxURLBytes)
+		fits := "https://example.com/" + strings.Repeat("b", geminiURLContextMaxURLBytes-len("https://example.com/"))
+		got := geminiURLContextURLs([]models.GeminiContent{text("user", long+" "+fits)})
+		if want := []string{fits}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %d URLs, want only the one within %d bytes", len(got), geminiURLContextMaxURLBytes)
+		}
+	})
+
 	t.Run("trims long runs of unmatched closers in linear time", func(t *testing.T) {
 		prompt := "https://example.com/a" + strings.Repeat(")", 1<<20) + strings.Repeat("]", 1<<20)
 		done := make(chan []string, 1)

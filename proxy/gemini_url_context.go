@@ -31,6 +31,7 @@ const (
 	geminiURLContextMaxTextBytes    = 64 << 10
 	geminiURLContextMaxTotalBytes   = 256 << 10
 	geminiURLContextMaxErrorBytes   = 512
+	geminiURLContextMaxURLBytes     = 8 << 10
 	geminiURLContextMaxHeaderBytes  = 64 << 10
 	geminiURLContextMaxRedirects    = 5
 	geminiURLContextFetchTimeout    = 15 * time.Second
@@ -207,12 +208,16 @@ func normalizeGeminiURLContextURL(raw string) (string, bool) {
 }
 
 func parseGeminiURLContextURL(raw string) (string, bool) {
+	if len(raw) > geminiURLContextMaxURLBytes {
+		return "", false
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
 		return "", false
 	}
 	parsed.Fragment = ""
-	return parsed.String(), true
+	normalized := parsed.String()
+	return normalized, len(normalized) <= geminiURLContextMaxURLBytes
 }
 
 func (f *geminiURLContextFetcher) fetchAll(ctx context.Context, urls []string) []geminiURLContextResult {
