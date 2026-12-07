@@ -172,23 +172,24 @@ func geminiURLContextURLs(contents []models.GeminiContent) []string {
 		if content.Role != "" && content.Role != "user" {
 			continue
 		}
-		var found []string
-		for _, part := range content.Parts {
+		for partIdx := len(content.Parts) - 1; partIdx >= 0 && len(newestFirst) < geminiURLContextMaxURLs; partIdx-- {
+			part := content.Parts[partIdx]
 			if part.Text == nil || shouldSkipGeminiPart(part) {
 				continue
 			}
-			for _, match := range geminiURLContextURLPattern.FindAllString(*part.Text, -1) {
-				if normalized, ok := normalizeGeminiURLContextURL(match); ok {
-					found = append(found, normalized)
+			text := *part.Text
+			matches := geminiURLContextURLPattern.FindAllStringIndex(text, -1)
+			for i := len(matches) - 1; i >= 0 && len(newestFirst) < geminiURLContextMaxURLs; i-- {
+				normalized, ok := normalizeGeminiURLContextURL(text[matches[i][0]:matches[i][1]])
+				if !ok {
+					continue
 				}
+				if _, dup := seen[normalized]; dup {
+					continue
+				}
+				seen[normalized] = struct{}{}
+				newestFirst = append(newestFirst, normalized)
 			}
-		}
-		for i := len(found) - 1; i >= 0 && len(newestFirst) < geminiURLContextMaxURLs; i-- {
-			if _, dup := seen[found[i]]; dup {
-				continue
-			}
-			seen[found[i]] = struct{}{}
-			newestFirst = append(newestFirst, found[i])
 		}
 	}
 	urls := make([]string, len(newestFirst))
@@ -275,7 +276,7 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	kind := geminiURLContextContentKind(mediaType)
-	if kind == "" {
+	if mediaType != "" && kind == "" {
 		result.err = fmt.Errorf("unsupported content type %q", mediaType)
 		return result
 	}
@@ -283,6 +284,13 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 	if err != nil {
 		result.err = err
 		return result
+	}
+	if mediaType == "" {
+		mediaType, _, _ = mime.ParseMediaType(http.DetectContentType(body))
+		if kind = geminiURLContextContentKind(mediaType); kind == "" {
+			result.err = fmt.Errorf("unsupported sniffed content type %q", mediaType)
+			return result
+		}
 	}
 	if len(body) > geminiURLContextMaxBodyBytes {
 		body = body[:geminiURLContextMaxBodyBytes]
@@ -330,7 +338,7 @@ func geminiURLContextContentKind(mediaType string) string {
 	switch {
 	case mediaType == "text/html" || mediaType == "application/xhtml+xml":
 		return "html"
-	case mediaType == "" || strings.HasPrefix(mediaType, "text/"):
+	case strings.HasPrefix(mediaType, "text/"):
 		return "text"
 	case mediaType == "application/json" || mediaType == "application/xml" || mediaType == "application/javascript" ||
 		strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml"):

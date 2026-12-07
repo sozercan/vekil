@@ -97,6 +97,17 @@ func TestGeminiURLContextURLs(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps the newest URLs within one part", func(t *testing.T) {
+		var b strings.Builder
+		for i := 0; i < 100000; i++ {
+			fmt.Fprintf(&b, "https://example.com/%d ", i)
+		}
+		got := geminiURLContextURLs([]models.GeminiContent{text("user", b.String())})
+		if len(got) != geminiURLContextMaxURLs || got[0] != "https://example.com/99980" || got[len(got)-1] != "https://example.com/99999" {
+			t.Fatalf("urls = %v..., want the newest %d in order", got[:min(len(got), 2)], geminiURLContextMaxURLs)
+		}
+	})
+
 	t.Run("keeps the newest URLs when over the limit", func(t *testing.T) {
 		var contents []models.GeminiContent
 		for i := 0; i < geminiURLContextMaxURLs+5; i++ {
@@ -174,6 +185,12 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		case "/meta-charset":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = io.WriteString(w, "<html><head><meta charset=\"windows-1252\"></head><body><p>na\xefve \x93quote\x94</p></body></html>")
+		case "/untyped-html":
+			w.Header()["Content-Type"] = nil
+			_, _ = io.WriteString(w, "<!DOCTYPE html><html><body><p>sniffed page</p></body></html>")
+		case "/untyped-binary":
+			w.Header()["Content-Type"] = nil
+			_, _ = w.Write([]byte("\x00\x01\x02\x03binary\x00payload"))
 		case "/missing":
 			http.NotFound(w, r)
 		case "/redirect-private":
@@ -203,6 +220,8 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		fmt.Sprintf("%s/hops/%d", server.URL, geminiURLContextMaxRedirects+1),
 		server.URL + "/latin1",
 		server.URL + "/meta-charset",
+		server.URL + "/untyped-html",
+		server.URL + "/untyped-binary",
 	})
 
 	page := results[0]
@@ -222,13 +241,13 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		t.Errorf("max redirects = status %s text %q (%v), want success", results[5].status, results[5].text, results[5].err)
 	}
 
-	for i, want := range map[int]string{7: "café", 8: "naïve \u201cquote\u201d"} {
+	for i, want := range map[int]string{7: "café", 8: "naïve \u201cquote\u201d", 9: "sniffed page"} {
 		if results[i].status != geminiURLRetrievalStatusSuccess || results[i].text != want {
 			t.Errorf("results[%d] = status %s text %q (%v), want %q", i, results[i].status, results[i].text, results[i].err, want)
 		}
 	}
 
-	for i, wantErr := range map[int]string{2: "unsupported content type", 3: "HTTP 404", 4: errGeminiURLContextBlocked.Error(), 6: "stopped after"} {
+	for i, wantErr := range map[int]string{2: "unsupported content type", 3: "HTTP 404", 4: errGeminiURLContextBlocked.Error(), 6: "stopped after", 10: "unsupported sniffed content type"} {
 		if results[i].status != geminiURLRetrievalStatusError {
 			t.Errorf("results[%d].status = %s, want error", i, results[i].status)
 		}
