@@ -9,7 +9,10 @@ import (
 	"github.com/sozercan/vekil/logger"
 )
 
-const selfDescribingTestUpstreamID = "call_testUpstream123"
+const (
+	selfDescribingTestUpstreamID    = "call_testUpstream123"
+	selfDescribingTestHexUpstreamID = "call_3e3327b320a64b2c88f22f1a8efc3edb"
+)
 
 func selfDescribingTestRoute() responsesChatReplayRoute {
 	return responsesChatReplayRoute{
@@ -86,6 +89,10 @@ func TestSelfDescribingReplayIDRoundTrip(t *testing.T) {
 		{name: "shortest", upstream: "call_x", embed: true},
 		{name: "exact Anthropic limit", upstream: "call_" + strings.Repeat("x", 24), embed: true},
 		{name: "over Anthropic limit", upstream: "call_" + strings.Repeat("x", 25)},
+		{name: "Copilot hex ID", upstream: selfDescribingTestHexUpstreamID, embed: true},
+		{name: "uppercase hex ID", upstream: strings.ToUpper(selfDescribingTestHexUpstreamID)},
+		{name: "short hex ID", upstream: selfDescribingTestHexUpstreamID[:len(selfDescribingTestHexUpstreamID)-2]},
+		{name: "long hex ID", upstream: selfDescribingTestHexUpstreamID + "ab"},
 		{name: "empty suffix", upstream: "call_"},
 		{name: "wrong marker", upstream: "upstream-call-1"},
 		{name: "illegal character", upstream: "call_a:b"},
@@ -256,5 +263,79 @@ func TestMixedOpaqueAndSelfDescribingGroupFallsBackAsAWhole(t *testing.T) {
 		if strings.Count(input, `"call_id":"`+call.ID+`"`) != 2 {
 			t.Fatalf("mixed group did not rebuild call/output under %q: %s", call.ID, input)
 		}
+	}
+}
+
+func TestHexSelfDescribingReplayIDShapeAndNonceRoundTrip(t *testing.T) {
+	minted, ok := responsesChatReplaySelfDescribingID(selfDescribingTestHexUpstreamID)
+	if !ok {
+		t.Fatalf("hex upstream ID %q was not embedded", selfDescribingTestHexUpstreamID)
+	}
+	if !strings.HasPrefix(minted, responsesChatReplayCallIDPrefix+responsesChatReplayHexSelfIDVersion) || len(minted) != 57 {
+		t.Fatalf("hex self-describing ID %q has unexpected shape", minted)
+	}
+	for _, nonce := range []string{"AAAAAAAAAAAAAA_", "_AAAAAAAAAAAAAA", "a-b_c-d_e-f_g-h"} {
+		minted, ok := responsesChatReplaySelfDescribingIDWithNonce(selfDescribingTestHexUpstreamID, nonce)
+		if !ok {
+			t.Fatalf("nonce %q was not accepted", nonce)
+		}
+		if got, resolved := responsesChatReplayUpstreamCallID(minted); !resolved || got != selfDescribingTestHexUpstreamID {
+			t.Fatalf("resolve(%q) = %q, %v", minted, got, resolved)
+		}
+	}
+}
+
+func TestHexSelfDescribingReplayIDRejectsTampering(t *testing.T) {
+	id, ok := responsesChatReplaySelfDescribingID(selfDescribingTestHexUpstreamID)
+	if !ok {
+		t.Fatal("fixture hex upstream ID was not embedded")
+	}
+	payloadStart := len(responsesChatReplayCallIDPrefix+responsesChatReplayHexSelfIDVersion) + responsesChatReplaySelfIDNonceChars + 1
+	flip := func(index int) string {
+		replacement := byte('A')
+		if id[index] == replacement {
+			replacement = 'B'
+		}
+		return id[:index] + string(replacement) + id[index+1:]
+	}
+	for _, rejected := range []string{
+		flip(len(id) - 1),
+		flip(payloadStart),
+		flip(payloadStart + responsesChatReplayHexUpstreamIDChars - 1),
+		strings.Replace(id, "v2_", "v1_", 1),
+		strings.Replace(id, "v2_", "v3_", 1),
+		id + "A",
+		id[:len(id)-1],
+	} {
+		if _, resolved := responsesChatReplayUpstreamCallID(rejected); resolved {
+			t.Errorf("tampered ID %q resolved", rejected)
+		}
+		if isResponsesChatReplayCallID(rejected) {
+			t.Errorf("tampered ID %q was recognised", rejected)
+		}
+	}
+}
+
+func TestForgottenTurnRecoversHexUpstreamMappingFromSelfDescribingID(t *testing.T) {
+	route := selfDescribingTestRoute()
+	callID, body := selfDescribingTestFixture(t, selfDescribingTestStore(t), route, selfDescribingTestHexUpstreamID)
+	if !strings.HasPrefix(callID, responsesChatReplayCallIDPrefix+responsesChatReplayHexSelfIDVersion) {
+		t.Fatalf("minted ID %q is not the compact hex form", callID)
+	}
+	plan, err := translateChatRequestToResponses(body, responsesChatRequestOptions{
+		UpstreamModel:             route.UpstreamModel,
+		ReplayStore:               selfDescribingTestStore(t),
+		ReplayRoute:               route,
+		DegradeUnrestorableReplay: true,
+	})
+	if err != nil {
+		t.Fatalf("translate forgotten turn: %v", err)
+	}
+	input := upstreamInputJSON(t, plan)
+	if got := restoredFunctionCall(t, input)["call_id"]; got != selfDescribingTestHexUpstreamID {
+		t.Fatalf("function call ID = %#v, want %q: %s", got, selfDescribingTestHexUpstreamID, input)
+	}
+	if got := restoredFunctionCallOutput(t, input)["call_id"]; got != selfDescribingTestHexUpstreamID {
+		t.Fatalf("function output ID = %#v, want %q: %s", got, selfDescribingTestHexUpstreamID, input)
 	}
 }

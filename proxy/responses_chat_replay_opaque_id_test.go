@@ -79,9 +79,11 @@ func TestLiveSmokeCallIDPatternMatchesReplayContract(t *testing.T) {
 	if !pattern.MatchString(valid) {
 		t.Errorf("smoke pattern %q rejects opaque replay ID %q", declared[1], valid)
 	}
-	selfDescribing, ok := responsesChatReplaySelfDescribingID("call_customer_job")
-	if !ok || !pattern.MatchString(selfDescribing) {
-		t.Errorf("smoke pattern %q rejects self-describing replay ID %q", declared[1], selfDescribing)
+	for _, upstream := range []string{"call_customer_job", "call_3e3327b320a64b2c88f22f1a8efc3edb"} {
+		selfDescribing, ok := responsesChatReplaySelfDescribingID(upstream)
+		if !ok || !pattern.MatchString(selfDescribing) {
+			t.Errorf("smoke pattern %q rejects self-describing replay ID %q", declared[1], selfDescribing)
+		}
 	}
 	for _, invalid := range []string{
 		"call_vekil_v2_AAAAAAAAAAAAAAA_call_customer_job_AAAA",

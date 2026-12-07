@@ -524,7 +524,7 @@ if len(tool_uses) != 1:
     fail("Claude did not return exactly one tool_use block")
 tool_use = tool_uses[0]
 tool_id = tool_use.get("id", "")
-if not re.fullmatch(r"call_vekil_v1_[A-Za-z0-9_-]{15}_call_[A-Za-z0-9_-]{1,24}_[A-Za-z0-9_-]{4}", tool_id) or tool_use.get("name") != "Bash":
+if not re.fullmatch(r"call_vekil_(v1_[A-Za-z0-9_-]{15}_call_[A-Za-z0-9_-]{1,24}|v2_[A-Za-z0-9_-]{15}_[A-Za-z0-9_-]{22})_[A-Za-z0-9_-]{4}", tool_id) or tool_use.get("name") != "Bash":
     fail("Claude returned an unexpected tool id or name")
 if (tool_use.get("input") or {}).get("command") != expected_command:
     fail("Claude changed the controlled delayed tool command")
