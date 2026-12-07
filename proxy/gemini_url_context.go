@@ -55,6 +55,7 @@ var (
 		netip.MustParsePrefix("168.63.129.16/32"),
 		netip.MustParsePrefix("192.0.0.0/24"),
 		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("64:ff9b:1::/48"),
 		netip.MustParsePrefix("2001::/32"),
@@ -132,7 +133,7 @@ func newGeminiURLContextFetcherWithAddressPolicy(allowed func(netip.Addr) bool) 
 }
 
 func geminiURLContextPublicAddress(addr netip.Addr) bool {
-	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+	if !addr.IsValid() || addr.Zone() != "" || !addr.IsGlobalUnicast() || addr.IsPrivate() {
 		return false
 	}
 	for _, prefix := range geminiURLContextBlockedPrefixes {
