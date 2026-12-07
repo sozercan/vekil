@@ -29,6 +29,8 @@ const (
 	geminiURLContextMaxBodyBytes    = 4 << 20
 	geminiURLContextMaxTextBytes    = 64 << 10
 	geminiURLContextMaxTotalBytes   = 256 << 10
+	geminiURLContextMaxErrorBytes   = 512
+	geminiURLContextMaxHeaderBytes  = 64 << 10
 	geminiURLContextMaxRedirects    = 5
 	geminiURLContextFetchTimeout    = 15 * time.Second
 	geminiURLContextTotalTimeout    = 30 * time.Second
@@ -40,7 +42,7 @@ const (
 )
 
 var (
-	geminiURLContextURLPattern = regexp.MustCompile(`https?://[^\s<>"'\x60]+`)
+	geminiURLContextURLPattern = regexp.MustCompile(`(?i)https?://[^\s<>"'\x60]+`)
 	errGeminiURLContextBlocked = errors.New("destination address is not public")
 	geminiURLContextDelimiter  = regexp.MustCompile(`(?i)<(/?url_context)`)
 
@@ -99,19 +101,20 @@ func newGeminiURLContextFetcherWithAddressPolicy(allowed func(netip.Addr) bool) 
 		},
 	}
 	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: geminiURLContextFetchTimeout,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
+		Proxy:                  nil,
+		DialContext:            dialer.DialContext,
+		ForceAttemptHTTP2:      true,
+		TLSHandshakeTimeout:    10 * time.Second,
+		ResponseHeaderTimeout:  geminiURLContextFetchTimeout,
+		MaxResponseHeaderBytes: geminiURLContextMaxHeaderBytes,
+		MaxIdleConns:           16,
+		IdleConnTimeout:        30 * time.Second,
 	}
 	return &geminiURLContextFetcher{
 		client: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= geminiURLContextMaxRedirects {
+				if len(via) > geminiURLContextMaxRedirects {
 					return fmt.Errorf("stopped after %d redirects", geminiURLContextMaxRedirects)
 				}
 				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
@@ -184,18 +187,24 @@ func geminiURLContextURLs(contents []models.GeminiContent) []string {
 }
 
 func normalizeGeminiURLContextURL(raw string) (string, bool) {
+	unmatchedParens := strings.Count(raw, ")") - strings.Count(raw, "(")
+	unmatchedBrackets := strings.Count(raw, "]") - strings.Count(raw, "[")
 	for raw != "" {
-		last := raw[len(raw)-1]
-		if strings.IndexByte(".,;:!?'\"*]}>", last) >= 0 {
-			raw = raw[:len(raw)-1]
-			continue
+		switch last := raw[len(raw)-1]; {
+		case strings.IndexByte(".,;:!?'\"*}>", last) >= 0:
+		case last == ')' && unmatchedParens > 0:
+			unmatchedParens--
+		case last == ']' && unmatchedBrackets > 0:
+			unmatchedBrackets--
+		default:
+			return parseGeminiURLContextURL(raw)
 		}
-		if last == ')' && strings.Count(raw, "(") < strings.Count(raw, ")") {
-			raw = raw[:len(raw)-1]
-			continue
-		}
-		break
+		raw = raw[:len(raw)-1]
 	}
+	return "", false
+}
+
+func parseGeminiURLContextURL(raw string) (string, bool) {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
 		return "", false
@@ -444,7 +453,14 @@ func buildGeminiURLContextMessage(results []geminiURLContextResult) models.OpenA
 	for _, result := range results {
 		fmt.Fprintf(&b, "\n<url_context url=%q", result.url)
 		if result.status != geminiURLRetrievalStatusSuccess {
-			fmt.Fprintf(&b, " status=\"error\">\nThe URL could not be retrieved: %s\n</url_context>\n", geminiURLContextDelimiter.ReplaceAllString(geminiURLContextErrorSummary(result.err), "&lt;$1"))
+			summary, _ := truncateGeminiURLContextText(geminiURLContextErrorSummary(result.err), min(geminiURLContextMaxErrorBytes, max(remaining, 0)), false)
+			remaining -= len(summary)
+			b.WriteString(" status=\"error\">\nThe URL could not be retrieved")
+			if summary != "" {
+				b.WriteString(": ")
+				b.WriteString(geminiURLContextDelimiter.ReplaceAllString(summary, "&lt;$1"))
+			}
+			b.WriteString("\n</url_context>\n")
 			continue
 		}
 		text, truncated := truncateGeminiURLContextText(result.text, max(remaining, 0), result.truncated)

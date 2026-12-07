@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,30 @@ func TestGeminiURLContextURLs(t *testing.T) {
 		})
 		if want := []string{"https://ok.example/path"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("urls = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("accepts uppercase schemes and bracketed IPv6 hosts", func(t *testing.T) {
+		got := geminiURLContextURLs([]models.GeminiContent{
+			text("user", "Read HTTPS://Example.com/Doc, http://[2606:4700::1111] and [https://example.org/x]."),
+		})
+		want := []string{"https://Example.com/Doc", "http://[2606:4700::1111]", "https://example.org/x"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("urls = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("trims long runs of unmatched closers in linear time", func(t *testing.T) {
+		prompt := "https://example.com/a" + strings.Repeat(")", 1<<20) + strings.Repeat("]", 1<<20)
+		done := make(chan []string, 1)
+		go func() { done <- geminiURLContextURLs([]models.GeminiContent{text("user", prompt)}) }()
+		select {
+		case got := <-done:
+			if want := []string{"https://example.com/a"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("urls = %v, want %v", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("URL extraction did not finish within 10s")
 		}
 	})
 
@@ -110,6 +135,16 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 			http.NotFound(w, r)
 		case "/redirect-private":
 			http.Redirect(w, r, "http://127.0.0.2:1/", http.StatusFound)
+		default:
+			var hops int
+			if _, err := fmt.Sscanf(r.URL.Path, "/hops/%d", &hops); err != nil {
+				http.NotFound(w, r)
+			} else if hops > 0 {
+				http.Redirect(w, r, fmt.Sprintf("/hops/%d", hops-1), http.StatusFound)
+			} else {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = io.WriteString(w, "arrived")
+			}
 		}
 	}))
 	defer server.Close()
@@ -121,6 +156,8 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		server.URL + "/pdf",
 		server.URL + "/missing",
 		server.URL + "/redirect-private",
+		fmt.Sprintf("%s/hops/%d", server.URL, geminiURLContextMaxRedirects),
+		fmt.Sprintf("%s/hops/%d", server.URL, geminiURLContextMaxRedirects+1),
 	})
 
 	page := results[0]
@@ -136,7 +173,11 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		t.Errorf("plain = status %s truncated %v len %d, want truncated success of %d bytes", plain.status, plain.truncated, len(plain.text), geminiURLContextMaxTextBytes)
 	}
 
-	for i, wantErr := range map[int]string{2: "unsupported content type", 3: "HTTP 404", 4: errGeminiURLContextBlocked.Error()} {
+	if results[5].status != geminiURLRetrievalStatusSuccess || results[5].text != "arrived" {
+		t.Errorf("max redirects = status %s text %q (%v), want success", results[5].status, results[5].text, results[5].err)
+	}
+
+	for i, wantErr := range map[int]string{2: "unsupported content type", 3: "HTTP 404", 4: errGeminiURLContextBlocked.Error(), 6: "stopped after"} {
 		if results[i].status != geminiURLRetrievalStatusError {
 			t.Errorf("results[%d].status = %s, want error", i, results[i].status)
 		}
@@ -251,8 +292,42 @@ func TestBuildGeminiURLContextMessageAppliesTotalBudget(t *testing.T) {
 	if !strings.Contains(content, `<url_context url="https://example.com/e" truncated="true">`) {
 		t.Errorf("content does not mark the budget-truncated page")
 	}
-	if !strings.Contains(content, `<url_context url="https://example.com/down" status="error">`+"\nThe URL could not be retrieved: "+errGeminiURLContextBlocked.Error()) {
+	if !strings.Contains(content, `<url_context url="https://example.com/down" status="error">`+"\nThe URL could not be retrieved\n</url_context>") {
 		t.Errorf("content does not report the failed URL")
+	}
+}
+
+func TestBuildGeminiURLContextMessageBoundsErrorSummaries(t *testing.T) {
+	contentOf := func(results []geminiURLContextResult) string {
+		t.Helper()
+		var content string
+		if err := json.Unmarshal(buildGeminiURLContextMessage(results).Content, &content); err != nil {
+			t.Fatalf("unmarshal content: %v", err)
+		}
+		return content
+	}
+
+	hugeErr := errors.New(`unsupported content type "` + strings.Repeat("Q", 1<<20) + `"`)
+	var failures []geminiURLContextResult
+	for i := 0; i < geminiURLContextMaxURLs; i++ {
+		failures = append(failures, geminiURLContextResult{url: fmt.Sprintf("https://example.com/%d", i), status: geminiURLRetrievalStatusError, err: hugeErr})
+	}
+	content := contentOf(failures)
+	if got, limit := strings.Count(content, "Q"), geminiURLContextMaxURLs*geminiURLContextMaxErrorBytes; got >= limit {
+		t.Errorf("included error bytes = %d, want fewer than %d", got, limit)
+	}
+	if got := strings.Count(content, `status="error"`); got != geminiURLContextMaxURLs {
+		t.Errorf("error blocks = %d, want %d", got, geminiURLContextMaxURLs)
+	}
+
+	page := geminiURLContextResult{url: "https://example.com/big", status: geminiURLRetrievalStatusSuccess, text: strings.Repeat("q", geminiURLContextMaxTotalBytes)}
+	failed := geminiURLContextResult{url: "https://example.com/down", status: geminiURLRetrievalStatusError, err: errors.New(strings.Repeat("W", 1<<10))}
+	content = contentOf([]geminiURLContextResult{page, failed})
+	if strings.Contains(content, "W") {
+		t.Errorf("error summary was included after the total budget was spent")
+	}
+	if !strings.Contains(content, `<url_context url="https://example.com/down" status="error">`+"\nThe URL could not be retrieved\n</url_context>") {
+		t.Errorf("content does not report the failed URL once the budget is spent")
 	}
 }
 
