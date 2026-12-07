@@ -169,15 +169,16 @@ Additional rules:
 
 ### Responses-backed tool continuation
 
-Function calls returned in new responses use one of two minted shapes:
+Function calls returned in new responses use one of three minted shapes:
 
 ```text
 call_vekil_v1_<15-character-nonce>_<upstream-call-id>_<4-character-checksum>  # self-describing; total length never exceeds 64
+call_vekil_v2_<15-character-nonce>_<22-character-base64url>_<4-character-checksum>  # compact self-describing form for call_<32 lowercase hex> upstream IDs
 call_vekil_<22-character-base64url>                                        # opaque fallback when the upstream ID cannot be embedded
 ```
 
 Clients must return either ID unchanged and must not construct, edit, or parse it. The versioned
-shape deliberately embeds the upstream `call_id`. Its per-group nonce prevents an upstream ID reused
+shapes deliberately embed the upstream `call_id`. Its per-group nonce prevents an upstream ID reused
 after restart or eviction from matching a newer replay group. The checksum distinguishes
 Vekil-minted replay IDs from plausible native IDs; it is not an authorization key. The opaque shape
 carries no mapping. An Anthropic reasoning carrier contains encrypted reasoning, ordering

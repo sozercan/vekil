@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,9 @@ const (
 	responsesChatReplayMaxIDLength          = 64
 	responsesChatReplayUpstreamIDMarker     = "call_"
 	responsesChatReplaySelfIDVersion        = "v1_"
+	responsesChatReplayHexSelfIDVersion     = "v2_"
+	responsesChatReplayHexUpstreamIDBytes   = 16
+	responsesChatReplayHexUpstreamIDChars   = 22
 	responsesChatReplaySelfIDNonceBytes     = 11
 	responsesChatReplaySelfIDNonceChars     = 15
 	responsesChatReplaySelfIDChecksumBytes  = 3
@@ -39,7 +43,15 @@ const (
 )
 
 func responsesChatReplaySelfIDChecksum(nonce, upstreamCallID string) string {
-	sum := sha256.Sum256([]byte("vekil-responses-chat-replay-v1\x00" + nonce + "\x00" + upstreamCallID))
+	return responsesChatReplaySelfIDChecksumForDomain("vekil-responses-chat-replay-v1", nonce, upstreamCallID)
+}
+
+func responsesChatReplayHexSelfIDChecksum(nonce, upstreamCallID string) string {
+	return responsesChatReplaySelfIDChecksumForDomain("vekil-responses-chat-replay-v2", nonce, upstreamCallID)
+}
+
+func responsesChatReplaySelfIDChecksumForDomain(domain, nonce, upstreamCallID string) string {
+	sum := sha256.Sum256([]byte(domain + "\x00" + nonce + "\x00" + upstreamCallID))
 	return base64.RawURLEncoding.EncodeToString(sum[:responsesChatReplaySelfIDChecksumBytes])
 }
 
@@ -48,6 +60,13 @@ func responsesChatReplaySelfDescribingID(upstreamCallID string) (string, bool) {
 }
 
 func responsesChatReplaySelfDescribingIDWithNonce(upstreamCallID, nonce string) (string, bool) {
+	if proxyCallID, ok := responsesChatReplayTextSelfIDWithNonce(upstreamCallID, nonce); ok {
+		return proxyCallID, true
+	}
+	return responsesChatReplayHexSelfIDWithNonce(upstreamCallID, nonce)
+}
+
+func responsesChatReplayTextSelfIDWithNonce(upstreamCallID, nonce string) (string, bool) {
 	if len(upstreamCallID) <= len(responsesChatReplayUpstreamIDMarker) ||
 		!strings.HasPrefix(upstreamCallID, responsesChatReplayUpstreamIDMarker) {
 		return "", false
@@ -63,8 +82,39 @@ func responsesChatReplaySelfDescribingIDWithNonce(upstreamCallID, nonce string) 
 	return proxyCallID, true
 }
 
+func responsesChatReplayHexSelfIDWithNonce(upstreamCallID, nonce string) (string, bool) {
+	raw, ok := responsesChatReplayHexUpstreamIDBytesOf(upstreamCallID)
+	if !ok || len(nonce) != responsesChatReplaySelfIDNonceChars || !isResponsesChatReplayIDCharset(nonce) {
+		return "", false
+	}
+	proxyCallID := responsesChatReplayCallIDPrefix + responsesChatReplayHexSelfIDVersion + nonce + "_" + base64.RawURLEncoding.EncodeToString(raw) + "_" + responsesChatReplayHexSelfIDChecksum(nonce, upstreamCallID)
+	if len(proxyCallID) > responsesChatReplayMaxIDLength {
+		return "", false
+	}
+	return proxyCallID, true
+}
+
+func responsesChatReplayHexUpstreamIDBytesOf(upstreamCallID string) ([]byte, bool) {
+	digits, ok := strings.CutPrefix(upstreamCallID, responsesChatReplayUpstreamIDMarker)
+	if !ok || len(digits) != 2*responsesChatReplayHexUpstreamIDBytes || strings.ToLower(digits) != digits {
+		return nil, false
+	}
+	raw, err := hex.DecodeString(digits)
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
 func responsesChatReplayUpstreamCallID(proxyCallID string) (string, bool) {
 	proxyCallID = strings.TrimSpace(proxyCallID)
+	if upstreamCallID, ok := responsesChatReplayTextUpstreamCallID(proxyCallID); ok {
+		return upstreamCallID, true
+	}
+	return responsesChatReplayHexUpstreamCallID(proxyCallID)
+}
+
+func responsesChatReplayTextUpstreamCallID(proxyCallID string) (string, bool) {
 	prefix := responsesChatReplayCallIDPrefix + responsesChatReplaySelfIDVersion
 	if !strings.HasPrefix(proxyCallID, prefix) {
 		return "", false
@@ -76,7 +126,25 @@ func responsesChatReplayUpstreamCallID(proxyCallID string) (string, bool) {
 	}
 	nonce := body[:responsesChatReplaySelfIDNonceChars]
 	upstreamCallID := body[responsesChatReplaySelfIDNonceChars+1 : len(body)-responsesChatReplaySelfIDChecksumChars-1]
-	if minted, ok := responsesChatReplaySelfDescribingIDWithNonce(upstreamCallID, nonce); !ok || minted != proxyCallID {
+	if minted, ok := responsesChatReplayTextSelfIDWithNonce(upstreamCallID, nonce); !ok || minted != proxyCallID {
+		return "", false
+	}
+	return upstreamCallID, true
+}
+
+func responsesChatReplayHexUpstreamCallID(proxyCallID string) (string, bool) {
+	body, ok := strings.CutPrefix(proxyCallID, responsesChatReplayCallIDPrefix+responsesChatReplayHexSelfIDVersion)
+	if !ok || len(body) != responsesChatReplaySelfIDNonceChars+1+responsesChatReplayHexUpstreamIDChars+1+responsesChatReplaySelfIDChecksumChars {
+		return "", false
+	}
+	nonce := body[:responsesChatReplaySelfIDNonceChars]
+	encoded := body[responsesChatReplaySelfIDNonceChars+1 : responsesChatReplaySelfIDNonceChars+1+responsesChatReplayHexUpstreamIDChars]
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(raw) != responsesChatReplayHexUpstreamIDBytes {
+		return "", false
+	}
+	upstreamCallID := responsesChatReplayUpstreamIDMarker + hex.EncodeToString(raw)
+	if minted, ok := responsesChatReplayHexSelfIDWithNonce(upstreamCallID, nonce); !ok || minted != proxyCallID {
 		return "", false
 	}
 	return upstreamCallID, true
