@@ -101,6 +101,7 @@ func TestGeminiURLContextPublicAddress(t *testing.T) {
 		"172.16.0.1":      false,
 		"192.168.1.1":     false,
 		"169.254.169.254": false,
+		"168.63.129.16":   false,
 		"100.64.0.1":      false,
 		"0.0.0.0":         false,
 		"198.18.0.1":      false,
@@ -131,6 +132,12 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		case "/pdf":
 			w.Header().Set("Content-Type", "application/pdf")
 			_, _ = io.WriteString(w, "%PDF-1.7")
+		case "/latin1":
+			w.Header().Set("Content-Type", "text/plain; charset=iso-8859-1")
+			_, _ = io.WriteString(w, "caf\xe9")
+		case "/meta-charset":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html><head><meta charset=\"windows-1252\"></head><body><p>na\xefve \x93quote\x94</p></body></html>")
 		case "/missing":
 			http.NotFound(w, r)
 		case "/redirect-private":
@@ -158,6 +165,8 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		server.URL + "/redirect-private",
 		fmt.Sprintf("%s/hops/%d", server.URL, geminiURLContextMaxRedirects),
 		fmt.Sprintf("%s/hops/%d", server.URL, geminiURLContextMaxRedirects+1),
+		server.URL + "/latin1",
+		server.URL + "/meta-charset",
 	})
 
 	page := results[0]
@@ -175,6 +184,12 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 
 	if results[5].status != geminiURLRetrievalStatusSuccess || results[5].text != "arrived" {
 		t.Errorf("max redirects = status %s text %q (%v), want success", results[5].status, results[5].text, results[5].err)
+	}
+
+	for i, want := range map[int]string{7: "café", 8: "naïve \u201cquote\u201d"} {
+		if results[i].status != geminiURLRetrievalStatusSuccess || results[i].text != want {
+			t.Errorf("results[%d] = status %s text %q (%v), want %q", i, results[i].status, results[i].text, results[i].err, want)
+		}
 	}
 
 	for i, wantErr := range map[int]string{2: "unsupported content type", 3: "HTTP 404", 4: errGeminiURLContextBlocked.Error(), 6: "stopped after"} {
@@ -201,6 +216,13 @@ func TestGeminiURLContextHTMLTextKeepsPreformattedIndentation(t *testing.T) {
 	got := geminiURLContextHTMLText("<p>Example:</p><pre>func main() {\n    run()\n}</pre><ul><li>one</li><li> two </li></ul>")
 	want := "Example:\n\nfunc main() {\n    run()\n}\n\none\ntwo"
 	if got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
+func TestGeminiURLContextHTMLTextSeparatesTableCells(t *testing.T) {
+	got := geminiURLContextHTMLText("<table><tr><th>Year</th><th> Count</th></tr><tr><td>12</td><td>34</td></tr></table>")
+	if want := "Year\tCount\n12\t34"; got != want {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
@@ -328,6 +350,40 @@ func TestBuildGeminiURLContextMessageBoundsErrorSummaries(t *testing.T) {
 	}
 	if !strings.Contains(content, `<url_context url="https://example.com/down" status="error">`+"\nThe URL could not be retrieved\n</url_context>") {
 		t.Errorf("content does not report the failed URL once the budget is spent")
+	}
+}
+
+func TestApplyGeminiURLContextCancelsOnShutdown(t *testing.T) {
+	requested := make(chan struct{})
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requested)
+		<-r.Context().Done()
+	}))
+	defer page.Close()
+
+	handler := newTestProxyHandler(t, func(http.ResponseWriter, *http.Request) {})
+	handler.urlContextFetcher = newGeminiURLContextFetcherWithAddressPolicy(allowLoopbackOnly)
+	req := &models.GeminiGenerateContentRequest{
+		Contents: []models.GeminiContent{{Role: "user", Parts: []models.GeminiPart{{Text: stringPtr("Read " + page.URL + "/slow")}}}},
+		Tools:    []models.GeminiTool{{URLContext: json.RawMessage(`{}`)}},
+	}
+	go func() {
+		<-requested
+		handler.BeginShutdown()
+	}()
+
+	done := make(chan *models.GeminiURLContextMetadata, 1)
+	go func() {
+		ctx := handler.applyGeminiURLContext(context.Background(), req, &models.OpenAIRequest{}, "gemini-2.5-pro")
+		done <- geminiURLContextMetadataFromContext(ctx)
+	}()
+	select {
+	case metadata := <-done:
+		if metadata == nil || len(metadata.URLMetadata) != 1 || metadata.URLMetadata[0].URLRetrievalStatus != geminiURLRetrievalStatusError {
+			t.Fatalf("metadata = %+v, want one failed retrieval", metadata)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("URL retrieval did not stop within 5s of shutdown")
 	}
 }
 

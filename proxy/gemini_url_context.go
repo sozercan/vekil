@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 
 	"github.com/sozercan/vekil/logger"
 	"github.com/sozercan/vekil/models"
@@ -50,6 +51,7 @@ var (
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("::/96"),
 		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("168.63.129.16/32"),
 		netip.MustParsePrefix("192.0.0.0/24"),
 		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("64:ff9b::/96"),
@@ -272,6 +274,11 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 		body = body[:geminiURLContextMaxBodyBytes]
 		result.truncated = true
 	}
+	if encoding, name, _ := charset.DetermineEncoding(body, resp.Header.Get("Content-Type")); name != "utf-8" {
+		if decoded, err := encoding.NewDecoder().Bytes(body); err == nil {
+			body = decoded
+		}
+	}
 	text := strings.ToValidUTF8(string(body), "�")
 	if kind == "html" {
 		text = geminiURLContextHTMLText(text)
@@ -282,6 +289,7 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 		return result
 	}
 	result.text, result.truncated = truncateGeminiURLContextText(text, geminiURLContextMaxTextBytes, result.truncated)
+	result.text = strings.Clone(result.text)
 	result.status = geminiURLRetrievalStatusSuccess
 	return result
 }
@@ -361,7 +369,7 @@ func geminiURLContextHTMLText(document string) string {
 				return
 			}
 			text := geminiURLContextWhitespace.ReplaceAllString(node.Data, " ")
-			if s := out.String(); strings.HasPrefix(text, " ") && (s == "" || s[len(s)-1] == ' ' || s[len(s)-1] == '\n') {
+			if s := out.String(); strings.HasPrefix(text, " ") && (s == "" || strings.IndexByte(" \t\n", s[len(s)-1]) >= 0) {
 				text = text[1:]
 			}
 			write(text)
@@ -384,6 +392,9 @@ func geminiURLContextHTMLText(document string) string {
 				return
 			}
 			pre = pre || node.Data == "pre"
+			if (node.Data == "td" || node.Data == "th") && out.Len() > 0 && trailingNewlines == 0 {
+				write("\t")
+			}
 		}
 		lines := 0
 		if node.Type == html.ElementNode {
@@ -543,7 +554,11 @@ func (h *ProxyHandler) applyGeminiURLContext(ctx context.Context, req *models.Ge
 	if len(urls) == 0 {
 		return ctx
 	}
-	results := h.geminiURLContextFetcher().fetchAll(ctx, urls)
+	fetchCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(h.lifecycleContext(), cancel)
+	results := h.geminiURLContextFetcher().fetchAll(fetchCtx, urls)
+	stop()
+	cancel()
 	insertGeminiURLContextMessage(oaiReq, buildGeminiURLContextMessage(results))
 
 	succeeded := 0
