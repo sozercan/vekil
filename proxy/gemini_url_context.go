@@ -274,12 +274,7 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 		body = body[:geminiURLContextMaxBodyBytes]
 		result.truncated = true
 	}
-	if encoding, name, _ := charset.DetermineEncoding(body, resp.Header.Get("Content-Type")); name != "utf-8" {
-		if decoded, err := encoding.NewDecoder().Bytes(body); err == nil {
-			body = decoded
-		}
-	}
-	text := strings.ToValidUTF8(string(body), "�")
+	text := strings.ToValidUTF8(string(decodeGeminiURLContextBody(body, resp.Header.Get("Content-Type"), result.truncated)), "�")
 	if kind == "html" {
 		text = geminiURLContextHTMLText(text)
 	}
@@ -292,6 +287,29 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 	result.text = strings.Clone(result.text)
 	result.status = geminiURLRetrievalStatusSuccess
 	return result
+}
+
+func decodeGeminiURLContextBody(body []byte, contentType string, truncated bool) []byte {
+	encoding, name, certain := charset.DetermineEncoding(body, contentType)
+	if name == "utf-8" || (!certain && geminiURLContextValidUTF8(body, truncated)) {
+		return body
+	}
+	if decoded, err := encoding.NewDecoder().Bytes(body); err == nil {
+		return decoded
+	}
+	return body
+}
+
+func geminiURLContextValidUTF8(body []byte, truncated bool) bool {
+	for i := len(body) - 1; truncated && i >= 0 && i >= len(body)-utf8.UTFMax+1; i-- {
+		if utf8.RuneStart(body[i]) {
+			if !utf8.FullRune(body[i:]) {
+				body = body[:i]
+			}
+			break
+		}
+	}
+	return utf8.Valid(body)
 }
 
 func geminiURLContextContentKind(mediaType string) string {

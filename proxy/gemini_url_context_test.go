@@ -220,6 +220,29 @@ func TestGeminiURLContextHTMLTextKeepsPreformattedIndentation(t *testing.T) {
 	}
 }
 
+func TestDecodeGeminiURLContextBody(t *testing.T) {
+	asciiHead := strings.Repeat("a", 2048)
+	for _, tt := range []struct {
+		name        string
+		body        string
+		contentType string
+		truncated   bool
+		want        string
+	}{
+		{name: "UTF-8 after an ASCII head", body: asciiHead + "café", contentType: "text/plain", want: asciiHead + "café"},
+		{name: "UTF-8 JSON with an embedded meta charset", body: `{"html":"<meta charset=\"windows-1252\">","word":"naïve"}`, contentType: "application/json", want: `{"html":"<meta charset=\"windows-1252\">","word":"naïve"}`},
+		{name: "UTF-8 with a truncated final rune", body: "café caf\xc3", contentType: "text/plain", truncated: true, want: "café caf\xc3"},
+		{name: "declared Latin-1", body: "caf\xe9", contentType: "text/plain; charset=iso-8859-1", want: "café"},
+		{name: "undeclared non-UTF-8", body: "caf\xe9", contentType: "text/plain", want: "café"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := string(decodeGeminiURLContextBody([]byte(tt.body), tt.contentType, tt.truncated)); got != tt.want {
+				t.Fatalf("decoded = %q, want %q", got[max(len(got)-40, 0):], tt.want[max(len(tt.want)-40, 0):])
+			}
+		})
+	}
+}
+
 func TestGeminiURLContextHTMLTextSeparatesTableCells(t *testing.T) {
 	got := geminiURLContextHTMLText("<table><tr><th>Year</th><th> Count</th></tr><tr><td>12</td><td>34</td></tr></table>")
 	if want := "Year\tCount\n12\t34"; got != want {
