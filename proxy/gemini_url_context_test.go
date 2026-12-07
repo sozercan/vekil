@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sozercan/vekil/auth"
 	"github.com/sozercan/vekil/models"
 )
 
@@ -644,6 +645,50 @@ func TestHandleGeminiModelsURLContext(t *testing.T) {
 			}
 			if !strings.Contains(string(body), metadataJSON) {
 				t.Errorf("response = %s, want %s", body, metadataJSON)
+			}
+		})
+	}
+}
+
+func TestHandleGeminiModelsURLContextOverResponses(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "The secret word is pelican.")
+	}))
+	defer page.Close()
+	pageURL := page.URL + "/doc"
+
+	for _, action := range []string{"generateContent", "streamGenerateContent?alt=sse"} {
+		t.Run(action, func(t *testing.T) {
+			upstream := newCopilotResponsesPolicyUpstreamWithVendor(t, policyClassifierSignals{}, "Experimental")
+			cfg := copilotPreferencePublicConfig()
+			cfg.ModelRoutes[0].Endpoints = []string{providerEndpointResponses}
+			h, err := NewProxyHandler(auth.NewTestAuthenticator("fixture-token"), nil,
+				WithCopilotBaseURL(upstream.server.URL), WithProvidersConfig(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(h.BeginShutdown)
+			h.urlContextFetcher = newGeminiURLContextFetcherWithAddressPolicy(allowLoopbackOnly)
+
+			body := `{"contents":[{"role":"user","parts":[{"text":"What is the secret word at ` + pageURL + `?"}]}],"tools":[{"urlContext":{}}]}`
+			rec := httptest.NewRecorder()
+			h.HandleGeminiModels(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/public-mai:"+action, strings.NewReader(body)))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "answered by Luna") {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+
+			_, _, terminals, paths := upstream.snapshot()
+			bodies := upstream.responsesBodies()
+			if len(terminals) != 1 || paths[len(paths)-1] != providerEndpointResponses || len(bodies) == 0 {
+				t.Fatalf("terminals=%v paths=%v bodies=%d", terminals, paths, len(bodies))
+			}
+			if forwarded := bodies[len(bodies)-1]; !strings.Contains(forwarded, "The secret word is pelican.") || !strings.Contains(forwarded, "url_context url=") {
+				t.Fatalf("Responses request does not carry the retrieved page: %s", forwarded)
+			}
+			metadataJSON := `"urlContextMetadata":{"urlMetadata":[{"retrievedUrl":"` + pageURL + `","urlRetrievalStatus":"URL_RETRIEVAL_STATUS_SUCCESS"}]}`
+			if got := strings.Count(rec.Body.String(), metadataJSON); got != 1 {
+				t.Fatalf("urlContextMetadata occurrences = %d, want 1: %s", got, rec.Body.String())
 			}
 		})
 	}
