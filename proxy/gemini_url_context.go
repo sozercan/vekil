@@ -416,6 +416,10 @@ func geminiURLContextHTMLText(document string) string {
 		}
 	}
 
+	headOnTop := func() bool {
+		return len(skip) > 0 && skip[len(skip)-1] == "head"
+	}
+
 	tokenizer := html.NewTokenizer(strings.NewReader(document))
 	for {
 		tokenType := tokenizer.Next()
@@ -424,14 +428,20 @@ func geminiURLContextHTMLText(document string) string {
 		}
 		switch tokenType {
 		case html.TextToken:
+			raw := string(tokenizer.Text())
+			if inTitle {
+				title += raw
+				continue
+			}
+			if headOnTop() && strings.TrimSpace(raw) != "" {
+				popThrough("head")
+			}
 			switch {
-			case inTitle:
-				title += string(tokenizer.Text())
 			case len(skip) > 0:
 			case preDepth > 0:
-				write(string(tokenizer.Text()))
+				write(raw)
 			default:
-				text := geminiURLContextWhitespace.ReplaceAllString(string(tokenizer.Text()), " ")
+				text := geminiURLContextWhitespace.ReplaceAllString(raw, " ")
 				if s := out.String(); strings.HasPrefix(text, " ") && (s == "" || strings.IndexByte(" \t\n", s[len(s)-1]) >= 0) {
 					text = text[1:]
 				}
@@ -441,10 +451,10 @@ func geminiURLContextHTMLText(document string) string {
 			nameBytes, _ := tokenizer.TagName()
 			name := string(nameBytes)
 			opens := tokenType == html.StartTagToken
-			if len(skip) > 0 && skip[len(skip)-1] == "head" && !geminiURLContextHeadElements[name] {
+			if (headOnTop() && !geminiURLContextHeadElements[name]) || (name == "body" && open["head"] > 0) {
 				popThrough("head")
 			}
-			if name == "title" && opens && title == "" && open["svg"] == 0 {
+			if name == "title" && opens && title == "" && (len(skip) == 0 || (len(skip) == 1 && headOnTop())) {
 				inTitle = true
 				continue
 			}
