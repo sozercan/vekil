@@ -404,13 +404,16 @@ func geminiURLContextHTMLText(document string) string {
 			out.WriteByte('\n')
 		}
 	}
-	skipping := func(name string) int {
-		for i := len(skip) - 1; i >= 0; i-- {
-			if skip[i] == name {
-				return i
+	open := make(map[string]int)
+	popThrough := func(name string) {
+		for len(skip) > 0 {
+			top := skip[len(skip)-1]
+			skip = skip[:len(skip)-1]
+			open[top]--
+			if top == name {
+				return
 			}
 		}
-		return -1
 	}
 
 	tokenizer := html.NewTokenizer(strings.NewReader(document))
@@ -438,15 +441,16 @@ func geminiURLContextHTMLText(document string) string {
 			nameBytes, _ := tokenizer.TagName()
 			name := string(nameBytes)
 			opens := tokenType == html.StartTagToken
-			if head := skipping("head"); head >= 0 && !geminiURLContextHeadElements[name] {
-				skip = skip[:head]
+			if open["head"] > 0 && !geminiURLContextHeadElements[name] {
+				popThrough("head")
 			}
-			if name == "title" && opens && title == "" && skipping("svg") < 0 {
+			if name == "title" && opens && title == "" && open["svg"] == 0 {
 				inTitle = true
 				continue
 			}
 			if opens && (name == "head" || geminiURLContextSkippedElements[name]) {
 				skip = append(skip, name)
+				open[name]++
 				continue
 			}
 			if len(skip) > 0 {
@@ -466,12 +470,13 @@ func geminiURLContextHTMLText(document string) string {
 				inTitle = false
 				continue
 			}
-			if open := skipping(name); open >= 0 {
-				skip = skip[:open]
+			if open[name] > 0 {
+				popThrough(name)
 				continue
 			}
 			if name == "body" || name == "html" {
 				skip = skip[:0]
+				clear(open)
 			}
 			if len(skip) > 0 {
 				continue

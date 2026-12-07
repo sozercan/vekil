@@ -326,6 +326,21 @@ func TestGeminiURLContextHTMLTextSkipsNestedAndUnclosedRegions(t *testing.T) {
 	}
 }
 
+func TestGeminiURLContextHTMLTextLinearOnDeeplyNestedSkips(t *testing.T) {
+	depth := geminiURLContextMaxBodyBytes / len("<nav>")
+	document := "<head>" + strings.Repeat("<nav>", depth) + "hidden" + strings.Repeat("</nav>", depth/2) + "<p>shown</p></body><p>tail</p>"
+	done := make(chan string, 1)
+	go func() { done <- geminiURLContextHTMLText(document) }()
+	select {
+	case got := <-done:
+		if got != "tail" {
+			t.Fatalf("text = %q, want only the content after the skipped regions close", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("HTML extraction did not finish within 10s")
+	}
+}
+
 func TestGeminiURLContextHTMLTextBoundedAllocationOnTagFloods(t *testing.T) {
 	document := strings.Repeat("<br>", geminiURLContextMaxBodyBytes/len("<br>"))
 	var before, after runtime.MemStats
