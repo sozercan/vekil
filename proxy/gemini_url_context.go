@@ -32,6 +32,7 @@ const (
 	geminiURLContextMaxTotalBytes   = 256 << 10
 	geminiURLContextMaxErrorBytes   = 512
 	geminiURLContextMaxURLBytes     = 8 << 10
+	geminiURLContextMaxSkipDepth    = 256
 	geminiURLContextMaxHeaderBytes  = 64 << 10
 	geminiURLContextMaxRedirects    = 5
 	geminiURLContextFetchTimeout    = 15 * time.Second
@@ -298,7 +299,9 @@ func (f *geminiURLContextFetcher) fetch(ctx context.Context, target string) gemi
 	}
 	text := strings.ToValidUTF8(string(decodeGeminiURLContextBody(body, resp.Header.Get("Content-Type"), result.truncated)), "�")
 	if kind == "html" {
-		text = geminiURLContextHTMLText(text)
+		var complete bool
+		text, complete = extractGeminiURLContextHTMLText(text)
+		result.truncated = result.truncated || !complete
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -380,6 +383,12 @@ var geminiURLContextHeadElements = map[string]bool{
 }
 
 func geminiURLContextHTMLText(document string) string {
+	text, _ := extractGeminiURLContextHTMLText(document)
+	return text
+}
+
+func extractGeminiURLContextHTMLText(document string) (string, bool) {
+	complete := true
 	var out strings.Builder
 	var title string
 	var skip []string
@@ -422,6 +431,7 @@ func geminiURLContextHTMLText(document string) string {
 	}
 
 	tokenizer := html.NewTokenizer(strings.NewReader(document))
+tokens:
 	for {
 		tokenType := tokenizer.Next()
 		if tokenType == html.ErrorToken {
@@ -460,6 +470,10 @@ func geminiURLContextHTMLText(document string) string {
 				continue
 			}
 			if opens && (name == "head" || geminiURLContextSkippedElements[name]) {
+				if len(skip) >= geminiURLContextMaxSkipDepth {
+					complete = false
+					break tokens
+				}
 				if len(skip) == 0 {
 					breakLines(geminiURLContextBlockElements[name])
 				}
@@ -506,9 +520,9 @@ func geminiURLContextHTMLText(document string) string {
 	}
 	text := collapseGeminiURLContextWhitespace(out.String())
 	if title = strings.TrimSpace(geminiURLContextWhitespace.ReplaceAllString(title, " ")); title != "" && !strings.HasPrefix(text, title) {
-		return strings.TrimSpace(title + "\n\n" + text)
+		return strings.TrimSpace(title + "\n\n" + text), complete
 	}
-	return text
+	return text, complete
 }
 
 func collapseGeminiURLContextWhitespace(text string) string {

@@ -190,6 +190,9 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		case "/untyped-html":
 			w.Header()["Content-Type"] = nil
 			_, _ = io.WriteString(w, "<!DOCTYPE html><html><body><p>sniffed page</p></body></html>")
+		case "/deep-nav":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<p>before</p>"+strings.Repeat("<nav>", geminiURLContextMaxSkipDepth+1)+"<p>after</p>")
 		case "/untyped-binary":
 			w.Header()["Content-Type"] = nil
 			_, _ = w.Write([]byte("\x00\x01\x02\x03binary\x00payload"))
@@ -224,6 +227,7 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 		server.URL + "/meta-charset",
 		server.URL + "/untyped-html",
 		server.URL + "/untyped-binary",
+		server.URL + "/deep-nav",
 	})
 
 	page := results[0]
@@ -237,6 +241,10 @@ func TestGeminiURLContextFetcher(t *testing.T) {
 	plain := results[1]
 	if plain.status != geminiURLRetrievalStatusSuccess || !plain.truncated || len(plain.text) != geminiURLContextMaxTextBytes {
 		t.Errorf("plain = status %s truncated %v len %d, want truncated success of %d bytes", plain.status, plain.truncated, len(plain.text), geminiURLContextMaxTextBytes)
+	}
+
+	if deep := results[11]; deep.status != geminiURLRetrievalStatusSuccess || deep.text != "before" || !deep.truncated {
+		t.Errorf("deep nesting = status %s text %q truncated %v, want the text so far marked truncated", deep.status, deep.text, deep.truncated)
 	}
 
 	if results[5].status != geminiURLRetrievalStatusSuccess || results[5].text != "arrived" {
@@ -360,18 +368,23 @@ func TestCollapseGeminiURLContextWhitespace(t *testing.T) {
 	}
 }
 
-func TestGeminiURLContextHTMLTextLinearOnDeeplyNestedSkips(t *testing.T) {
+func TestGeminiURLContextHTMLTextBoundsSkipNesting(t *testing.T) {
+	if text, complete := extractGeminiURLContextHTMLText("<p>before</p>" + strings.Repeat("<nav>", geminiURLContextMaxSkipDepth) + strings.Repeat("</nav>", geminiURLContextMaxSkipDepth) + "<p>after</p>"); !complete || text != "before\n\nafter" {
+		t.Fatalf("at the depth limit: text = %q complete = %v, want both paragraphs and complete", text, complete)
+	}
+
 	depth := geminiURLContextMaxBodyBytes / len("<nav>")
-	document := "<head>" + strings.Repeat("<nav>", depth) + "hidden" + strings.Repeat("</nav>", depth/2) + "<p>shown</p></body><p>tail</p>"
-	done := make(chan string, 1)
-	go func() { done <- geminiURLContextHTMLText(document) }()
-	select {
-	case got := <-done:
-		if got != "tail" {
-			t.Fatalf("text = %q, want only the content after the skipped regions close", got)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("HTML extraction did not finish within 10s")
+	document := "<p>before</p>" + strings.Repeat("<nav>", depth) + "hidden" + strings.Repeat("</nav>", depth) + "<p>after</p>"
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	text, complete := extractGeminiURLContextHTMLText(document)
+	runtime.ReadMemStats(&after)
+	if complete || text != "before" {
+		t.Fatalf("past the depth limit: text = %q complete = %v, want the text so far marked incomplete", text, complete)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+		t.Fatalf("allocated %d KiB before stopping, want under 1 MiB", allocated>>10)
 	}
 }
 
