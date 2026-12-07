@@ -373,13 +373,17 @@ var geminiURLContextBlockElements = map[string]int{
 
 var geminiURLContextWhitespace = regexp.MustCompile(`\s+`)
 
+var geminiURLContextHeadElements = map[string]bool{
+	"title": true, "meta": true, "link": true, "style": true, "script": true,
+	"base": true, "noscript": true, "template": true,
+}
+
 func geminiURLContextHTMLText(document string) string {
-	root, err := html.Parse(strings.NewReader(document))
-	if err != nil {
-		return ""
-	}
 	var out strings.Builder
 	var title string
+	var skip []string
+	inTitle := false
+	preDepth := 0
 	trailingNewlines := 0
 	write := func(text string) {
 		if text == "" {
@@ -400,53 +404,84 @@ func geminiURLContextHTMLText(document string) string {
 			out.WriteByte('\n')
 		}
 	}
-	var walk func(node *html.Node, pre bool)
-	walk = func(node *html.Node, pre bool) {
-		switch node.Type {
-		case html.TextNode:
-			if pre {
-				write(node.Data)
-				return
+	skipping := func(name string) int {
+		for i := len(skip) - 1; i >= 0; i-- {
+			if skip[i] == name {
+				return i
 			}
-			text := geminiURLContextWhitespace.ReplaceAllString(node.Data, " ")
-			if s := out.String(); strings.HasPrefix(text, " ") && (s == "" || strings.IndexByte(" \t\n", s[len(s)-1]) >= 0) {
-				text = text[1:]
-			}
-			write(text)
-			return
-		case html.ElementNode:
-			if node.Data == "title" && title == "" {
-				for child := node.FirstChild; child != nil; child = child.NextSibling {
-					if child.Type == html.TextNode {
-						title += child.Data
-					}
+		}
+		return -1
+	}
+
+	tokenizer := html.NewTokenizer(strings.NewReader(document))
+	for {
+		tokenType := tokenizer.Next()
+		if tokenType == html.ErrorToken {
+			break
+		}
+		switch tokenType {
+		case html.TextToken:
+			switch {
+			case inTitle:
+				title += string(tokenizer.Text())
+			case len(skip) > 0:
+			case preDepth > 0:
+				write(string(tokenizer.Text()))
+			default:
+				text := geminiURLContextWhitespace.ReplaceAllString(string(tokenizer.Text()), " ")
+				if s := out.String(); strings.HasPrefix(text, " ") && (s == "" || strings.IndexByte(" \t\n", s[len(s)-1]) >= 0) {
+					text = text[1:]
 				}
-				return
+				write(text)
 			}
-			if node.Data == "head" || geminiURLContextSkippedElements[node.Data] {
-				for child := node.FirstChild; child != nil; child = child.NextSibling {
-					if child.Type == html.ElementNode && child.Data == "title" {
-						walk(child, pre)
-					}
-				}
-				return
+		case html.StartTagToken, html.SelfClosingTagToken:
+			nameBytes, _ := tokenizer.TagName()
+			name := string(nameBytes)
+			opens := tokenType == html.StartTagToken
+			if head := skipping("head"); head >= 0 && !geminiURLContextHeadElements[name] {
+				skip = skip[:head]
 			}
-			pre = pre || node.Data == "pre"
-			if (node.Data == "td" || node.Data == "th") && out.Len() > 0 && trailingNewlines == 0 {
+			if name == "title" && opens && title == "" && skipping("svg") < 0 {
+				inTitle = true
+				continue
+			}
+			if opens && (name == "head" || geminiURLContextSkippedElements[name]) {
+				skip = append(skip, name)
+				continue
+			}
+			if len(skip) > 0 {
+				continue
+			}
+			if name == "pre" && opens {
+				preDepth++
+			}
+			if (name == "td" || name == "th") && out.Len() > 0 && trailingNewlines == 0 {
 				write("\t")
 			}
+			breakLines(geminiURLContextBlockElements[name])
+		case html.EndTagToken:
+			nameBytes, _ := tokenizer.TagName()
+			name := string(nameBytes)
+			if name == "title" && inTitle {
+				inTitle = false
+				continue
+			}
+			if open := skipping(name); open >= 0 {
+				skip = skip[:open]
+				continue
+			}
+			if name == "body" || name == "html" {
+				skip = skip[:0]
+			}
+			if len(skip) > 0 {
+				continue
+			}
+			if name == "pre" && preDepth > 0 {
+				preDepth--
+			}
+			breakLines(geminiURLContextBlockElements[name])
 		}
-		lines := 0
-		if node.Type == html.ElementNode {
-			lines = geminiURLContextBlockElements[node.Data]
-		}
-		breakLines(lines)
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			walk(child, pre)
-		}
-		breakLines(lines)
 	}
-	walk(root, false)
 	text := collapseGeminiURLContextWhitespace(out.String())
 	if title = strings.TrimSpace(geminiURLContextWhitespace.ReplaceAllString(title, " ")); title != "" && !strings.HasPrefix(text, title) {
 		return strings.TrimSpace(title + "\n\n" + text)

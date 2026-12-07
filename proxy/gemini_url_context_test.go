@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -315,6 +316,25 @@ func TestGeminiURLContextHTMLTextHandlesImpliedEndTags(t *testing.T) {
 				t.Fatalf("text = %q, want title and body text", got)
 			}
 		})
+	}
+}
+
+func TestGeminiURLContextHTMLTextSkipsNestedAndUnclosedRegions(t *testing.T) {
+	got := geminiURLContextHTMLText("<title>T</title><nav><ul><li>menu<nav>inner</nav>more menu</li></ul></nav><p>a &amp; b</p><svg><title>icon</title><text>drawn</text></svg><p>end</p><footer>unclosed footer</body><p>after body</p>")
+	if want := "T\n\na & b\n\nend\n\nafter body"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
+func TestGeminiURLContextHTMLTextBoundedAllocationOnTagFloods(t *testing.T) {
+	document := strings.Repeat("<br>", geminiURLContextMaxBodyBytes/len("<br>"))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_ = geminiURLContextHTMLText(document)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
+		t.Fatalf("allocated %d MiB extracting a %d MiB tag flood, want under 64 MiB", allocated>>20, len(document)>>20)
 	}
 }
 
