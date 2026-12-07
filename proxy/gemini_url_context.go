@@ -495,22 +495,27 @@ func geminiURLContextHTMLText(document string) string {
 }
 
 func collapseGeminiURLContextWhitespace(text string) string {
-	lines := strings.Split(text, "\n")
-	var kept []string
+	var b strings.Builder
 	blank := false
-	for _, line := range lines {
-		line = strings.TrimRight(line, " \t")
+	for line := range strings.Lines(text) {
+		line = strings.TrimRight(line, " \t\r\n")
 		if strings.TrimSpace(line) == "" {
-			if !blank && len(kept) > 0 {
-				kept = append(kept, "")
-			}
-			blank = true
+			blank = b.Len() > 0
 			continue
 		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+			if blank {
+				b.WriteByte('\n')
+			}
+		}
 		blank = false
-		kept = append(kept, line)
+		b.WriteString(line)
+		if b.Len() > geminiURLContextMaxTextBytes {
+			break
+		}
 	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
+	return strings.TrimSpace(b.String())
 }
 
 func (f *geminiURLContextFetcher) cached(target string) (geminiURLContextResult, bool) {

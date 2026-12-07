@@ -326,6 +326,28 @@ func TestGeminiURLContextHTMLTextSkipsNestedAndUnclosedRegions(t *testing.T) {
 	}
 }
 
+func TestGeminiURLContextHTMLTextBoundedAllocationOnPreformattedLines(t *testing.T) {
+	document := "<pre>" + strings.Repeat("a\n", geminiURLContextMaxBodyBytes/2) + "</pre>"
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got := geminiURLContextHTMLText(document)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 48<<20 {
+		t.Fatalf("allocated %d MiB extracting %d MiB of preformatted lines, want under 48 MiB", allocated>>20, len(document)>>20)
+	}
+	if len(got) <= geminiURLContextMaxTextBytes || !strings.HasPrefix(got, "a\na\n") {
+		t.Fatalf("text = %d bytes starting %q, want more than the excerpt limit so truncation is reported", len(got), got[:min(len(got), 8)])
+	}
+}
+
+func TestCollapseGeminiURLContextWhitespace(t *testing.T) {
+	got := collapseGeminiURLContextWhitespace("\n  first  \n\n\n \t\n    indented\t\r\nlast\n\n")
+	if want := "first\n\n    indented\nlast"; got != want {
+		t.Fatalf("collapsed = %q, want %q", got, want)
+	}
+}
+
 func TestGeminiURLContextHTMLTextLinearOnDeeplyNestedSkips(t *testing.T) {
 	depth := geminiURLContextMaxBodyBytes / len("<nav>")
 	document := "<head>" + strings.Repeat("<nav>", depth) + "hidden" + strings.Repeat("</nav>", depth/2) + "<p>shown</p></body><p>tail</p>"
