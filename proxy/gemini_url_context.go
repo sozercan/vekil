@@ -441,7 +441,7 @@ func geminiURLContextHTMLText(document string) string {
 			nameBytes, _ := tokenizer.TagName()
 			name := string(nameBytes)
 			opens := tokenType == html.StartTagToken
-			if open["head"] > 0 && !geminiURLContextHeadElements[name] {
+			if len(skip) > 0 && skip[len(skip)-1] == "head" && !geminiURLContextHeadElements[name] {
 				popThrough("head")
 			}
 			if name == "title" && opens && title == "" && open["svg"] == 0 {

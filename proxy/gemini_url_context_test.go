@@ -310,9 +310,10 @@ func TestGeminiURLContextHTMLTextHandlesImpliedEndTags(t *testing.T) {
 	for name, document := range map[string]string{
 		"omitted head end tag": "<html><head><title>T</title><body><p>Body text</p>",
 		"self-closing svg":     "<title>T</title><p>Before <svg viewBox=\"0 0 1 1\"/> after</p><p>Body text</p>",
+		"inert head content":   "<head><title>T</title><template><p>inert</p></template><noscript><p>hidden</p></noscript><body><p>Body text</p>",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := geminiURLContextHTMLText(document); !strings.Contains(got, "Body text") || !strings.HasPrefix(got, "T\n\n") {
+			if got := geminiURLContextHTMLText(document); !strings.Contains(got, "Body text") || !strings.HasPrefix(got, "T\n\n") || strings.Contains(got, "inert") || strings.Contains(got, "hidden") {
 				t.Fatalf("text = %q, want title and body text", got)
 			}
 		})
