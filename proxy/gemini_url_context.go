@@ -496,27 +496,31 @@ func buildGeminiURLContextMessage(results []geminiURLContextResult) models.OpenA
 	for _, result := range results {
 		fmt.Fprintf(&b, "\n<url_context url=%q", result.url)
 		if result.status != geminiURLRetrievalStatusSuccess {
-			summary, _ := truncateGeminiURLContextText(geminiURLContextErrorSummary(result.err), min(geminiURLContextMaxErrorBytes, max(remaining, 0)), false)
+			summary, _ := truncateGeminiURLContextText(escapeGeminiURLContextDelimiters(geminiURLContextErrorSummary(result.err)), min(geminiURLContextMaxErrorBytes, max(remaining, 0)), false)
 			remaining -= len(summary)
 			b.WriteString(" status=\"error\">\nThe URL could not be retrieved")
 			if summary != "" {
 				b.WriteString(": ")
-				b.WriteString(geminiURLContextDelimiter.ReplaceAllString(summary, "&lt;$1"))
+				b.WriteString(summary)
 			}
 			b.WriteString("\n</url_context>\n")
 			continue
 		}
-		text, truncated := truncateGeminiURLContextText(result.text, max(remaining, 0), result.truncated)
+		text, truncated := truncateGeminiURLContextText(escapeGeminiURLContextDelimiters(result.text), max(remaining, 0), result.truncated)
 		remaining -= len(text)
 		if truncated {
 			b.WriteString(" truncated=\"true\"")
 		}
 		b.WriteString(">\n")
-		b.WriteString(geminiURLContextDelimiter.ReplaceAllString(text, "&lt;$1"))
+		b.WriteString(text)
 		b.WriteString("\n</url_context>\n")
 	}
 	content, _ := json.Marshal(b.String())
 	return models.OpenAIMessage{Role: "user", Content: content}
+}
+
+func escapeGeminiURLContextDelimiters(text string) string {
+	return geminiURLContextDelimiter.ReplaceAllString(text, "&lt;$1")
 }
 
 func geminiURLContextErrorSummary(err error) string {
