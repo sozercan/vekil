@@ -2809,6 +2809,10 @@ func (h *ProxyHandler) newProviderJSONInferenceRequest(ctx context.Context, prov
 	if err != nil {
 		return nil, &providerRequestError{statusCode: http.StatusBadRequest, err: err}
 	}
+	body, skippedSchemas := normalizeCopilotGeminiToolSchemas(provider, path, body, owners)
+	if skippedSchemas > 0 {
+		ctx = context.WithValue(ctx, skippedGeminiToolSchemasKey{}, skippedSchemas)
+	}
 	body, omitted := omitChatImagesBeyondOwnerLimit(body, path, owners)
 	if omitted > 0 && h.log != nil {
 		providerID := ""

@@ -14,11 +14,15 @@ The native-Chat path supports the existing text/image/tool-use subset, system me
 
 Model normalization strips dated suffixes such as `claude-sonnet-4-20250514` and maps hyphenated version numbers to dotted form, for example `claude-sonnet-4-5` to `claude-sonnet-4.5`.
 
-Translated tool results may contain text and base64/URL images. Text stays in the
-`tool` message, with numbered slots marking the original image positions. Images
-become separate user-role attachments after the available contiguous tool-result
-run, including results split across consecutive source messages. Fixed numeric
-labels bind attachments to tool-result order without copying arbitrary tool text
+Translated tool results may contain text, tool references, and base64/URL images.
+Vekil renders each `tool_reference` with a nonblank `tool_name` as a line of
+text in the original tool result, for example `Tool loaded: WebFetch`.
+An unnamed reference contributes no text. Vekil still forwards the tool result
+and its call ID. Text stays in the `tool` message, with numbered slots marking
+the original image positions. Images become separate user-role attachments after
+the available contiguous tool-result run, including results split across
+consecutive source messages. Fixed numeric labels bind attachments to tool-result
+order without copying arbitrary tool text
 or client-chosen IDs into user-role instructions. This is an attachment lowering,
 not native tool-role multimodality; native Messages forwarding keeps its upstream
 content contract. It does not make incomplete native-Chat tool histories valid or
@@ -118,6 +122,16 @@ When `model` resolves to a schema-v2 policy profile, Vekil applies the policy be
 The policy follows its YAML `off`/`observe`/`enforce` mode by default. An explicit `--policy-routing` / `POLICY_ROUTING_MODE` value applies a process-wide ceiling. `off` and `observe` execute `baseline_tier`; observe classification is asynchronous and cannot change the response path. `enforce` selects one terminal tier synchronously, then seals that route before the first terminal send. Classifier admission/infrastructure failure uses `classifier_unavailable_tier`; abstention or invalid structured output uses `classifier_uncertain_tier`.
 
 Physical failover remains inside the selected terminal route. A failed lightweight route never invokes powerful, a failed powerful route never downgrades, and no quality retry occurs after semantic output. Successful JSON/SSE, safe model headers, errors, and client-facing metrics retain the policy profile public ID; terminal provider/route/target/deployment IDs are not exposed. Direct public route behavior is unchanged.
+
+For GitHub Copilot's `gemini-*` Chat models, Vekil adds `"items": {}` to
+function-tool array schemas that omit `items`. This also applies to requests
+translated from Anthropic Messages. The array rewrite preserves surrounding
+JSON bytes, including `prefixItems`. For a simple closed 2020-12 tuple, Vekil
+preserves the upper length bound with `maxItems`.
+Vekil passes through schema-valued `unevaluatedItems` constraints and array
+constraints that depend on annotations from composition or references. If
+Copilot returns HTTP 400 for such a request, the proxy logs the number of
+affected tool schemas and the upstream request ID.
 
 Vekil resolves the public model once and chooses its native backend:
 
