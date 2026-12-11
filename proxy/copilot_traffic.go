@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sozercan/vekil/logger"
 )
 
 const (
@@ -363,6 +365,13 @@ func (h *ProxyHandler) finishCopilotInference(req *http.Request, resp *http.Resp
 	}
 	if !known {
 		return
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		if skipped, _ := req.Context().Value(skippedGeminiToolSchemasKey{}).(int); skipped > 0 {
+			h.log.Warn("Copilot returned 400 with tool arrays left without items",
+				logger.F("model", metadata.model), logger.F("skipped_tool_schemas", skipped),
+				logger.F("upstream_request_id", UpstreamRequestID(resp.Header)))
+		}
 	}
 	retryAfter, _ := selectResponsesRetryAfter(resp.Header)
 	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")

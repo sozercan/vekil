@@ -633,11 +633,24 @@ func extractToolResultContent(raw json.RawMessage, result int) (string, []models
 	var output strings.Builder
 	var images []models.OpenAIContentPart
 	imageIndex := 0
+	afterReference := false
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
-			output.WriteString(derefString(block.Text))
+			text := derefString(block.Text)
+			if text == "" {
+				continue
+			}
+			if afterReference && !strings.HasPrefix(text, "\n") {
+				output.WriteByte('\n')
+			}
+			output.WriteString(text)
+			afterReference = false
 		case "image":
+			if afterReference {
+				output.WriteByte('\n')
+				afterReference = false
+			}
 			if block.Source != nil && block.Source.Type == "base64" {
 				if strings.TrimSpace(block.Source.Data) == "" {
 					return "", nil, fmt.Errorf("base64 image source requires non-empty data")
@@ -667,6 +680,15 @@ func extractToolResultContent(raw json.RawMessage, result int) (string, []models
 			fmt.Fprintf(&output, "[%s]", label)
 			preamble := label + " (tool results numbered in conversation order; attachment from tool output):"
 			images = append(images, models.OpenAIContentPart{Type: "text", Text: &preamble}, *part)
+		case "tool_reference":
+			if strings.TrimSpace(block.ToolName) == "" {
+				continue
+			}
+			if output.Len() > 0 && !strings.HasSuffix(output.String(), "\n") {
+				output.WriteByte('\n')
+			}
+			fmt.Fprintf(&output, "Tool loaded: %s", block.ToolName)
+			afterReference = true
 		default:
 			return "", nil, fmt.Errorf("unsupported tool_result content block type %q on Chat translation", block.Type)
 		}

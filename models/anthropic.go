@@ -38,6 +38,7 @@ type ContentBlock struct {
 	CacheControl json.RawMessage       `json:"cache_control,omitempty"`
 	Thinking     *string               `json:"thinking,omitempty"`
 	Signature    string                `json:"signature,omitempty"`
+	ToolName     string                `json:"tool_name,omitempty"`
 }
 
 type AnthropicImageSource struct {
