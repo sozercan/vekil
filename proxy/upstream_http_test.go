@@ -1781,7 +1781,7 @@ func TestOmitChatImagesBeyondOwnerLimit_KeepsNewestImages(t *testing.T) {
 }
 
 func TestMoveLateChatSystemMessagesToUser_KeepsThePromptPrefixStable(t *testing.T) {
-	google := []providerModel{{raw: json.RawMessage(`{"vendor":"Google"}`)}}
+	google := []providerModel{{vendor: "google"}}
 	const toolTurn = `{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"42 lines"}`
 	body := []byte(`{"model":"gemini-test","messages":[{"role":"system","content":"base <b>&</b>"},{"role":"system","content":"more base"},` +
 		`{"role":"user","content":"hi"},{"role":"system","content":"<total_tokens>9 left</total_tokens>"},` + toolTurn + `,` +
@@ -1815,7 +1815,7 @@ func TestMoveLateChatSystemMessagesToUser_KeepsThePromptPrefixStable(t *testing.
 	}{
 		"Responses":        {body, providerEndpointResponses, google},
 		"no owner":         {body, providerEndpointChatCompletions, nil},
-		"OpenAI vendor":    {body, providerEndpointChatCompletions, []providerModel{{raw: json.RawMessage(`{"vendor":"OpenAI"}`)}}},
+		"OpenAI vendor":    {body, providerEndpointChatCompletions, []providerModel{{vendor: "openai"}}},
 		"no vendor":        {body, providerEndpointChatCompletions, []providerModel{{}}},
 		"leading only":     {[]byte(`{"messages":[{"role":"system","content":"a"},{"role":"system","content":"b"},{"role":"user","content":"hi"}]}`), providerEndpointChatCompletions, google},
 		"no system at all": {[]byte(`{"messages":[{"role":"user","content":"hi"}]}`), providerEndpointChatCompletions, google},
@@ -1838,13 +1838,16 @@ func TestMoveLateChatSystemMessagesToUser_KeepsThePromptPrefixStable(t *testing.
 
 func TestHandleAnthropicMessagesMovesLateSystemMessagesForGoogleModels(t *testing.T) {
 	for _, tc := range []struct {
+		name   string
 		vendor string
+		route  bool
 		roles  []string
 	}{
-		{vendor: "Google", roles: []string{"system", "user", "user"}},
-		{vendor: "OpenAI", roles: []string{"system", "user", "system"}},
+		{name: "Google", vendor: "Google", roles: []string{"system", "user", "user"}},
+		{name: "Google explicit route", vendor: "Google", route: true, roles: []string{"system", "user", "user"}},
+		{name: "OpenAI", vendor: "OpenAI", roles: []string{"system", "user", "system"}},
 	} {
-		t.Run(tc.vendor, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			var sent atomic.Value
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -1867,17 +1870,39 @@ func TestHandleAnthropicMessagesMovesLateSystemMessagesForGoogleModels(t *testin
 			}))
 			defer upstream.Close()
 			var logs strings.Builder
-			h, err := NewProxyHandler(auth.NewTestAuthenticator("test-token"), logger.NewWithWriter(logger.LevelDebug, &logs), WithCopilotBaseURL(upstream.URL))
+			options := []Option{WithCopilotBaseURL(upstream.URL)}
+			model := "chat-test"
+			if tc.route {
+				model = "routed-gemini"
+				options = append(options, WithDeferredDynamicProviderModelValidation(true),
+					WithStateBindingsConfig(StateBindingsConfig{Mode: "memory"}),
+					WithProvidersConfig(ProvidersConfig{
+						SchemaVersion: ProvidersConfigSchemaVersion2,
+						Providers:     []ProviderConfig{{ID: "copilot", Type: "copilot", Default: true}},
+						ModelRoutes: []ModelRouteConfig{{
+							ID:        "routed",
+							PublicID:  model,
+							Endpoints: []string{providerEndpointChatCompletions},
+							Targets:   []ModelRouteTargetConfig{{ID: "copilot", Provider: "copilot", UpstreamModel: "chat-test"}},
+						}},
+					}))
+			}
+			h, err := NewProxyHandler(auth.NewTestAuthenticator("test-token"), logger.NewWithWriter(logger.LevelDebug, &logs), options...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(h.BeginShutdown)
+			if tc.route {
+				if err := h.ValidateDynamicProviderModels(context.Background()); err != nil {
+					t.Fatalf("ValidateDynamicProviderModels() error = %v", err)
+				}
+			}
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Log(logs.String())
 				}
 			})
-			body := `{"model":"chat-test","max_tokens":16,"system":"base","messages":[{"role":"user","content":"hi"},{"role":"system","content":"<total_tokens>9 left</total_tokens>"}]}`
+			body := `{"model":"` + model + `","max_tokens":16,"system":"base","messages":[{"role":"user","content":"hi"},{"role":"system","content":"<total_tokens>9 left</total_tokens>"}]}`
 			rec := httptest.NewRecorder()
 			h.HandleAnthropicMessages(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
 			if rec.Code != http.StatusOK {

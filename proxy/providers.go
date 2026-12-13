@@ -180,6 +180,7 @@ type providerModel struct {
 	dropStopSequences          bool
 	useMaxCompletionTokens     bool
 	maxPromptImages            int
+	vendor                     string
 	preferResponses            bool
 	enabledResponsesAdvertised bool
 	disabled                   bool
@@ -3343,9 +3344,13 @@ func decodeProviderModelsFromBody(provider *providerRuntime, body []byte) ([]pro
 			} else {
 				merged.maxPromptImages = max(merged.maxPromptImages, providerModelMaxPromptImagesFromRaw(raw))
 			}
-			if providerModelVendorFromRaw(baseRaw) != "" {
+			if vendor := providerModelVendorFromRaw(baseRaw); vendor != "" {
+				merged.vendor = vendor
 				merged.preferResponses = providerModelPrefersResponsesFromRaw(baseRaw)
 			} else if !disabled {
+				if merged.vendor == "" {
+					merged.vendor = providerModelVendorFromRaw(raw)
+				}
 				merged.preferResponses = merged.preferResponses || providerModelPrefersResponsesFromRaw(raw)
 			}
 			merged.raw = mergeProviderModelRaw(baseRaw, merged.supportedEndpoints)
@@ -3361,6 +3366,7 @@ func decodeProviderModelsFromBody(provider *providerRuntime, body []byte) ([]pro
 			supportedEndpoints:         supportedEndpoints,
 			parallelToolCalls:          providerModelParallelToolCallsFromRaw(raw),
 			maxPromptImages:            providerModelMaxPromptImagesFromRaw(raw),
+			vendor:                     providerModelVendorFromRaw(raw),
 			preferResponses:            providerModelPrefersResponsesFromRaw(raw),
 			enabledResponsesAdvertised: enabledResponses,
 			disabled:                   disabled,
@@ -3462,6 +3468,7 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 			}
 			staticModel.disabled = model.disabled
 			staticModel.maxPromptImages = model.maxPromptImages
+			staticModel.vendor = model.vendor
 			staticModel.raw, err = mergeProviderModelMetadataOverlayRaw(staticModel.raw, model.raw, cfg)
 			if err != nil {
 				staticModel.raw = mergeProviderModelRaw(staticModel.raw, staticModel.supportedEndpoints)

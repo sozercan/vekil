@@ -385,7 +385,7 @@ const (
 )
 
 func moveLateChatSystemMessagesToUser(body []byte, path string, owners []providerModel) ([]byte, int) {
-	if path != providerEndpointChatCompletions || len(owners) == 0 || providerModelVendorFromRaw(owners[0].raw) != "google" {
+	if path != providerEndpointChatCompletions || len(owners) == 0 || owners[0].vendor != "google" {
 		return body, 0
 	}
 	if !bytes.Contains(body, []byte("system")) && !bytes.Contains(body, []byte(`\u`)) {

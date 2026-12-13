@@ -41,6 +41,7 @@ type targetBinding struct {
 	wirePolicy        providerRequestPolicy
 	legacyOwner       providerModel
 	preferResponses   bool
+	vendor            string
 }
 
 type routePolicy struct {
@@ -348,6 +349,10 @@ func applyCopilotResponsesPreferences(next *modelRouteRegistrySnapshot, provider
 				updated.targets[i].preferResponses = prefer
 				changed = true
 			}
+			if target.vendor != model.vendor {
+				updated.targets[i].vendor = model.vendor
+				changed = true
+			}
 		}
 		if changed {
 			next.explicit[index] = &updated
@@ -619,6 +624,7 @@ func providerModelFromRouteTarget(route *modelRoute, target targetBinding) provi
 		dropStopSequences:      route.public.policy.dropStopSequences,
 		useMaxCompletionTokens: target.wirePolicy.useMaxCompletionTokens,
 		preferResponses:        target.preferResponses,
+		vendor:                 target.vendor,
 		raw:                    append(json.RawMessage(nil), route.public.raw...),
 	}
 	if target.provider != nil {
