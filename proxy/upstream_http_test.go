@@ -1780,6 +1780,133 @@ func TestOmitChatImagesBeyondOwnerLimit_KeepsNewestImages(t *testing.T) {
 	}
 }
 
+func TestMoveLateChatSystemMessagesToUser_KeepsThePromptPrefixStable(t *testing.T) {
+	google := []providerModel{{raw: json.RawMessage(`{"vendor":"Google"}`)}}
+	const toolTurn = `{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"42 lines"}`
+	body := []byte(`{"model":"gemini-test","messages":[{"role":"system","content":"base <b>&</b>"},{"role":"system","content":"more base"},` +
+		`{"role":"user","content":"hi"},{"role":"system","content":"<total_tokens>9 left</total_tokens>"},` + toolTurn + `,` +
+		`{"content":[{"type":"text","text":"env"}],"role":"system","copilot_cache_control":{"type":"ephemeral"}}],"stream":true}`)
+
+	got, moved := moveLateChatSystemMessagesToUser(body, providerEndpointChatCompletions, google)
+	want := `{"model":"gemini-test","messages":[{"role":"system","content":"base <b>&</b>"},{"role":"system","content":"more base"},` +
+		`{"role":"user","content":"hi"},{"role":"user","content":"<system-reminder>\n<total_tokens>9 left</total_tokens>\n</system-reminder>"},` + toolTurn + `,` +
+		`{"content":[{"type":"text","text":"<system-reminder>\n"},{"type":"text","text":"env"},{"type":"text","text":"\n</system-reminder>"}],"role":"user","copilot_cache_control":{"type":"ephemeral"}}],"stream":true}`
+	if moved != 2 || string(got) != want {
+		t.Fatalf("body = %s (moved %d), want both late system messages as user reminders and nothing else changed: %s", got, moved, want)
+	}
+
+	nextTurn := []byte(strings.Replace(string(body), `],"stream":true}`, `,{"role":"assistant","content":"ok"},{"role":"system","content":"<total_tokens>8 left</total_tokens>"}],"stream":true}`, 1))
+	next, moved := moveLateChatSystemMessagesToUser(nextTurn, providerEndpointChatCompletions, google)
+	prefix := strings.TrimSuffix(want, `],"stream":true}`)
+	if moved != 3 || !strings.HasPrefix(string(next), prefix) {
+		t.Fatalf("next turn = %s (moved %d), want it to start with the previous rewritten turn %s", next, moved, prefix)
+	}
+
+	escaped := []byte(`{"mess\u0061ges":[{"role":"user","content":"hi"},{"r\u006fle":"syst\u0065m","content":"late"}]}`)
+	if got, moved := moveLateChatSystemMessagesToUser(escaped, providerEndpointChatCompletions, google); moved != 1 ||
+		string(got) != `{"mess\u0061ges":[{"role":"user","content":"hi"},{"r\u006fle":"user","content":"<system-reminder>\nlate\n</system-reminder>"}]}` {
+		t.Fatalf("escaped keys: body = %s (moved %d), want the escaped system message moved", got, moved)
+	}
+
+	for name, tc := range map[string]struct {
+		body   []byte
+		path   string
+		owners []providerModel
+	}{
+		"Responses":        {body, providerEndpointResponses, google},
+		"no owner":         {body, providerEndpointChatCompletions, nil},
+		"OpenAI vendor":    {body, providerEndpointChatCompletions, []providerModel{{raw: json.RawMessage(`{"vendor":"OpenAI"}`)}}},
+		"no vendor":        {body, providerEndpointChatCompletions, []providerModel{{}}},
+		"leading only":     {[]byte(`{"messages":[{"role":"system","content":"a"},{"role":"system","content":"b"},{"role":"user","content":"hi"}]}`), providerEndpointChatCompletions, google},
+		"no system at all": {[]byte(`{"messages":[{"role":"user","content":"hi"}]}`), providerEndpointChatCompletions, google},
+		"repeated role key": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"user","role":"system","content":"late"}]}`),
+			providerEndpointChatCompletions, google},
+		"repeated content key": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"system","content":"a","content":"b"}]}`),
+			providerEndpointChatCompletions, google},
+		"repeated messages key": {[]byte(`{"messages":[],"messages":[{"role":"user","content":"hi"},{"role":"system","content":"late"}]}`),
+			providerEndpointChatCompletions, google},
+		"message without role": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"content":"x"},{"role":"system","content":"late"}]}`),
+			providerEndpointChatCompletions, google},
+		"null content": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"system","content":null}]}`),
+			providerEndpointChatCompletions, google},
+	} {
+		if unchanged, moved := moveLateChatSystemMessagesToUser(tc.body, tc.path, tc.owners); moved != 0 || string(unchanged) != string(tc.body) {
+			t.Fatalf("%s: body changed to %s (moved %d), want original %s", name, unchanged, moved, tc.body)
+		}
+	}
+}
+
+func TestHandleAnthropicMessagesMovesLateSystemMessagesForGoogleModels(t *testing.T) {
+	for _, tc := range []struct {
+		vendor string
+		roles  []string
+	}{
+		{vendor: "Google", roles: []string{"system", "user", "user"}},
+		{vendor: "OpenAI", roles: []string{"system", "user", "system"}},
+	} {
+		t.Run(tc.vendor, func(t *testing.T) {
+			var sent atomic.Value
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == providerEndpointModels:
+					_, _ = fmt.Fprintf(w, `{"data":[{"id":"chat-test","vendor":%q,"supported_endpoints":["/chat/completions"]}]}`, tc.vendor)
+				case r.Method == http.MethodPost && r.URL.Path == providerEndpointChatCompletions:
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					sent.Store(body)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: {\"id\":\"chat-test\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat-test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: [DONE]\n\n")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer upstream.Close()
+			var logs strings.Builder
+			h, err := NewProxyHandler(auth.NewTestAuthenticator("test-token"), logger.NewWithWriter(logger.LevelDebug, &logs), WithCopilotBaseURL(upstream.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(h.BeginShutdown)
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Log(logs.String())
+				}
+			})
+			body := `{"model":"chat-test","max_tokens":16,"system":"base","messages":[{"role":"user","content":"hi"},{"role":"system","content":"<total_tokens>9 left</total_tokens>"}]}`
+			rec := httptest.NewRecorder()
+			h.HandleAnthropicMessages(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			got, _ := sent.Load().([]byte)
+			var request struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(got, &request); err != nil {
+				t.Fatalf("upstream body %s: %v", got, err)
+			}
+			roles := make([]string, len(request.Messages))
+			for i, message := range request.Messages {
+				roles[i] = message.Role
+			}
+			if !reflect.DeepEqual(roles, tc.roles) {
+				t.Fatalf("upstream roles = %q, want %q: %s", roles, tc.roles, got)
+			}
+			if late := request.Messages[2].Content; (tc.vendor == "Google") != strings.HasPrefix(late, "<system-reminder>\n") {
+				t.Fatalf("late message content = %q, want a <system-reminder> wrapper only for Google", late)
+			}
+		})
+	}
+}
+
 func TestHandleOpenAIChatCompletionsHonorsGoogleCatalogImageLimitEscapedJSON(t *testing.T) {
 	first, second, third := chatImagePart(1), chatImagePart(2), chatImagePart(3)
 	for _, tc := range []struct {

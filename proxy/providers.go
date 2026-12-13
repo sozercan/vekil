@@ -2822,6 +2822,13 @@ func (h *ProxyHandler) newProviderJSONInferenceRequest(ctx context.Context, prov
 			logger.F("omitted", omitted),
 		)
 	}
+	body, moved := moveLateChatSystemMessagesToUser(body, path, owners)
+	if moved > 0 && h.log != nil {
+		h.log.Debug("moved mid-conversation system messages into user turns",
+			logger.F("model", owners[0].upstreamModel),
+			logger.F("moved", moved),
+		)
+	}
 	req, err := h.newProviderJSONRequestWithTemplateHeaders(ctx, provider, method, path, body, extraHeaders, extraQuery, true, owners...)
 	if err == nil && req != nil {
 		req.GetBody = nil
