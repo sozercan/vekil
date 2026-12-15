@@ -1808,6 +1808,17 @@ func TestMoveLateChatSystemMessagesToUser_KeepsThePromptPrefixStable(t *testing.
 		t.Fatalf("escaped keys: body = %s (moved %d), want the escaped system message moved", got, moved)
 	}
 
+	const parallelCalls = `{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"read","arguments":"{}"}}]}`
+	toolBatch := []byte(`{"messages":[{"role":"user","content":"hi"},` + parallelCalls + `,{"role":"system","content":"before"},` +
+		`{"role":"tool","tool_call_id":"a","content":"A"},{"role":"system","content":"between"},{"role":"tool","tool_call_id":"b","content":"B"},` +
+		`{"role":"system","content":"after"}]}`)
+	wantToolBatch := `{"messages":[{"role":"user","content":"hi"},` + parallelCalls + `,{"role":"system","content":"before"},` +
+		`{"role":"tool","tool_call_id":"a","content":"A"},{"role":"system","content":"between"},{"role":"tool","tool_call_id":"b","content":"B"},` +
+		`{"role":"user","content":"<system-reminder>\nafter\n</system-reminder>"}]}`
+	if got, moved := moveLateChatSystemMessagesToUser(toolBatch, providerEndpointChatCompletions, google); moved != 1 || string(got) != wantToolBatch {
+		t.Fatalf("tool batch: body = %s (moved %d), want system messages before tool results kept and only the trailing one moved: %s", got, moved, wantToolBatch)
+	}
+
 	for name, tc := range map[string]struct {
 		body   []byte
 		path   string
@@ -1828,6 +1839,10 @@ func TestMoveLateChatSystemMessagesToUser_KeepsThePromptPrefixStable(t *testing.
 		"message without role": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"content":"x"},{"role":"system","content":"late"}]}`),
 			providerEndpointChatCompletions, google},
 		"null content": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"system","content":null}]}`),
+			providerEndpointChatCompletions, google},
+		"null role": {[]byte(`{"messages":[{"role":null,"content":"hi"},{"role":"system","content":"late"}]}`),
+			providerEndpointChatCompletions, google},
+		"numeric role": {[]byte(`{"messages":[{"role":"user","content":"hi"},{"role":1,"content":"x"},{"role":"system","content":"late"}]}`),
 			providerEndpointChatCompletions, google},
 	} {
 		if unchanged, moved := moveLateChatSystemMessagesToUser(tc.body, tc.path, tc.owners); moved != 0 || string(unchanged) != string(tc.body) {

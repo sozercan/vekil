@@ -420,7 +420,7 @@ func lateChatSystemMessageEdits(body []byte) ([]chatBodyEdit, bool) {
 	if !ok {
 		return nil, false
 	}
-	var edits []chatBodyEdit
+	var edits, pending []chatBodyEdit
 	conversationStarted := false
 	for {
 		messageStart, messageEnd, done, ok := messages.next()
@@ -428,14 +428,18 @@ func lateChatSystemMessageEdits(body []byte) ([]chatBodyEdit, bool) {
 			return nil, false
 		}
 		if done {
-			return edits, true
+			return append(edits, pending...), true
 		}
 		messageStart, messageEnd = messagesStart+messageStart, messagesStart+messageEnd
 		roleStart, roleEnd, found, ok := uniqueRawJSONObjectField(body, messageStart, messageEnd, "role")
-		if !ok || !found {
+		if !ok || !found || roleEnd <= roleStart || body[roleStart] != '"' {
 			return nil, false
 		}
 		if !rawJSONStringIs(body[roleStart:roleEnd], "system") {
+			if !rawJSONStringIs(body[roleStart:roleEnd], "tool") {
+				edits = append(edits, pending...)
+			}
+			pending = pending[:0]
 			conversationStarted = true
 			continue
 		}
@@ -453,9 +457,9 @@ func lateChatSystemMessageEdits(body []byte) ([]chatBodyEdit, bool) {
 		role := chatBodyEdit{start: roleStart, end: roleEnd, replacement: []byte(`"user"`)}
 		wrapped := chatBodyEdit{start: contentStart, end: contentEnd, replacement: content}
 		if contentStart < roleStart {
-			edits = append(edits, wrapped, role)
+			pending = append(pending, wrapped, role)
 		} else {
-			edits = append(edits, role, wrapped)
+			pending = append(pending, role, wrapped)
 		}
 	}
 }
