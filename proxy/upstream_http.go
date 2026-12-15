@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -377,6 +378,133 @@ func chatImagePartRanges(body []byte) ([]chatImagePartRange, bool) {
 			}
 		}
 	}
+}
+
+const (
+	chatSystemReminderOpen  = "<system-reminder>\n"
+	chatSystemReminderClose = "\n</system-reminder>"
+)
+
+func moveLateChatSystemMessagesToUser(body []byte, path string, owners []providerModel) ([]byte, int) {
+	if path != providerEndpointChatCompletions || len(owners) == 0 || owners[0].vendor != "google" {
+		return body, 0
+	}
+	if !bytes.Contains(body, []byte("system")) && !bytes.Contains(body, []byte(`\u`)) {
+		return body, 0
+	}
+	edits, ok := lateChatSystemMessageEdits(body)
+	if !ok || len(edits) == 0 {
+		return body, 0
+	}
+	rewritten := make([]byte, 0, len(body))
+	next := 0
+	for _, edit := range edits {
+		rewritten = append(rewritten, body[next:edit.start]...)
+		rewritten = append(rewritten, edit.replacement...)
+		next = edit.end
+	}
+	return append(rewritten, body[next:]...), len(edits) / 2
+}
+
+type chatBodyEdit struct {
+	start       int
+	end         int
+	replacement []byte
+}
+
+func lateChatSystemMessageEdits(body []byte) ([]chatBodyEdit, bool) {
+	messagesStart, messagesEnd, found, ok := uniqueRawJSONObjectField(body, 0, len(body), "messages")
+	if !ok || !found {
+		return nil, false
+	}
+	messages, ok := newRawJSONArrayScanner(body[messagesStart:messagesEnd])
+	if !ok {
+		return nil, false
+	}
+	var edits, pending []chatBodyEdit
+	conversationStarted := false
+	for {
+		messageStart, messageEnd, done, ok := messages.next()
+		if !ok {
+			return nil, false
+		}
+		if done {
+			return append(edits, pending...), true
+		}
+		messageStart, messageEnd = messagesStart+messageStart, messagesStart+messageEnd
+		roleStart, roleEnd, found, ok := uniqueRawJSONObjectField(body, messageStart, messageEnd, "role")
+		if !ok || !found || roleEnd <= roleStart || body[roleStart] != '"' {
+			return nil, false
+		}
+		if !rawJSONStringIs(body[roleStart:roleEnd], "system") {
+			if !rawJSONStringIs(body[roleStart:roleEnd], "tool") {
+				edits = append(edits, pending...)
+			}
+			pending = pending[:0]
+			conversationStarted = true
+			continue
+		}
+		if !conversationStarted {
+			continue
+		}
+		contentStart, contentEnd, found, ok := uniqueRawJSONObjectField(body, messageStart, messageEnd, "content")
+		if !ok || !found {
+			return nil, false
+		}
+		content, ok := wrapChatSystemReminder(body[contentStart:contentEnd])
+		if !ok {
+			return nil, false
+		}
+		role := chatBodyEdit{start: roleStart, end: roleEnd, replacement: []byte(`"user"`)}
+		wrapped := chatBodyEdit{start: contentStart, end: contentEnd, replacement: content}
+		if contentStart < roleStart {
+			pending = append(pending, wrapped, role)
+		} else {
+			pending = append(pending, role, wrapped)
+		}
+	}
+}
+
+func wrapChatSystemReminder(raw []byte) ([]byte, bool) {
+	if rawJSONIsNullOrEmpty(raw) {
+		return nil, false
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return marshalChatReminderText(chatSystemReminderOpen + text + chatSystemReminderClose), true
+	}
+	parts, ok := newRawJSONArrayScanner(raw)
+	if !ok {
+		return nil, false
+	}
+	first, last := -1, -1
+	for {
+		start, end, done, ok := parts.next()
+		if !ok {
+			return nil, false
+		}
+		if done {
+			break
+		}
+		if first < 0 {
+			first = start
+		}
+		last = end
+	}
+	open := append(append([]byte(`{"type":"text","text":`), marshalChatReminderText(chatSystemReminderOpen)...), '}')
+	closing := append(append([]byte(`{"type":"text","text":`), marshalChatReminderText(chatSystemReminderClose)...), '}')
+	if first < 0 {
+		return append(append(append([]byte{'['}, open...), ','), append(closing, ']')...), true
+	}
+	return slices.Concat(raw[:first], open, []byte{','}, raw[first:last], []byte{','}, closing, raw[last:]), true
+}
+
+func marshalChatReminderText(text string) []byte {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(text)
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 }
 
 func uniqueRawJSONObjectField(body []byte, start, end int, key string) (valueStart, valueEnd int, found, ok bool) {
