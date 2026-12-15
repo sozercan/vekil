@@ -566,7 +566,11 @@ func (h *ProxyHandler) doCopilotFusionOnce(newRequest func() (*http.Request, err
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err == nil {
+		h.observeCopilotQuota(req, resp)
+	}
+	return resp, err
 }
 
 func copilotFusionUpstreamStatus(status int) int {
