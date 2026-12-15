@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -395,7 +396,7 @@ func moveLateChatSystemMessagesToUser(body []byte, path string, owners []provide
 	if !ok || len(edits) == 0 {
 		return body, 0
 	}
-	rewritten := make([]byte, 0, len(body)+len(edits)*len(chatSystemReminderOpen+chatSystemReminderClose))
+	rewritten := make([]byte, 0, len(body))
 	next := 0
 	for _, edit := range edits {
 		rewritten = append(rewritten, body[next:edit.start]...)
@@ -495,12 +496,7 @@ func wrapChatSystemReminder(raw []byte) ([]byte, bool) {
 	if first < 0 {
 		return append(append(append([]byte{'['}, open...), ','), append(closing, ']')...), true
 	}
-	wrapped := make([]byte, 0, len(raw)+len(open)+len(closing)+2)
-	wrapped = append(wrapped, raw[:first]...)
-	wrapped = append(append(wrapped, open...), ',')
-	wrapped = append(wrapped, raw[first:last]...)
-	wrapped = append(append(wrapped, ','), closing...)
-	return append(wrapped, raw[last:]...), true
+	return slices.Concat(raw[:first], open, []byte{','}, raw[first:last], []byte{','}, closing, raw[last:]), true
 }
 
 func marshalChatReminderText(text string) []byte {
