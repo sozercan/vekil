@@ -112,7 +112,10 @@ func (h *ProxyHandler) executeCopilotFusionCascade(ctx context.Context, body []b
 	_ = json.Unmarshal(request["stream"], &stream)
 	delete(request, "stream_options")
 	request["stream"] = json.RawMessage("false")
-	stepOptions := chatExecutionOptions{DegradeUnrestorableReplay: options.DegradeUnrestorableReplay}
+	stepOptions := chatExecutionOptions{
+		DegradeUnrestorableReplay:    options.DegradeUnrestorableReplay,
+		ResponsesMinimumOutputTokens: options.ResponsesMinimumOutputTokens,
+	}
 
 	cascadeCtx, cancel := copilotFusionCascadeContext(ctx)
 	defer cancel()

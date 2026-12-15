@@ -17,6 +17,8 @@ type chatPolicyInput struct {
 	OriginalBody         []byte
 	FactSourceBytesLimit int
 	CarriedReasoning     map[string]carriedReplay
+
+	ResponsesMinimumOutputTokens int
 }
 
 func (i chatPolicyInput) normalized() chatPolicyInput {
@@ -33,10 +35,10 @@ func (h *ProxyHandler) planOpenAIChatPolicy(ctx context.Context, model string, o
 }
 
 func (h *ProxyHandler) planOpenAIChatPolicyWithFactSourceLimit(ctx context.Context, model string, originalBody []byte, factSourceBytesLimit int) (chatOperationPlan, error) {
-	return h.planOpenAIChatPolicyWithCarrier(ctx, model, originalBody, factSourceBytesLimit, nil)
+	return h.planOpenAIChatPolicyWithCarrier(ctx, model, originalBody, factSourceBytesLimit, nil, 0)
 }
 
-func (h *ProxyHandler) planOpenAIChatPolicyWithCarrier(ctx context.Context, model string, originalBody []byte, factSourceBytesLimit int, carried map[string]carriedReplay) (chatOperationPlan, error) {
+func (h *ProxyHandler) planOpenAIChatPolicyWithCarrier(ctx context.Context, model string, originalBody []byte, factSourceBytesLimit int, carried map[string]carriedReplay, responsesMinimumOutputTokens int) (chatOperationPlan, error) {
 	if h == nil || h.chatPolicyPlanner == nil {
 		return chatOperationPlan{}, nil
 	}
@@ -45,6 +47,8 @@ func (h *ProxyHandler) planOpenAIChatPolicyWithCarrier(ctx context.Context, mode
 		OriginalBody:         originalBody,
 		FactSourceBytesLimit: factSourceBytesLimit,
 		CarriedReasoning:     carried,
+
+		ResponsesMinimumOutputTokens: responsesMinimumOutputTokens,
 	}
 	if summary := RequestSummaryFromContext(ctx); summary != nil {
 		input.OperationID = summary.OperationID()
