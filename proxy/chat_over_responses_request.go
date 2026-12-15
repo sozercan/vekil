@@ -1363,12 +1363,13 @@ func translateChatResponseFormat(raw json.RawMessage) (json.RawMessage, error) {
 		if err := json.Unmarshal(schema.Schema, &schemaObject); err != nil || schemaObject == nil {
 			return nil, newChatInvalidRequest("response_format.json_schema.schema", "json schema must be an object")
 		}
-		flattened := map[string]any{"type": "json_schema", "name": strings.TrimSpace(schema.Name), "schema": schema.Schema}
+		strict := false
+		if schema.Strict != nil {
+			strict = *schema.Strict
+		}
+		flattened := map[string]any{"type": "json_schema", "name": strings.TrimSpace(schema.Name), "schema": schema.Schema, "strict": strict}
 		if schema.Description != "" {
 			flattened["description"] = schema.Description
-		}
-		if schema.Strict != nil {
-			flattened["strict"] = *schema.Strict
 		}
 		return json.Marshal(flattened)
 	default:
