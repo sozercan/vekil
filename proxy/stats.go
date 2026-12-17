@@ -171,6 +171,7 @@ type statsSnapshot struct {
 	RecentAttempts        []recentRouteAttempt      `json:"recent_attempts"`
 	InsightsEnabled       bool                      `json:"insights_enabled"`
 	PolicyRouting         policyStatsSnapshot       `json:"policy_routing"`
+	CopilotQuota          []copilotQuotaProvider    `json:"copilot_quota"`
 }
 
 type secondBucket struct {
@@ -249,6 +250,8 @@ type statsCollector struct {
 	latencyCount int
 
 	inflight atomic.Int64
+
+	copilotQuota copilotQuotaCollector
 }
 
 type recentRequest struct {
@@ -1644,6 +1647,10 @@ func (h *ProxyHandler) HandleStatsJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	snap.PolicyRouting = emptyPolicyStatsSnapshot()
 	snap.StateBindings = (*stateBindingStore)(nil).dashboardStats()
+	snap.CopilotQuota = []copilotQuotaProvider{}
+	if h != nil && h.stats != nil {
+		snap.CopilotQuota = h.stats.copilotQuota.snapshot(h.auth.CurrentSourceFingerprint)
+	}
 	if h != nil {
 		snap.StateBindings = h.stateBindings.dashboardStats()
 		snap.InsightsEnabled = strings.TrimSpace(h.providersConfig.InsightModel) != ""

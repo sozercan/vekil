@@ -170,8 +170,9 @@ Additional rules:
 
 - `model` is required and `messages` must be a non-empty array.
 - `max_tokens` and `max_completion_tokens` both map to `max_output_tokens`; if both are present they must be equal.
-- Because the native Responses endpoint requires at least 16 output tokens, a client-supplied limit from 0 through 15 is rejected locally on Responses-backed routes rather than silently clamped beyond the Chat upper bound. Native Chat routes retain non-streaming `max_tokens: 0` prewarm requests when thinking is disabled; Vekil returns empty content with `stop_reason: "max_tokens"`, and rejects zero-token requests that enable streaming or thinking.
-- `response_format` accepts `text`, `json_object`, and `json_schema`.
+- Responses-backed routes reject output limits below 16 locally rather than exceeding the client's limit. The only exception is the Claude Code model check on `POST /v1/messages`: a non-streaming `claude-cli/` request with `max_tokens: 1`, one user message containing a single ephemeral-cache `Hi` text block, and no system prompt, tools, or generation controls. Vekil requests 16 tokens for that probe only on Responses steps, including policy and Fusion routes. Native Chat steps keep the original limit.
+- Native Chat routes retain non-streaming `max_tokens: 0` prewarm requests when thinking is disabled; Vekil returns empty content with `stop_reason: "max_tokens"`, and rejects zero-token requests that enable streaming or thinking.
+- `response_format` accepts `text`, `json_object`, and `json_schema`. A `json_schema` without `strict`, or with `strict: null`, is sent with `strict: false`, like function tools: some native Responses backends treat an omitted `strict` as `true`, which rejects schemas with optional properties. An explicit `strict: true` is preserved. This also covers schemas translated from Anthropic `output_config.format` and Gemini `responseSchema`.
 - `tool_choice` accepts `none`, `auto`, `required`, or a declared named function.
 - Message content supports text and ordered content parts. HTTP(S) images and base64 image data URLs are accepted only in user messages.
 - Only function tools are supported. Hosted Responses tools such as web search, computer use, code execution, image generation, and other non-function tool types are not available through Chat compatibility.
@@ -290,7 +291,7 @@ Validates compiled configuration, required startup authentication/catalog initia
 ## Traffic Dashboard Endpoints
 
 - `GET /dashboard` — live, browser-based traffic dashboard served from the proxy (available wherever the proxy runs).
-- `GET /stats.json` — in-memory traffic snapshot (client-request totals, latency percentiles, per-second series, by-model/provider/agent/route/target breakdowns, physical upstream attempts, target switches, state-binding counters, legacy upstream retries, policy eligibility/admission/decision/classifier metrics, and a recent-requests log) polled by the dashboard.
+- `GET /stats.json` — in-memory traffic snapshot (client-request totals, latency percentiles, per-second series, by-model/provider/agent/route/target breakdowns, physical upstream attempts, target switches, state-binding counters, legacy upstream retries, policy eligibility/admission/decision/classifier metrics, the latest Copilot quota snapshots, and a recent-requests log) polled by the dashboard.
 - `POST /dashboard/insight` — optional AI-generated traffic summary. Active only when `insight_model` is set in providers config; single-flight with a cooldown; fails open. The insight model may be native Chat or native Responses as long as Vekil can serve it through Chat compatibility.
 
 These endpoints are unauthenticated like `/healthz` and are excluded from their own stats. See [Traffic Dashboard](dashboard.md) for the payload shape, agent classification, AI insights, and access/security notes.

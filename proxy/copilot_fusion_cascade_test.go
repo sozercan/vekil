@@ -450,3 +450,27 @@ func TestBoundCopilotFusionTextKeepsHeadAndTail(t *testing.T) {
 		t.Fatalf("bounded text is not valid UTF-8: %q", bounded)
 	}
 }
+
+func TestCopilotFusionCascadeClaudeCodeProbeRaisesLimitOnlyForResponsesSteps(t *testing.T) {
+	upstream, h := newCopilotFusionCascadeTest(t, `{"score":2,"rationale":"misses the retry path"}`)
+
+	recorder := httptest.NewRecorder()
+	h.HandleAnthropicMessages(recorder, claudeCodeProbeRequest("copilot-fusion-max"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	sends := upstream.recordedSends()
+	if len(sends) != 3 || sends[0].path != providerEndpointChatCompletions || sends[2].path != providerEndpointResponses {
+		t.Fatalf("sends = %+v, want a Chat draft, a review, then a Responses repair", sends)
+	}
+	draftLimit := copilotFusionSendField(t, sends[0].body, "max_tokens")
+	if draftLimit == nil {
+		draftLimit = copilotFusionSendField(t, sends[0].body, "max_completion_tokens")
+	}
+	if draftLimit != float64(1) {
+		t.Fatalf("draft output limit = %v, want the client's 1 on Chat", draftLimit)
+	}
+	if got := copilotFusionSendField(t, sends[2].body, "max_output_tokens"); got != float64(responsesChatMinimumOutputTokens) {
+		t.Fatalf("repair max_output_tokens = %v, want %d", got, responsesChatMinimumOutputTokens)
+	}
+}

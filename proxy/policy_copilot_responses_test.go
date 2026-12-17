@@ -1074,48 +1074,67 @@ func TestPolicyResponsesReplayPreservesPowerfulTierWhenRoutesShareTerminal(t *te
 		t.Fatal("test profile did not compile both tiers to the same route")
 	}
 
-	publish := newResponsesChatReplayTestRequest("shared-route", replayTestCallSpec{
-		upstreamID: "upstream-shared",
-		name:       "lookup_symbol",
-		visible:    `{"symbol":"main"}`,
-	})
-	publish.Route = responsesChatReplayRoute{
-		ProviderID:    "copilot",
-		PublicModel:   "gpt-5.6-semantic",
-		UpstreamModel: "gpt-5.6-sol",
-		RouteID:       "sol-route",
-		PolicyTier:    policyTierPowerful.String(),
-	}
-	published, err := h.responsesChatReplayStore().Publish(publish)
-	if err != nil {
-		t.Fatalf("Publish() error = %v", err)
-	}
-	call := published.Projection.Calls[0]
-	body, err := json.Marshal(map[string]any{
-		"model": "gpt-5.6-semantic",
-		"messages": []any{
-			map[string]any{
-				"role":    "assistant",
-				"content": published.Projection.Content,
-				"tool_calls": []any{map[string]any{
-					"id": call.ID, "type": "function",
-					"function": map[string]any{"name": call.Name, "arguments": call.Arguments},
-				}},
-			},
-			map[string]any{"role": "tool", "tool_call_id": call.ID, "content": "main is a function"},
-		},
-		"max_completion_tokens": 256,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, tt := range []struct {
+		name     string
+		limit    int
+		minimum  int
+		wantFail bool
+	}{
+		{name: "client limit", limit: 256},
+		{name: "small limit raised to the Responses minimum", limit: 1, minimum: responsesChatMinimumOutputTokens},
+		{name: "small limit without a minimum", limit: 1, wantFail: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			publish := newResponsesChatReplayTestRequest("shared-route", replayTestCallSpec{
+				upstreamID: "upstream-shared",
+				name:       "lookup_symbol",
+				visible:    `{"symbol":"main"}`,
+			})
+			publish.Route = responsesChatReplayRoute{
+				ProviderID:    "copilot",
+				PublicModel:   "gpt-5.6-semantic",
+				UpstreamModel: "gpt-5.6-sol",
+				RouteID:       "sol-route",
+				PolicyTier:    policyTierPowerful.String(),
+			}
+			published, err := h.responsesChatReplayStore().Publish(publish)
+			if err != nil {
+				t.Fatalf("Publish() error = %v", err)
+			}
+			call := published.Projection.Calls[0]
+			body, err := json.Marshal(map[string]any{
+				"model": "gpt-5.6-semantic",
+				"messages": []any{
+					map[string]any{
+						"role":    "assistant",
+						"content": published.Projection.Content,
+						"tool_calls": []any{map[string]any{
+							"id": call.ID, "type": "function",
+							"function": map[string]any{"name": call.Name, "arguments": call.Arguments},
+						}},
+					},
+					map[string]any{"role": "tool", "tool_call_id": call.ID, "content": "main is a function"},
+				},
+				"max_completion_tokens": tt.limit,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	route, tier, err := controller.resolvePolicyResponsesReplayRoute(profile, profile.captureTierRoutes(), body, nil)
-	if err != nil {
-		t.Fatalf("resolvePolicyResponsesReplayRoute() error = %v", err)
-	}
-	if route == nil || route.public.routeID != "sol-route" || tier != policyTierPowerful {
-		t.Fatalf("resolved route/tier = (%v, %v), want sol-route/powerful", route, tier)
+			route, tier, err := controller.resolvePolicyResponsesReplayRoute(profile, profile.captureTierRoutes(), body, nil, tt.minimum)
+			if tt.wantFail {
+				if err == nil {
+					t.Fatal("resolvePolicyResponsesReplayRoute() succeeded below the Responses minimum")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolvePolicyResponsesReplayRoute() error = %v", err)
+			}
+			if route == nil || route.public.routeID != "sol-route" || tier != policyTierPowerful {
+				t.Fatalf("resolved route/tier = (%v, %v), want sol-route/powerful", route, tier)
+			}
+		})
 	}
 }
 

@@ -115,6 +115,30 @@ added to them. They provide a complete scope for comparing task configurations
 when providers report usage. The launcher includes them in its session summary;
 the browser's traffic cards continue to use client-request totals.
 
+### Copilot quota
+
+`GET /stats.json` includes a `copilot_quota` array built from the
+`X-Quota-Snapshot-<category>` headers that GitHub Copilot returns on its
+responses. Vekil records the latest value per category for each Copilot
+provider, whatever the response status. The array is empty until a Copilot
+response carries these headers, and it resets when the process restarts.
+
+```json
+"copilot_quota": [ { "provider": "copilot", "observed_at": 1797000000, "status_code": 200,
+  "snapshots": [ { "category": "premium_interactions", "entitlement": 1000000, "credits_used": 990129,
+                   "percent_remaining": 0.9, "total_remaining": 9811.3, "overage": 0,
+                   "overage_permitted": true, "resets_at": "2027-01-01T00:00:00Z" } ] } ]
+```
+
+Categories are the lowercased header suffix, such as `premium_interactions`,
+`chat`, and `completions`. An `entitlement` of `-1` means the category is
+unlimited. Fields the header omits or that fail to parse are left out. Only snapshots
+from the Copilot account Vekil is currently signed in with are reported:
+Vekil discards all retained snapshots when a stats read or Copilot response
+first observes an account change. Late responses from the previous account
+are ignored. While the current account cannot be read, such as
+during a token refresh, the array is empty. Credentials and account fingerprints are never exposed.
+
 ## AI insights (optional)
 
 When an insight model is configured, the dashboard shows a **Generate insights** button. Clicking it sends the current traffic snapshot to that model — through Vekil's own `/v1/chat/completions` path — and renders a short natural-language analysis in a block below the live narrative. The model is told what the static narrative already shows and asked to add to it (error concentration, cost shape, trends, a recommendation) rather than repeat it. The configured public model may be native Chat or native Responses; Responses-only models are served through the same Chat-over-Responses compatibility layer used by external Chat clients.
@@ -210,6 +234,8 @@ Token usage is captured across all inference surfaces: OpenAI chat completions (
                           "ttft_ms": 42, "retry_after_seconds": 7, "upstream_request_id": "req-primary",
                           "cleanup_complete": true,
                           "reported_usage": { "prompt_tokens": 500, "completion_tokens": 0, "total_tokens": 500, "cached_tokens": 0, "reasoning_tokens": 0 } } ],
+  "copilot_quota": [ { "provider": "copilot", "observed_at": 1718900000, "status_code": 200,
+                       "snapshots": [ { "category": "premium_interactions", "percent_remaining": 42.5 } ] } ],
   "insights_enabled": true
 }
 ```

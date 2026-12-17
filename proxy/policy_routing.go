@@ -450,7 +450,7 @@ func (c *chatPolicyRoutingController) Plan(ctx context.Context, input chatPolicy
 	containsReplay := chatRequestContainsResponsesReplayID(input.OriginalBody)
 	if containsReplay {
 		var replayErr error
-		replayRoute, replayTier, replayErr = c.resolvePolicyResponsesReplayRoute(profile, routes, input.OriginalBody, input.CarriedReasoning)
+		replayRoute, replayTier, replayErr = c.resolvePolicyResponsesReplayRoute(profile, routes, input.OriginalBody, input.CarriedReasoning, input.ResponsesMinimumOutputTokens)
 		if replayErr != nil {
 			baselineRoute := routes.forTier(profile.baselineTier)
 			baselineEndpoint, _, _ := explicitChatExecutionEndpoint(baselineRoute, nil, false)
@@ -468,7 +468,7 @@ func (c *chatPolicyRoutingController) Plan(ctx context.Context, input chatPolicy
 		}
 	}
 	if replayRoute == nil && !downstreamReplayPassthrough {
-		if err := c.validateResponsesBackedPolicyRequest(profile, routes, input.OriginalBody, input.CarriedReasoning); err != nil {
+		if err := c.validateResponsesBackedPolicyRequest(profile, routes, input.OriginalBody, input.CarriedReasoning, input.ResponsesMinimumOutputTokens); err != nil {
 			if containsReplay {
 				return chatOperationPlan{}, err
 			}
@@ -508,7 +508,7 @@ func (c *chatPolicyRoutingController) Plan(ctx context.Context, input chatPolicy
 	return c.enforce(ctx, profile, routes, input, facts, bucket)
 }
 
-func (c *chatPolicyRoutingController) validateResponsesBackedPolicyRequest(profile *compiledPolicyProfile, routes policyTierRoutes, body []byte, carried map[string]carriedReplay) error {
+func (c *chatPolicyRoutingController) validateResponsesBackedPolicyRequest(profile *compiledPolicyProfile, routes policyTierRoutes, body []byte, carried map[string]carriedReplay, responsesMinimumOutputTokens int) error {
 	if c == nil || c.h == nil || profile == nil {
 		return nil
 	}
@@ -524,6 +524,7 @@ func (c *chatPolicyRoutingController) validateResponsesBackedPolicyRequest(profi
 				ReplayRoute:                 replayRoute,
 				CompletedPolicyReplayRoutes: cloneResponsesChatReplayRoutes(completedReplayRoutes),
 				DropSamplingParams:          route.public.policy.dropSamplingParams,
+				MinimumOutputTokens:         responsesMinimumOutputTokens,
 			}); err != nil {
 				return err
 			}
@@ -547,14 +548,14 @@ func (c *chatPolicyRoutingController) validateResponsesBackedPolicyRequest(profi
 		if endpoint != providerEndpointResponses {
 			continue
 		}
-		if _, _, err := c.h.prepareExplicitResponsesChatRequest(nil, route, body, chatExecutionOptions{}, nil); err != nil {
+		if _, _, err := c.h.prepareExplicitResponsesChatRequest(nil, route, body, chatExecutionOptions{ResponsesMinimumOutputTokens: responsesMinimumOutputTokens}, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *chatPolicyRoutingController) resolvePolicyResponsesReplayRoute(profile *compiledPolicyProfile, routes policyTierRoutes, body []byte, carried map[string]carriedReplay) (*modelRoute, policyTier, error) {
+func (c *chatPolicyRoutingController) resolvePolicyResponsesReplayRoute(profile *compiledPolicyProfile, routes policyTierRoutes, body []byte, carried map[string]carriedReplay, responsesMinimumOutputTokens int) (*modelRoute, policyTier, error) {
 	if c == nil || c.h == nil || profile == nil {
 		return nil, policyTierUnknown, &providerRequestError{statusCode: http.StatusBadRequest, err: fmt.Errorf("policy model does not support Responses replay continuations")}
 	}
@@ -593,6 +594,7 @@ func (c *chatPolicyRoutingController) resolvePolicyResponsesReplayRoute(profile 
 				},
 				CompletedPolicyReplayRoutes: cloneResponsesChatReplayRoutes(completedReplayRoutes),
 				DropSamplingParams:          candidate.route.public.policy.dropSamplingParams,
+				MinimumOutputTokens:         responsesMinimumOutputTokens,
 			})
 			if err == nil {
 				return candidate.route, candidate.tier, nil

@@ -2367,6 +2367,24 @@ func translateOpenAIToAnthropicForRequest(resp *models.OpenAIResponse, req *mode
 	return translated
 }
 
+func isClaudeCodeModelProbe(userAgent string, req *models.AnthropicRequest) bool {
+	if req.MaxTokens == nil || *req.MaxTokens != 1 || req.Stream || !strings.HasPrefix(userAgent, "claude-cli/") {
+		return false
+	}
+	if len(req.Messages) != 1 || req.Messages[0].Role != "user" || len(req.System) != 0 ||
+		len(req.Tools) != 0 || req.ToolChoice != nil || req.Thinking != nil || req.OutputConfig != nil ||
+		len(req.StopSequences) != 0 || req.Temperature != nil || req.TopP != nil || req.TopK != nil {
+		return false
+	}
+	var blocks []models.ContentBlock
+	if json.Unmarshal(req.Messages[0].Content, &blocks) != nil || len(blocks) != 1 {
+		return false
+	}
+	block := blocks[0]
+	return block.Type == "text" && derefString(block.Text) == "Hi" &&
+		!rawJSONIsNullOrEmpty(block.CacheControl) && validateNativeChatCacheControl(block.CacheControl) == nil
+}
+
 func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(withCopilotRequestMetadata(r.Context(), r.Header))
 	body, pooledBody, err := readBodyBorrowed(r)
@@ -2477,6 +2495,10 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 	}
 
 	scope := chatToolExecutionScopeFromHeaders(r.Header)
+	responsesMinimumOutputTokens := 0
+	if isClaudeCodeModelProbe(r.UserAgent(), &req) {
+		responsesMinimumOutputTokens = responsesChatMinimumOutputTokens
+	}
 	oaiBody, mode, err := prepareAnthropicChatCompletionsRequestWithModelOverride(&req, providerModel)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("translation error: %v", err))
@@ -2484,7 +2506,7 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 	}
 	carriedReasoning, inbound := extractCarriedReasoning(req.Messages)
 	logCarriedReasoningStarved(h.log, inbound.Starved, req.Model)
-	policyPlan, err := h.planOpenAIChatPolicyWithCarrier(r.Context(), req.Model, oaiBody, 0, carriedReasoning)
+	policyPlan, err := h.planOpenAIChatPolicyWithCarrier(r.Context(), req.Model, oaiBody, 0, carriedReasoning, responsesMinimumOutputTokens)
 	if err != nil {
 		if h.handleShutdownError(w, r, nil, err) {
 			return
@@ -2558,9 +2580,10 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 	responseReq := req
 	responseReq.Model = publicModel
 	result, err := h.executeRoutedChatCompletions(upstreamCtx, oaiBody, mode, chatExecutionOptions{
-		CarriedReasoning:          carriedReasoning,
-		CarrierInbound:            inbound,
-		DegradeUnrestorableReplay: anthropicDegradesUnrestorableReplay,
+		CarriedReasoning:             carriedReasoning,
+		CarrierInbound:               inbound,
+		DegradeUnrestorableReplay:    anthropicDegradesUnrestorableReplay,
+		ResponsesMinimumOutputTokens: responsesMinimumOutputTokens,
 	}, providerModel)
 	if err != nil {
 		if h.handleShutdownError(w, r, upstreamCtx, err) {
@@ -2882,7 +2905,7 @@ func (h *ProxyHandler) HandleAnthropicMessagesCountTokens(w http.ResponseWriter,
 		writeAnthropicError(w, http.StatusInternalServerError, "api_error", "failed to prepare count_tokens policy request")
 		return
 	}
-	policyPlan, err := h.planOpenAIChatPolicyWithCarrier(r.Context(), req.Model, policyBody, 0, carriedReasoning)
+	policyPlan, err := h.planOpenAIChatPolicyWithCarrier(r.Context(), req.Model, policyBody, 0, carriedReasoning, 0)
 	if err != nil {
 		if h.handleShutdownError(w, r, nil, err) {
 			return

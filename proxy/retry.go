@@ -350,6 +350,7 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 func (h *ProxyHandler) sendRetryRequest(req *http.Request, inference bool) (result *http.Response, resultErr error) {
 	defer func() {
 		if resultErr == nil {
+			h.observeCopilotQuota(req, result)
 			restoreCopilotNamespaceResponse(req, result)
 		}
 	}()

@@ -3626,6 +3626,7 @@ func (h *ProxyHandler) executeExplicitRouteRequestPath(ctx context.Context, rout
 func (h *ProxyHandler) singleInferenceSend(req *http.Request, observation *routeSendObservation) (result *http.Response, resultErr error) {
 	defer func() {
 		if resultErr == nil {
+			h.observeCopilotQuota(req, result)
 			restoreCopilotNamespaceResponse(req, result)
 		}
 	}()

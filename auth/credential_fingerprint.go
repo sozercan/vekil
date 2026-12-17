@@ -29,6 +29,15 @@ func (a *Authenticator) GetResponsesCredential(ctx context.Context) (Credential,
 	return credential, nil
 }
 
+func (a *Authenticator) CurrentSourceFingerprint() ([32]byte, bool) {
+	if a == nil || !a.mu.TryRLock() {
+		return [32]byte{}, false
+	}
+	defer a.mu.RUnlock()
+	fingerprint := a.credentialLocked().SourceFingerprint
+	return fingerprint, fingerprint != ([32]byte{})
+}
+
 func (a *Authenticator) credentialLocked() Credential {
 	fingerprint := a.copilotSourceFingerprint
 	if bearer := strings.TrimSpace(a.copilotToken); fingerprint == ([32]byte{}) && bearer != "" {
