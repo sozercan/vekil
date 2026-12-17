@@ -3710,7 +3710,7 @@ func prepareRouteTargetBody(body []byte, requestedModel, endpoint string, route 
 		requestedModel = route.public.id
 	}
 
-	prepared := append([]byte(nil), body...)
+	prepared := body
 	if endpoint == providerEndpointResponses {
 		prepared, _ = stripUnsupportedResponsesRequestFields(prepared, target.provider)
 	}

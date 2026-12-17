@@ -179,6 +179,20 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 		injectedStreamUsage:   streamUsageInjected,
 	}
 
+	writeCompletion := func(resp *models.OpenAIResponse) {
+		observeOpenAIUsage(r.Context(), resp.Usage)
+		observeCopilotUsage(r.Context(), resp.CopilotUsage)
+		translated := TranslateOpenAIToGemini(resp)
+		if translated == nil {
+			writeGeminiError(w, http.StatusBadGateway, "UNAVAILABLE", errGeminiToolCall.Error())
+			return
+		}
+		markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentSemantic)
+		h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), resp, h.toolContexts, scope, false)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), translated))
+	}
+
 	nativeExplicit := routeOperation != nil && !copilotFusionCascadeRequested(r.Context())
 	if nativeExplicit {
 		endpoint, _, routeErr := explicitChatExecutionEndpoint(routeOperation.route, oaiBody, false)
@@ -200,15 +214,6 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 
 		resp, oaiBody, mode = h.retryChatCompletionsWithoutInjectedStreamOptions(upstreamCtx, resp, oaiBody, mode)
 		observeUpstreamHeaders(r.Context(), resp.Header)
-
-		writeAggregatedResponse := func(oaiResp *models.OpenAIResponse) {
-			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentSemantic)
-			observeOpenAIUsage(r.Context(), oaiResp.Usage)
-			observeCopilotUsage(r.Context(), oaiResp.CopilotUsage)
-			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), oaiResp, h.toolContexts, scope, false)
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(oaiResp)))
-		}
 
 		if mode.forceUpstreamStream {
 			var successfulHeaders http.Header
@@ -232,7 +237,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 				resp = finalResp
 			} else {
 				mergeHeaderValues(w.Header(), convertedChatSafeHeaders(successfulHeaders))
-				writeAggregatedResponse(oaiResp)
+				writeCompletion(oaiResp)
 				return
 			}
 		}
@@ -269,13 +274,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 					}
 					return err
 				}
-				observeOpenAIUsage(r.Context(), parsed.Usage)
-				observeCopilotUsage(r.Context(), parsed.CopilotUsage)
-				h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), &parsed, h.toolContexts, scope, false)
-
-				markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentSemantic)
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(&parsed)))
+				writeCompletion(&parsed)
 				return nil
 			},
 		})
@@ -331,20 +330,11 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 		return
 	}
 
-	writeAggregatedResponse := func(oaiResp *models.OpenAIResponse) {
-		markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentSemantic)
-		observeOpenAIUsage(r.Context(), oaiResp.Usage)
-		observeCopilotUsage(r.Context(), oaiResp.CopilotUsage)
-		h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), oaiResp, h.toolContexts, scope, false)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(oaiResp)))
-	}
-
 	if mode.forceUpstreamStream {
 		var oaiResp *models.OpenAIResponse
 		var aggregateErr error
 		if result.Stream != nil {
-			oaiResp, aggregateErr = aggregateChatStreamEvents(result.Stream)
+			oaiResp, aggregateErr = aggregateChatStreamEventsWithOptions(result.Stream, openAIResponseBuildOptions{preserveInvalidToolArguments: true})
 		} else if result.Response != nil {
 			body := newLifecycleAwareReadCloser(result.Response.Body, upstreamCtx)
 			oaiResp, _, aggregateErr = aggregateGeminiStreamToResponseWithProgress(body)
@@ -376,11 +366,11 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 			writeGeminiError(w, status, mapGeminiUpstreamStatus(status), message)
 			return
 		}
-		writeAggregatedResponse(oaiResp)
+		writeCompletion(oaiResp)
 		return
 	}
 	if result.Completion != nil {
-		writeAggregatedResponse(result.Completion)
+		writeCompletion(result.Completion)
 		return
 	}
 	if result.Stream != nil {
@@ -431,12 +421,7 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 				}
 				return err
 			}
-			observeOpenAIUsage(r.Context(), parsed.Usage)
-			observeCopilotUsage(r.Context(), parsed.CopilotUsage)
-			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), &parsed, h.toolContexts, scope, false)
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(&parsed)))
+			writeCompletion(&parsed)
 			return nil
 		},
 	})

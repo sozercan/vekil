@@ -84,6 +84,8 @@ vekil service uninstall
 | macOS | launch agent `~/Library/LaunchAgents/com.sertacozercan.vekil.plist` | at login, restarted after failures | `~/Library/Logs/vekil/vekil.log` |
 | Windows | scheduled task `Vekil-<your account SID>` | at logon | `%LocalAppData%\vekil\logs\vekil.log` |
 
+If the HTTP listener fails during startup or while serving, Vekil shuts down and exits with an error so a service manager can restart it.
+
 Every platform runs Vekil as you, without administrator rights, so it reuses your saved GitHub login, Azure CLI session, and Codex auth file. Run `install` without `sudo`; on macOS it refuses to run as root. Without a saved login, a Copilot-backed service writes the GitHub device code to its logs; finish sign-in there, or run `vekil login` and `vekil service restart`.
 
 `install` accepts the same flags as the server. It validates them and the providers config, with the env file described below applied, then saves the current binary path and only the flags you passed. Relative `--providers-config`, `--token-dir`, `--env-file`, and `--log-file` paths become absolute. Re-run `install` to change flags or after moving the binary; it replaces the existing registration and restarts the service. On Linux and macOS it also saves your current `PATH`, so tools such as `az` or `gh` stay reachable.

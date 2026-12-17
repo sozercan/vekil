@@ -14797,3 +14797,70 @@ func TestSyntheticResponsesStoreFalseOnlyForProxyBuiltRequests(t *testing.T) {
 		t.Fatalf("passthrough rewrite unexpectedly added store: %s", passthrough)
 	}
 }
+
+func TestHandleModelsProviderScopedETags(t *testing.T) {
+	var phase atomic.Int32
+	provider := func(id string, versions [4]string) ProviderConfig {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := phase.Load()
+			want := ""
+			if n > 0 {
+				want = fmt.Sprintf("%q", versions[n-1])
+			}
+			match := r.Header.Get("If-None-Match")
+			if match != want {
+				t.Errorf("provider %s phase %d: validator %q, want %q", id, n, match, want)
+			}
+			tag := fmt.Sprintf("%q", versions[n])
+			if match == tag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", tag)
+			_, _ = fmt.Fprintf(w, `{"object":"list","data":[{"id":"%[1]s-z","object":"model"},{"id":"%[1]s-%[2]s","object":"model"},{"id":"%[1]s-a","object":"model"}]}`, id, versions[n])
+		}))
+		t.Cleanup(server.Close)
+		return ProviderConfig{ID: id, Type: "openai-compatible", Default: id == "a", BaseURL: server.URL, AuthType: "none", ModelDiscovery: "openai"}
+	}
+	h, err := NewProxyHandler(auth.NewTestAuthenticator("test"), logger.NewWithWriter(logger.LevelError, io.Discard),
+		WithProvidersConfig(ProvidersConfig{Providers: []ProviderConfig{
+			provider("a", [4]string{"v1", "v2", "v2", "v2"}),
+			provider("b", [4]string{"v2", "v2", "v3", "v3"}),
+		}}), WithDeferredDynamicProviderModelValidation(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	now := time.Now()
+	h.models.now = func() time.Time { return now }
+	var previous string
+	for i, ids := range [][2]string{{"a-v1", "b-v2"}, {"a-v2", "b-v2"}, {"a-v2", "b-v3"}, {"a-v2", "b-v3"}} {
+		phase.Store(int32(i))
+		rec := httptest.NewRecorder()
+		h.HandleModels(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("phase %d: %s", i, rec.Body.String())
+		}
+		var list struct {
+			Data []struct{ ID string }
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Data) != 6 {
+			t.Fatalf("phase %d: %v, %s", i, err, rec.Body.String())
+		}
+		for n, id := range ids {
+			if list.Data[n*3].ID != id[:1]+"-z" || list.Data[n*3+1].ID != id || list.Data[n*3+2].ID != id[:1]+"-a" {
+				t.Fatalf("phase %d: unexpected catalog order %v", i, list.Data)
+			}
+			_, known := h.providerSetup().lookupModel(id)
+			if !known {
+				t.Fatalf("phase %d: missing %q (known %t): %s", i, id, known, rec.Body.String())
+			}
+		}
+		tag := rec.Header().Get("ETag")
+		if tag == "" || (tag == previous) != (i == 3) {
+			t.Fatalf("phase %d: ETag %q, previous %q", i, tag, previous)
+		}
+		previous = tag
+		now = now.Add(modelsCacheTTL + time.Second)
+	}
+}

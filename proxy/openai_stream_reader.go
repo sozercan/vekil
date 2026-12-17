@@ -202,26 +202,54 @@ func parseOpenAIStreamError(eventType, data string) (*openAIStreamError, bool) {
 	return nil, false
 }
 
-func consumeOpenAIStreamChunks(r io.Reader, onChunk func(models.OpenAIStreamChunk) bool) (bool, error) {
-	return consumeOpenAIStreamChunksWithDecodeMode(r, onChunk, false)
-}
-
 var errOpenAIStreamMalformedChunk = errors.New("upstream sent a malformed Chat stream chunk")
 
-func consumeOpenAIStreamChunksStrict(r io.Reader, onChunk func(models.OpenAIStreamChunk) bool) (bool, error) {
-	return consumeOpenAIStreamChunksWithDecodeMode(r, onChunk, true)
+func decodeOpenAIStreamChunk(data string) (*models.OpenAIStreamChunk, error) {
+	var wire struct {
+		models.OpenAIStreamChunk
+		Choices []*struct {
+			Index        json.RawMessage      `json:"index"`
+			Delta        models.OpenAIMessage `json:"delta"`
+			FinishReason *string              `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if len(data) == 0 || data[0] != '{' || json.Unmarshal([]byte(data), &wire) != nil {
+		return nil, errOpenAIStreamMalformedChunk
+	}
+	chunk := &wire.OpenAIStreamChunk
+	if wire.Choices == nil {
+		return chunk, nil
+	}
+	chunk.Choices = make([]models.OpenAIStreamChoice, len(wire.Choices))
+	for i, choice := range wire.Choices {
+		if choice == nil {
+			return nil, errOpenAIStreamMalformedChunk
+		}
+		var index int
+		if len(choice.Index) != 0 || len(wire.Choices) != 1 {
+			if !rawJSONNonNull(choice.Index) || json.Unmarshal(choice.Index, &index) != nil || index < 0 {
+				return nil, errOpenAIStreamMalformedChunk
+			}
+		}
+		delta := choice.Delta
+		for _, text := range []json.RawMessage{delta.Content, delta.Refusal, delta.ReasoningContent, delta.ReasoningText} {
+			if !rawJSONIsNullOrEmpty(text) && text[0] != '"' {
+				return nil, errOpenAIStreamMalformedChunk
+			}
+		}
+		chunk.Choices[i] = models.OpenAIStreamChoice{Index: index, Delta: delta, FinishReason: choice.FinishReason}
+	}
+	return chunk, nil
 }
 
-func consumeOpenAIStreamChunksWithDecodeMode(r io.Reader, onChunk func(models.OpenAIStreamChunk) bool, strict bool) (bool, error) {
+func consumeOpenAIStreamChunks(r io.Reader, onChunk func(models.OpenAIStreamChunk) bool) (bool, error) {
 	reader := bufio.NewReaderSize(r, openAIStreamScannerInitialBuffer)
 
 	sawDone := false
 	var streamReadErr error
-	var accumulator sseDataAccumulator
-	if strict {
-		accumulator.maxBytes = openAIStreamScannerMaxBuffer
-	}
+	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
+		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
 			sawDone = true
 			return false
@@ -231,20 +259,23 @@ func consumeOpenAIStreamChunksWithDecodeMode(r io.Reader, onChunk func(models.Op
 			return false
 		}
 
-		var chunk models.OpenAIStreamChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			if strict && strings.TrimSpace(data) != "" {
-				streamReadErr = errOpenAIStreamMalformedChunk
-				return false
-			}
+		if data == "" {
 			return true
 		}
+		chunk, err := decodeOpenAIStreamChunk(data)
+		if err != nil {
+			streamReadErr = err
+			return false
+		}
 
-		return onChunk == nil || onChunk(chunk)
+		return onChunk == nil || onChunk(*chunk)
 	}
 
 	for {
 		line, err := readOpenAISSELine(reader)
+		if errors.Is(err, errOpenAISSELineTooLong) {
+			return false, err
+		}
 		if len(line) > 0 {
 			if !accumulator.consumeLine(line, processData) {
 				if accumulator.overflow {

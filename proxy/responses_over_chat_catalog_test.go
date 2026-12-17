@@ -264,7 +264,7 @@ func TestResponsesOverChatCatalogETagDescribesServedRepresentation(t *testing.T)
 	on.models.mu.RLock()
 	refreshed := on.models.entries[""]
 	on.models.mu.RUnlock()
-	if refreshed.etag != upstreamETag || !time.Now().Before(refreshed.expiry) {
-		t.Fatalf("canonical entry after 304: etag=%q expiry=%v, want upstream ETag and extended TTL", refreshed.etag, refreshed.expiry)
+	if refreshed.providerETags[on.providerSetup().defaultProviderID] != upstreamETag || !time.Now().Before(refreshed.expiry) {
+		t.Fatalf("canonical entry after 304: etag=%q expiry=%v, want upstream ETag and extended TTL", refreshed.providerETags[on.providerSetup().defaultProviderID], refreshed.expiry)
 	}
 }

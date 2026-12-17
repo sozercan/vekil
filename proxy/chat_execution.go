@@ -621,6 +621,57 @@ func (h *ProxyHandler) routeChatExecutionResult(
 	return fmt.Errorf("chat execution returned no canonical result")
 }
 
+func streamOptionsRetryPossible(body []byte) bool {
+	fields := safeUpstreamErrorClassifiers(http.StatusBadRequest, body)
+	if isResponsesPromptLimitCode(fields.code) || isResponsesPromptLimitCode(fields.errorType) {
+		return false
+	}
+	return fields.param == "" || fields.param == "stream_options"
+}
+
+type streamOptionsRejectionBody struct {
+	routeRejectionPrefixBody
+	ready chan struct{}
+	retry bool
+}
+
+func (b *streamOptionsRejectionBody) Read(p []byte) (int, error) {
+	<-b.ready
+	return b.routeRejectionPrefixBody.Read(p)
+}
+
+func peekStreamOptionsRejection(resp *http.Response) bool {
+	if resp.Body == nil {
+		return true
+	}
+	body := &streamOptionsRejectionBody{ready: make(chan struct{})}
+	body.ReadCloser = resp.Body
+	resp.Body = body
+	ctx, cancel := context.WithTimeout(context.Background(), upstreamErrorDetailDrainTimeout)
+	defer cancel()
+	go func() {
+		defer close(body.ready)
+		buf := make([]byte, upstreamErrorDetailMaxBodyBytes)
+		n := 0
+		for n < len(buf) && ctx.Err() == nil {
+			count, err := body.ReadCloser.Read(buf[n:])
+			n += count
+			if err != nil || count == 0 || json.Valid(buf[:n]) {
+				body.readErr = err
+				break
+			}
+		}
+		body.prefix = bytes.NewReader(buf[:n])
+		body.retry = streamOptionsRetryPossible(buf[:n])
+	}()
+	select {
+	case <-body.ready:
+		return body.retry
+	case <-ctx.Done():
+		return true
+	}
+}
+
 func (h *ProxyHandler) retryChatExecutionWithoutInjectedStreamOptions(
 	ctx context.Context,
 	result chatExecutionResult,
@@ -628,7 +679,7 @@ func (h *ProxyHandler) retryChatExecutionWithoutInjectedStreamOptions(
 	mode chatCompletionsMode,
 ) (chatExecutionResult, []byte, chatCompletionsMode) {
 	if h == nil || result.Backend != chatBackendNativeChat || result.Response == nil ||
-		result.Response.StatusCode != http.StatusBadRequest || !mode.injectedStreamUsage {
+		result.Response.StatusCode != http.StatusBadRequest || !mode.injectedStreamUsage || !peekStreamOptionsRejection(result.Response) {
 		return result, body, mode
 	}
 	fallbackBody, ok := stripStreamOptions(body)

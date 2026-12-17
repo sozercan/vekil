@@ -307,14 +307,20 @@ func (h *ProxyHandler) handleGeminiGoogleSearchGenerateContent(
 		}
 		if state.finish() {
 			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), finalResp, h.toolContexts, scope, false)
+		} else if state.upstreamProtocolError != nil {
+			h.writeGeminiGoogleSearchStartedStreamFailure(r, clientStream, geminiGoogleSearchRoundOutcome{err: state.upstreamProtocolError, statusCode: http.StatusBadGateway}, totalUsage)
 		}
 		return
 	}
 
-	h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), finalResp, h.toolContexts, scope, false)
 	mergeHeaderValues(w.Header(), convertedChatSafeHeaders(lastHeaders))
-
-	geminiResp := annotateGeminiURLContext(r.Context(), TranslateOpenAIToGemini(finalResp))
+	geminiResp := TranslateOpenAIToGemini(finalResp)
+	if geminiResp == nil {
+		writeGeminiError(w, http.StatusBadGateway, "UNAVAILABLE", errGeminiToolCall.Error())
+		return
+	}
+	h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), finalResp, h.toolContexts, scope, false)
+	geminiResp = annotateGeminiURLContext(r.Context(), geminiResp)
 	if len(executedQueries) > 0 && len(geminiResp.Candidates) > 0 {
 		geminiResp.Candidates[0].GroundingMetadata = &models.GeminiGroundingMetadata{
 			WebSearchQueries: executedQueries,
@@ -443,7 +449,7 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 		var oaiResp *models.OpenAIResponse
 		var aggregateErr error
 		if result.Stream != nil {
-			oaiResp, aggregateErr = aggregateChatStreamEvents(result.Stream)
+			oaiResp, aggregateErr = aggregateChatStreamEventsWithOptions(result.Stream, openAIResponseBuildOptions{preserveInvalidToolArguments: true})
 		} else if result.Response != nil {
 			var successfulHeaders http.Header
 			var replacementResp *http.Response
@@ -733,7 +739,7 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 		return geminiGoogleSearchRoundOutcome{headers: headers, operation: routeOp, err: streamErr}
 	}
 
-	built := aggregator.buildResponse()
+	built := aggregator.buildResponseWithOptions(openAIResponseBuildOptions{preserveInvalidToolArguments: true})
 	if roundUsage != nil {
 		built.Usage = roundUsage
 	}
@@ -779,6 +785,8 @@ func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
 		}
 		if state.finish() {
 			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), built, h.toolContexts, scope, false)
+		} else if state.upstreamProtocolError != nil {
+			h.writeGeminiGoogleSearchStartedStreamFailure(r, clientStream, geminiGoogleSearchRoundOutcome{err: state.upstreamProtocolError, statusCode: http.StatusBadGateway}, finalUsage)
 		}
 		return geminiGoogleSearchRoundOutcome{operation: routeOp, streamedToClient: true}
 	}

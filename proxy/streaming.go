@@ -274,16 +274,16 @@ func inspectOpenAIChatStreamEvent(eventType, data string) explicitRouteStreamIns
 	}
 
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &raw); err != nil || raw == nil {
-		return explicitRouteStreamInspection{progress: upstreamProgressUnknown}
-	}
-	var chunk models.OpenAIStreamChunk
-	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-		return explicitRouteStreamInspection{progress: upstreamProgressUnknown}
+	chunk, err := decodeOpenAIStreamChunk(data)
+	if err != nil || json.Unmarshal([]byte(data), &raw) != nil {
+		return explicitRouteStreamInspection{
+			progress: upstreamProgressUnknown,
+			failure:  &explicitRouteStreamFailure{statusCode: http.StatusBadGateway, message: errOpenAIStreamMalformedChunk.Error()},
+		}
 	}
 
 	progress := classifyOpenAIChatChunkProgress(raw)
-	return explicitRouteStreamInspection{chunk: &chunk, progress: progress}
+	return explicitRouteStreamInspection{chunk: chunk, progress: progress}
 }
 
 func classifyOpenAIChatChunkProgress(raw map[string]json.RawMessage) upstreamSemanticProgress {
@@ -770,7 +770,7 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 	progress := upstreamProgressNone
 	sawDone := false
 	var streamReadErr error
-	var accumulator sseDataAccumulator
+	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
 		result := inspectOpenAIChatStreamEvent(eventType, data)
 		if result.failure != nil {
@@ -791,11 +791,17 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 
 	for {
 		line, err := readOpenAISSELine(reader)
+		if errors.Is(err, errOpenAISSELineTooLong) {
+			return false, upstreamProgressUnknown, err
+		}
 		if len(line) > 0 {
 			if strings.TrimRight(line, "\r\n") == "" && accumulator.eventType != "" && len(accumulator.dataLines) == 0 {
 				return sawDone, upstreamProgressUnknown, streamReadErr
 			}
 			if !accumulator.consumeLine(line, processData) {
+				if accumulator.overflow {
+					return false, upstreamProgressUnknown, errOpenAISSEEventTooLong
+				}
 				return sawDone, progress, streamReadErr
 			}
 		}

@@ -107,7 +107,9 @@ func TestExplicitRoutePriorityFailoverOnAuthoritative429(t *testing.T) {
 	)
 	op := newRouteOperation(route, context.Background())
 	ctx := withRouteOperation(context.Background(), op)
-	resp, err := h.executeExplicitRouteRequest(ctx, route, providerEndpointResponses, []byte(`{"model":"public-model","input":"hello"}`), http.Header{"Authorization": []string{"Bearer client-secret"}}, "public-model", false)
+	const original = `{"model":"public-model","input":"hello"}`
+	requestBody := []byte(original)
+	resp, err := h.executeExplicitRouteRequest(ctx, route, providerEndpointResponses, requestBody, http.Header{"Authorization": []string{"Bearer client-secret"}}, "public-model", false)
 	if err != nil {
 		t.Fatalf("executeExplicitRouteRequest() error = %v", err)
 	}
@@ -115,6 +117,9 @@ func TestExplicitRoutePriorityFailoverOnAuthoritative429(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "resp-secondary") {
 		t.Fatalf("response = %d %s", resp.StatusCode, body)
+	}
+	if string(requestBody) != original {
+		t.Fatalf("failover modified caller body: %s", requestBody)
 	}
 	if primaryCalls.Load() != 1 || secondaryCalls.Load() != 1 {
 		t.Fatalf("calls primary=%d secondary=%d", primaryCalls.Load(), secondaryCalls.Load())
@@ -1087,7 +1092,7 @@ func TestConfiguredExplicitRouteHandleResponsesAndCatalog(t *testing.T) {
 		t.Fatalf("summary route=%q target=%q sends=%d switches=%d", summary.RouteID(), summary.FinalTarget(), summary.UpstreamSendCount(), summary.TargetSwitchCount())
 	}
 
-	entry, _, err := h.buildMergedModelsEntry(context.Background(), "", "")
+	entry, _, err := h.buildMergedModelsEntry(context.Background(), "", nil)
 	if err != nil {
 		t.Fatalf("buildMergedModelsEntry() error = %v", err)
 	}

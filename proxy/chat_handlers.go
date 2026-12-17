@@ -3982,18 +3982,20 @@ func (h *ProxyHandler) retryChatCompletionsWithoutInjectedStreamOptionsForModelR
 	if h == nil || resp == nil || resp.StatusCode != http.StatusBadRequest || !mode.injectedStreamUsage {
 		return resp, body, mode, nil
 	}
-	fallbackBody, ok := stripStreamOptions(body)
-	if !ok {
-		return resp, body, mode, nil
-	}
 	originalResp := resp
 	explicitOperation := routeOperationFromContext(ctx)
 	if explicitOperation != nil {
 		captured, cleanupDone := captureRouteResponse(resp)
-		if !cleanupDone {
-			return captured.response(), body, mode, nil
-		}
 		originalResp = captured.response()
+		if !cleanupDone || !streamOptionsRetryPossible(captured.body) {
+			return originalResp, body, mode, nil
+		}
+	} else if !peekStreamOptionsRejection(resp) {
+		return resp, body, mode, nil
+	}
+	fallbackBody, ok := stripStreamOptions(body)
+	if !ok {
+		return originalResp, body, mode, nil
 	}
 	retryCtx := withRouteAttemptKind(ctx, routeAttemptProtocolRecovery)
 	retryResp, err := h.executeChatCompletionsRouteRequestForModel(retryCtx, fallbackBody, mode, model)

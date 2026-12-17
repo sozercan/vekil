@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -285,17 +286,16 @@ func canonicalizeJSON(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, nil
 	}
 
-	var v interface{}
-	if err := json.Unmarshal(raw, &v); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var v any
+	if err := decoder.Decode(&v); err != nil {
 		return nil, err
 	}
-
-	out, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("unexpected trailing JSON")
 	}
-
-	return out, nil
+	return json.Marshal(v)
 }
 
 func canonicalizeJSONDocument(v interface{}) ([]byte, error) {
@@ -303,13 +303,7 @@ func canonicalizeJSONDocument(v interface{}) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	var doc interface{}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-
-	return json.Marshal(doc)
+	return canonicalizeJSON(raw)
 }
 
 func geminiPartContainsThought(part models.GeminiPart) bool {
@@ -1629,6 +1623,22 @@ func normalizeGeminiFunctionResponse(raw json.RawMessage, unwrapCLITextOutput bo
 	return string(response), nil
 }
 
+var errGeminiToolCall = errors.New("upstream returned a malformed function call")
+
+func geminiToolArguments(name, arguments string) (json.RawMessage, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errGeminiToolCall
+	}
+	if strings.TrimSpace(arguments) == "" {
+		return json.RawMessage(`{}`), nil
+	}
+	args, err := canonicalizeJSON(json.RawMessage(arguments))
+	if err != nil || len(args) == 0 || args[0] != '{' {
+		return nil, errGeminiToolCall
+	}
+	return args, nil
+}
+
 func TranslateOpenAIToGemini(resp *models.OpenAIResponse) *models.GeminiGenerateContentResponse {
 	result := &models.GeminiGenerateContentResponse{}
 	if resp == nil {
@@ -1671,9 +1681,9 @@ func TranslateOpenAIToGemini(resp *models.OpenAIResponse) *models.GeminiGenerate
 	}
 
 	for _, toolCall := range choice.Message.ToolCalls {
-		args, err := canonicalizeJSON(json.RawMessage(toolCall.Function.Arguments))
-		if err != nil || !hasRawJSON(args) {
-			args = json.RawMessage(`{}`)
+		args, err := geminiToolArguments(toolCall.Function.Name, toolCall.Function.Arguments)
+		if err != nil {
+			return nil
 		}
 		content.Parts = append(content.Parts, models.GeminiPart{
 			FunctionCall: &models.GeminiFunctionCall{

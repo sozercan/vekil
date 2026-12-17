@@ -342,3 +342,48 @@ func TestAddChatStreamChunkForToolCaptureDropsReasoningFields(t *testing.T) {
 		t.Fatalf("ToolCalls = %#v, want lookup", msg.ToolCalls)
 	}
 }
+
+func TestGeminiToolArgumentIntegrity(t *testing.T) {
+	const request = `{"contents":[{"role":"user","parts":[{"text":"lookup"}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}}}}]}]}`
+	const exact = `{"id":9007199254740993}`
+	if args, err := normalizeGeminiArguments(json.RawMessage(exact)); err != nil || args != exact {
+		t.Fatalf("translated request arguments = %q, %v", args, err)
+	}
+	for _, tc := range []struct{ name, args string }{
+		{"lookup", exact}, {"lookup", `{"id":`}, {"lookup", `{}{}`}, {"lookup", `[]`},
+		{"", `{"id":`}, {" ", `{}`},
+	} {
+		t.Run(tc.name+"/"+tc.args, func(t *testing.T) {
+			args := tc.args
+			encoded, _ := json.Marshal(args)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"`+tc.name+`","arguments":`+string(encoded)+`}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`)
+			}))
+			defer upstream.Close()
+			h := newChatExecutionTestHandler(t, upstream.URL, []string{providerEndpointChatCompletions})
+			for _, action := range []string{"generateContent", "streamGenerateContent"} {
+				w := httptest.NewRecorder()
+				h.HandleGeminiModels(w, httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-public:"+action, strings.NewReader(request)))
+				got := w.Body.String()
+				if args == exact {
+					if w.Code != http.StatusOK || !strings.Contains(got, exact) {
+						t.Errorf("%s lost precision: %d %s", action, w.Code, got)
+					}
+					continue
+				}
+				want := http.StatusBadGateway
+				if action == "streamGenerateContent" {
+					want = http.StatusOK
+				}
+				if w.Code != want || !strings.Contains(got, `"code":502`) || strings.Contains(got, `"functionCall"`) || strings.Contains(got, `"STOP"`) {
+					t.Errorf("%s invalid arguments: %d %s", action, w.Code, got)
+				}
+			}
+		})
+	}
+}

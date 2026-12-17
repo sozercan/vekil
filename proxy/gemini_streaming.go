@@ -171,7 +171,6 @@ type geminiStreamingToolCall struct {
 	ID        string
 	Name      string
 	Arguments strings.Builder
-	Emitted   bool
 }
 
 func writeGeminiSSEData(w http.ResponseWriter, data interface{}) error {
@@ -306,10 +305,18 @@ func streamOpenAIToGeminiWithLifecycle(
 		return
 	}
 
-	if !state.finish() || onFinalResponse == nil {
+	if !state.finish() {
+		if state.upstreamProtocolError != nil && !state.clientWriteFailed {
+			if onError != nil {
+				onError(http.StatusBadGateway)
+			}
+			state.writeError(http.StatusBadGateway, state.upstreamProtocolError.Error())
+		}
 		return
 	}
-	onFinalResponse(aggregator.buildResponse())
+	if onFinalResponse != nil {
+		onFinalResponse(aggregator.buildResponse())
+	}
 }
 
 func aggregateGeminiStreamToResponseWithProgress(body io.ReadCloser) (*models.OpenAIResponse, upstreamSemanticProgress, error) {
@@ -337,7 +344,7 @@ func aggregateGeminiStreamToResponseWithProgress(body io.ReadCloser) (*models.Op
 		return nil, progress, fmt.Errorf("stream ended before [DONE]")
 	}
 
-	return aggregator.buildResponse(), progress, nil
+	return aggregator.buildResponseWithOptions(openAIResponseBuildOptions{preserveInvalidToolArguments: true}), progress, nil
 }
 
 type geminiStreamState struct {
@@ -486,14 +493,14 @@ func validateGeminiToolCallIndexes(toolCalls []models.OpenAIToolCall) error {
 }
 
 func (s *geminiStreamState) finish() bool {
-	if !s.flushToolCalls(true) {
+	if !s.flushToolCalls() {
 		return false
 	}
 
 	return s.writeTail()
 }
 
-func (s *geminiStreamState) flushToolCalls(terminal bool) bool {
+func (s *geminiStreamState) flushToolCalls() bool {
 	if len(s.bufferedToolCalls) == 0 {
 		return true
 	}
@@ -511,21 +518,10 @@ func (s *geminiStreamState) flushToolCalls(terminal bool) bool {
 	var parts []models.GeminiPart
 	for _, toolIndex := range toolIndexes {
 		buffered := s.bufferedToolCalls[toolIndex]
-		if buffered.Emitted || buffered.Name == "" {
-			continue
-		}
-
-		args := strings.TrimSpace(buffered.Arguments.String())
-		if args == "" && !terminal {
-			continue
-		}
-		if args == "" {
-			args = `{}`
-		}
-
-		normalized, err := canonicalizeJSON(json.RawMessage(args))
+		normalized, err := geminiToolArguments(buffered.Name, buffered.Arguments.String())
 		if err != nil {
-			continue
+			s.upstreamProtocolError = err
+			return false
 		}
 
 		parts = append(parts, models.GeminiPart{
@@ -535,7 +531,6 @@ func (s *geminiStreamState) flushToolCalls(terminal bool) bool {
 				Args: normalized,
 			},
 		})
-		buffered.Emitted = true
 	}
 
 	if len(parts) == 0 {

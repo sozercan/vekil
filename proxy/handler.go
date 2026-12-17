@@ -73,12 +73,12 @@ type modelsCache struct {
 }
 
 type cachedModelsResponse struct {
-	body         []byte
-	statusCode   int
-	expiry       time.Time
-	etag         string
-	responseETag string
-	fusionModels string
+	body          []byte
+	statusCode    int
+	expiry        time.Time
+	providerETags map[string]string
+	responseETag  string
+	fusionModels  string
 }
 
 type requestBodyError struct {
@@ -1260,8 +1260,8 @@ func copyPassthroughHeaders(dst, src http.Header) {
 
 func writeCachedModelsResponse(w http.ResponseWriter, entry cachedModelsResponse) {
 	w.Header().Set("Content-Type", "application/json")
-	if etag := firstNonEmpty(entry.responseETag, entry.etag); etag != "" {
-		w.Header().Set("ETag", etag)
+	if entry.responseETag != "" {
+		w.Header().Set("ETag", entry.responseETag)
 	}
 	w.WriteHeader(entry.statusCode)
 	_, _ = w.Write(entry.body)
@@ -1352,13 +1352,9 @@ func (h *ProxyHandler) ensureCanonicalModelsCacheEntry(ctx, waitCtx context.Cont
 			return modelsCacheFlightResult{entry: entry, hasEntry: ok, err: failureErr}
 		}
 
-		ifNoneMatch := ""
-		if ok {
-			ifNoneMatch = entry.etag
-		}
-		refreshed, notModified, err := h.buildMergedModelsEntry(ctx, "", ifNoneMatch)
+		refreshed, notModified, err := h.buildMergedModelsEntry(ctx, "", entry.providerETags)
 		if err == nil && notModified && ok && refreshed.fusionModels != entry.fusionModels {
-			refreshed, notModified, err = h.buildMergedModelsEntry(ctx, "", "")
+			refreshed, notModified, err = h.buildMergedModelsEntry(ctx, "", nil)
 		}
 		if err != nil {
 			h.recordCanonicalModelsRefreshFailure(h.models.nowTime(), err)
@@ -1628,7 +1624,7 @@ func (h *ProxyHandler) HandleModels(w http.ResponseWriter, r *http.Request) {
 	}
 	h.models.mu.RUnlock()
 
-	if hasCachedEntry && cachedEntry.etag == "" && h.models.nowTime().Before(cachedEntry.expiry) {
+	if hasCachedEntry && len(cachedEntry.providerETags) == 0 && h.models.nowTime().Before(cachedEntry.expiry) {
 		writeCachedModelsResponse(w, cachedEntry)
 		return
 	}
@@ -1665,11 +1661,11 @@ func (h *ProxyHandler) refreshModelsCacheVariant(waitCtx context.Context, cacheK
 		cachedEntry, hasCachedEntry := h.models.entries[cacheKey]
 		h.models.mu.RUnlock()
 
-		if hasCachedEntry && cachedEntry.etag == "" && now.Before(cachedEntry.expiry) {
+		if hasCachedEntry && len(cachedEntry.providerETags) == 0 && now.Before(cachedEntry.expiry) {
 			return modelsCacheFlightResult{entry: cachedEntry, hasEntry: true}
 		}
 
-		entry, notModified, err := h.buildMergedModelsEntry(ctx, cacheKey, "")
+		entry, notModified, err := h.buildMergedModelsEntry(ctx, cacheKey, nil)
 		if err != nil {
 			if errors.Is(context.Cause(ctx), errProxyLifecycleShutdown) && contextTerminationMatches(ctx, err) {
 				err = errProxyLifecycleShutdown
@@ -1691,7 +1687,7 @@ func (h *ProxyHandler) refreshModelsCacheVariant(waitCtx context.Context, cacheK
 	})
 }
 
-func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifNoneMatch string) (cachedModelsResponse, bool, error) {
+func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery string, validators map[string]string) (cachedModelsResponse, bool, error) {
 	setup := h.providerSetup()
 	canonicalRefresh := isCanonicalModelsQuery(rawQuery)
 	rawEntries := make([]json.RawMessage, 0)
@@ -1719,7 +1715,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 		}
 	}
 	refreshedDynamicModels := make(map[string][]providerModel)
-	mergedETag := ""
+	providerETags := make(map[string]string)
 	sawDynamicProvider := false
 	allDynamicProvidersUnchanged := true
 
@@ -1729,40 +1725,30 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 			continue
 		}
 
-		result, err := h.fetchProviderModels(ctx, provider, rawQuery, ifNoneMatch)
+		result, err := h.fetchProviderModels(ctx, provider, rawQuery, validators[providerID])
 		if err != nil {
 			return cachedModelsResponse{}, false, err
 		}
 
-		models := h.filterAllowedModels(filterHiddenProviderModels(provider, filterProviderModels(provider, result.models)))
-
 		if result.notModified {
-			models = h.filterAllowedModels(filterHiddenProviderModels(provider, filterProviderModels(provider, setup.modelsForProvider(provider.id))))
-			for _, model := range models {
-				appendModel, err := reserveMergedModelOwner(owners, model)
-				if err != nil {
-					return cachedModelsResponse{}, false, err
-				}
-				if appendModel {
-					rawEntries = append(rawEntries, model.raw)
-				}
-			}
+			result.models = setup.modelsForProvider(providerID)
 		}
-
 		if providerUsesDynamicModels(provider) {
 			sawDynamicProvider = true
 			if result.notModified {
-				continue
-			}
-			allDynamicProvidersUnchanged = false
-			if canonicalRefresh {
-				refreshedDynamicModels[provider.id] = filterProviderModels(provider, result.models)
-			}
-			if result.etag != "" {
-				mergedETag = result.etag
+				providerETags[providerID] = validators[providerID]
+			} else {
+				allDynamicProvidersUnchanged = false
+				if canonicalRefresh {
+					refreshedDynamicModels[providerID] = filterProviderModels(provider, result.models)
+				}
+				if result.etag != "" {
+					providerETags[providerID] = result.etag
+				}
 			}
 		}
 
+		models := h.filterAllowedModels(filterHiddenProviderModels(provider, filterProviderModels(provider, result.models)))
 		for _, model := range models {
 			appendModel, err := reserveMergedModelOwner(owners, model)
 			if err != nil {
@@ -1777,7 +1763,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 	rawEntries, fusionModels, fusionPlanned := h.appendCopilotFusionCatalogEntries(ctx, owners, rawEntries)
 
 	if sawDynamicProvider && allDynamicProvidersUnchanged {
-		return cachedModelsResponse{etag: ifNoneMatch, fusionModels: fusionModels}, true, nil
+		return cachedModelsResponse{fusionModels: fusionModels}, true, nil
 	}
 
 	body, err := json.Marshal(struct {
@@ -1798,16 +1784,18 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery, ifN
 	annotated, responsesOverChat := h.annotateResponsesOverChatCatalog(body)
 	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat)
 	var responseETag string
-	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) || fusionPlanned {
+	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) || fusionPlanned || (len(setup.providerOrder) > 1 && len(providerETags) > 0) {
 		responseETag = fmt.Sprintf(`"vekil-%x"`, sha256.Sum256(representation))
+	} else if len(setup.providerOrder) == 1 {
+		responseETag = providerETags[setup.providerOrder[0]]
 	}
 	return cachedModelsResponse{
-		body:         representation,
-		statusCode:   http.StatusOK,
-		expiry:       h.models.nowTime().Add(modelsCacheTTL),
-		etag:         mergedETag,
-		responseETag: responseETag,
-		fusionModels: fusionModels,
+		body:          representation,
+		statusCode:    http.StatusOK,
+		expiry:        h.models.nowTime().Add(modelsCacheTTL),
+		providerETags: providerETags,
+		responseETag:  responseETag,
+		fusionModels:  fusionModels,
 	}, false, nil
 }
 

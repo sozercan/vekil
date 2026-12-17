@@ -103,6 +103,8 @@ Streaming behavior:
 - blank SSE keepalive frames (`\n\n`) are emitted during extended silent stalls without using SSE comment lines
 - a final frame can include Gemini `finishReason` and `usageMetadata` (including `cachedContentTokenCount` and `thoughtsTokenCount` when reported upstream)
 
+Gemini translation preserves large integer IDs in JSON tool arguments and results. In both generation modes, blank upstream function arguments mean an empty object. A missing function name, malformed JSON or a non-object argument fails the call with HTTP `502` before commitment or a Gemini error frame with code `502` after commitment.
+
 After the SSE response has committed HTTP `200`, an upstream rate-limit frame is translated to a Gemini error frame with code `429` and status `RESOURCE_EXHAUSTED`; overload is translated to code `503` and status `UNAVAILABLE`. A truncated stream that ends before `[DONE]` produces code `502` and status `UNAVAILABLE`. The outer HTTP status remains the already-committed `200` in all three cases. When a non-streaming `generateContent` request is force-streamed upstream for tool-call reliability, the same failures are returned before the client response commits, so the HTTP status is respectively `429`, `503`, or `502`.
 
 Use `curl -N` or another SSE-capable client so streamed frames are not buffered locally.
