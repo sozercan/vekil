@@ -237,6 +237,15 @@ func TestStandaloneNonInferenceSuppressionIncludesSwitchAndExhaustion(t *testing
 }
 
 func TestCountedResponsesReplayChildrenRetainRouteAttemptStats(t *testing.T) {
+	testCountedResponsesReplayChildren(t, http.StatusRequestEntityTooLarge, `{"error":{"message":"request too large","code":"payload_too_large"}}`)
+}
+
+func TestCountedResponsesContextWindowReplayChildren(t *testing.T) {
+	testCountedResponsesReplayChildren(t, http.StatusBadRequest, copilotContextWindowError)
+}
+
+func testCountedResponsesReplayChildren(t *testing.T, status int, rejection string) {
+	t.Helper()
 	var upstreamCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := upstreamCalls.Add(1)
@@ -259,8 +268,8 @@ func TestCountedResponsesReplayChildrenRetainRouteAttemptStats(t *testing.T) {
 		}
 		switch call {
 		case 1:
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = io.WriteString(w, `{"error":{"message":"request too large","code":"payload_too_large"}}`)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, rejection)
 		case 3:
 			_, _ = io.WriteString(w, `{"id":"resp-replayed","object":"response","status":"completed","output":[]}`)
 		default:

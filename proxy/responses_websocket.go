@@ -1968,7 +1968,7 @@ func (s *responsesWebSocketSession) postCreateRequest(h *ProxyHandler, ctx conte
 	if plan.nativeDelta || s.dispatchedNativeTurn() != nil {
 		return resp, plan.nativeDelta, false, err
 	}
-	if err != nil || resp == nil {
+	if err != nil || resp == nil || plan.hasCompactionTrigger() {
 		return resp, plan.useTurnStateDelta, false, err
 	}
 	if !plan.useTurnStateDelta {
@@ -2246,7 +2246,8 @@ func (s *responsesWebSocketSession) maybeAutoCompactHistory(h *ProxyHandler, req
 }
 
 func (s *responsesWebSocketSession) maybeRetryCompactedCreateRequest(h *ProxyHandler, ctx context.Context, request *responsesWebSocketCreateRequest, resp *http.Response, fullReplayUsed bool, metrics *responsesWebSocketRequestMetrics) (*http.Response, error) {
-	if resp == nil || !fullReplayUsed || resp.StatusCode != http.StatusRequestEntityTooLarge || strings.TrimSpace(request.PreviousResponseID) == "" {
+	resp, oversized := prepareResponsesReplayFallback(resp)
+	if !oversized || !fullReplayUsed || strings.TrimSpace(request.PreviousResponseID) == "" {
 		return resp, nil
 	}
 
@@ -2268,7 +2269,7 @@ func (s *responsesWebSocketSession) maybeRetryCompactedCreateRequest(h *ProxyHan
 	lastResp := cloneHTTPResponseWithBody(resp, respBody)
 	if truncated || readErr != nil {
 		lastResp.Header.Del("Content-Length")
-		h.log.Debug("truncated initial upstream 413 response body for websocket compact fallback",
+		h.log.Debug("truncated initial upstream error response body for websocket compact fallback",
 			logger.F("status", resp.StatusCode),
 			logger.F("max_bytes", compactUpstreamErrorBodySize),
 			logger.Err(readErr),
@@ -2285,7 +2286,7 @@ func (s *responsesWebSocketSession) maybeRetryCompactedCreateRequest(h *ProxyHan
 	for attempt, keepTail := range keepTailSchedule {
 		compactedHistory, compaction, compacted, err := s.compactHistoryItemsWithKeepTail(h, ctx, request, originalHistory, keepTail, budget)
 		if err != nil {
-			h.log.Debug("responses websocket 413 compaction failed",
+			h.log.Debug("responses websocket replay compaction failed",
 				logger.Err(err),
 				logger.F("model", request.Model),
 				logger.F("previous_response_id", request.PreviousResponseID),
@@ -2313,13 +2314,14 @@ func (s *responsesWebSocketSession) maybeRetryCompactedCreateRequest(h *ProxyHan
 
 		retryResp, retryErr := s.postCreateRequestSegments(h, ctx, request, [][]json.RawMessage{compactedHistory, request.Input}, false, nil)
 		if retryErr != nil {
-			h.log.Debug("responses websocket 413 retry request failed", logger.F("keep_tail", keepTail), logger.Err(retryErr))
+			h.log.Debug("compacted responses websocket replay failed", logger.F("keep_tail", keepTail), logger.Err(retryErr))
 			return lastResp, nil
 		}
 		if retryResp == nil {
 			return lastResp, nil
 		}
-		if retryResp.StatusCode != http.StatusRequestEntityTooLarge {
+		retryResp, oversized = prepareResponsesReplayFallback(retryResp)
+		if !oversized {
 			if retryResp.StatusCode == http.StatusOK && metrics != nil {
 				metrics.pendingCompactedHistory = cloneRawMessages(compactedHistory)
 			}
@@ -2337,7 +2339,7 @@ func (s *responsesWebSocketSession) maybeRetryCompactedCreateRequest(h *ProxyHan
 		}
 
 		if attempt+1 < len(keepTailSchedule) {
-			h.log.Debug("responses websocket 413 retry still too large; reducing keep tail",
+			h.log.Debug("compacted responses websocket replay still too large; reducing keep tail",
 				logger.F("keep_tail", keepTail),
 				logger.F("next_keep_tail", keepTailSchedule[attempt+1]),
 				logger.F("tail_attempt", attempt+1),

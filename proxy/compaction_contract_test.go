@@ -830,6 +830,68 @@ func TestCompactionContract_HTTPProxyCheckpointPreservesOrdinaryUpstreamLineage(
 	}
 }
 
+const copilotContextWindowError = `{"error":{"message":"Your input exceeds the context window of this model. Please adjust your input and try again.","code":"invalid_request_body"}}`
+
+func TestHandleResponses_ContextWindowRecoveryGuards(t *testing.T) {
+	const replay = `[{"type":"message","role":"assistant","content":"earlier"},{"type":"message","role":"user","content":"latest"}]`
+	const userOnly = `[{"role":"user","content":"first"},{"role":"user","content":"latest"}]`
+	for _, tc := range []struct {
+		name, input, rejection string
+		wantCalls              int32
+		normalize              bool
+	}{
+		{"unrelated validation", replay, `{"error":{"code":"invalid_request_body","message":"context metadata exceeds the permitted length"}}`, 1, false},
+		{"conflicting code", replay, strings.Replace(copilotContextWindowError, "invalid_request_body", "invalid_turn_state", 1), 1, false},
+		{"progress", replay, `{"usage":{"output_tokens":1},"error":{"code":"context_length_exceeded"}}`, 1, false},
+		{"oversized body", replay, copilotContextWindowError + strings.Repeat(" ", upstreamErrorDetailMaxBodyBytes), 1, false},
+		{"user only", userOnly, copilotContextWindowError, 1, true},
+		{"no separable history", `[{"type":"function_call","call_id":"c","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"result"}]`, copilotContextWindowError, 1, true},
+		{"failed compaction", replay, `{"extra":1,"error":{"param":"input","message":"Your input exceeds the context window of this model.","code":"invalid_request_body"}}`, 2, true},
+		{"explicit context code", replay, `{"error":{"code":"context_length_exceeded","message":"too long"}}`, 2, false},
+		{"explicit prompt code", replay, `{"error":{"code":"model_max_prompt_tokens_exceeded"}}`, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, tc.rejection)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"status":"incomplete","output":[]}`)
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","stream":true,"input":`+tc.input+`}`))
+			w := httptest.NewRecorder()
+			h.HandleResponses(w, req)
+			want := tc.rejection
+			if tc.normalize {
+				want = strings.Replace(want, `"invalid_request_body"`, `"context_length_exceeded"`, 1)
+			}
+			if calls.Load() != tc.wantCalls || w.Code != http.StatusBadRequest || w.Body.String() != want {
+				t.Fatalf("calls=%d status=%d body=%.256s (%d bytes), want %d calls and original 400 with expected code", calls.Load(), w.Code, w.Body.Bytes(), w.Body.Len(), tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestHandleResponses_ContextWindowIncompleteRejection(t *testing.T) {
+	var calls atomic.Int32
+	h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Length", fmt.Sprint(len(copilotContextWindowError)+1))
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, copilotContextWindowError)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","input":[{"type":"message","role":"assistant","content":"earlier"},{"role":"user","content":"latest"}]}`))
+	w := httptest.NewRecorder()
+	h.HandleResponses(w, req)
+	if calls.Load() != 1 || w.Code != http.StatusBadRequest || w.Body.String() != copilotContextWindowError {
+		t.Fatalf("incomplete rejection: calls=%d status=%d body=%s", calls.Load(), w.Code, w.Body.String())
+	}
+}
+
 func TestCompactionContract_Responses413PreservesOriginalFailureWhenCompactionIsIncomplete(t *testing.T) {
 	const original413Body = `{"error":{"message":"ORIGINAL_413_SENTINEL","code":"payload_too_large"}}`
 
@@ -916,6 +978,36 @@ func TestCompactionContract_WebSocketResponseProcessedIsControlOnly(t *testing.T
 
 	if got := upstreamRequests.Load(); got != 2 {
 		t.Fatalf("expected response.processed not to create an upstream request, got %d", got)
+	}
+}
+
+func TestCompactionContract_WebSocketTriggerContextWindowErrorDoesNotRestartBudget(t *testing.T) {
+	var calls atomic.Int32
+	h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, copilotContextWindowError)
+	})
+	h.compactMaxAttempts = 1
+	h.responsesWS = ResponsesWebSocketConfig{DisableAutoCompact: true, AutoCompactKeepTail: 1}
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
+	defer func() { _ = conn.Close() }()
+	warmup := newResponsesWebSocketCreateRequest([]any{messageItemForContract("user", "first"), messageItemForContract("assistant", "answer")})
+	warmup["generate"] = false
+	if err := conn.WriteJSON(warmup); err != nil {
+		t.Fatal(err)
+	}
+	id := websocketResponseID(t, mustReadWebSocketJSON(t, conn))
+	_ = mustReadWebSocketJSON(t, conn)
+	compact := newResponsesWebSocketCreateRequest([]any{map[string]any{"type": "compaction_trigger"}})
+	compact["previous_response_id"] = id
+	if err := conn.WriteJSON(compact); err != nil {
+		t.Fatal(err)
+	}
+	frame := mustReadWebSocketJSONSkipMetadata(t, conn)
+	if frame["type"] != "error" || frame["status_code"] != float64(http.StatusBadRequest) || calls.Load() != 1 {
+		t.Fatalf("expected one failed compaction, got %d upstream calls and frame %v", calls.Load(), frame)
 	}
 }
 
