@@ -1881,7 +1881,7 @@ func TestChatStreamOptionsRetryEligibility(t *testing.T) {
 func TestChatStreamOptionsInspectionBoundsAndPreservesBody(t *testing.T) {
 	const rejection = `{"error":{"param":"messages","message":"too long"}}`
 	stalled := newBlockingRetryBodyReadCloserWithBody(rejection)
-	defer stalled.Close()
+	defer func() { _ = stalled.Close() }()
 	resp := &http.Response{Body: stalled}
 	result := make(chan bool, 1)
 	go func() { result <- peekStreamOptionsRejection(resp) }()
@@ -1914,8 +1914,8 @@ func TestChatStreamOptionsInspectionBoundsAndPreservesBody(t *testing.T) {
 
 func TestChatStreamOptionsSlowRejectionPreservesBody(t *testing.T) {
 	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
 	resp := &http.Response{Body: reader}
 	const prefix = `{"error":{"message":"`
 	const suffix = `unknown field"}}`

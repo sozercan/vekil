@@ -820,7 +820,7 @@
       byOperation.get(a.operation_id).push(a);
     });
     byOperation.forEach(function (attempts) {
-      attempts.sort(function (a, b) { return a.sequence - b.sequence; });
+      attempts.reverse();
     });
     function failedRequest(r) {
       var attempts = byOperation.get(r.operation_id);
