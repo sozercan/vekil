@@ -2889,6 +2889,8 @@ func (h *ProxyHandler) postResponsesWithFallbackHeaders(ctx context.Context, bod
 	return resp, err
 }
 
+type incompleteResponsesErrorBody struct{ io.ReadCloser }
+
 func (h *ProxyHandler) maybeRetryResponsesWithoutUnverifiableEncryptedContent(ctx context.Context, bodyBytes []byte, extraHeaders http.Header, resp *http.Response) (*http.Response, error) {
 	if resp == nil || resp.StatusCode != http.StatusBadRequest {
 		return resp, nil
@@ -2901,6 +2903,7 @@ func (h *ProxyHandler) maybeRetryResponsesWithoutUnverifiableEncryptedContent(ct
 			respBodyPrefix = respBodyPrefix[:compactUpstreamErrorBodySize]
 		}
 		cloned := cloneHTTPResponseWithBody(resp, respBodyPrefix)
+		cloned.Body = incompleteResponsesErrorBody{cloned.Body}
 		cloned.Header.Del("Content-Length")
 		return cloned, nil
 	}
@@ -3218,14 +3221,64 @@ func applyResolvedCompactModel(bodyBytes []byte, budget *compactBudget) []byte {
 	return sanitizeResponsesModelFallbackBody(rewritten)
 }
 
+func prepareResponsesReplayFallback(resp *http.Response) (*http.Response, bool) {
+	if resp == nil {
+		return nil, false
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		return resp, resp.StatusCode == http.StatusRequestEntityTooLarge
+	}
+	_, incomplete := resp.Body.(incompleteResponsesErrorBody)
+	if incomplete || resp.Body == nil || resp.ContentLength > upstreamErrorDetailMaxBodyBytes {
+		return resp, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, upstreamErrorDetailMaxBodyBytes+1))
+	if err != nil || len(body) > upstreamErrorDetailMaxBodyBytes {
+		resp.Body = &routeRejectionPrefixBody{ReadCloser: resp.Body, prefix: bytes.NewReader(body), readErr: err}
+		return resp, false
+	}
+	_ = resp.Body.Close()
+	rejection, oversized := responsesContextWindowRejection(body)
+	cloned := cloneHTTPResponseWithBody(resp, rejection)
+	if len(rejection) != len(body) {
+		cloned.Header.Del("Content-Length")
+	}
+	return cloned, oversized
+}
+
+func responsesContextWindowRejection(body []byte) ([]byte, bool) {
+	start, end, found, ok := uniqueRawJSONObjectField(body, 0, len(body), "error")
+	if !ok || !found || !routeResponseBodyAllowsReplay(body) {
+		return body, false
+	}
+	codeStart, codeEnd, found, ok := uniqueRawJSONObjectField(body, start, end, "code")
+	if !ok || !found {
+		return body, false
+	}
+	code := rawJSONString(body[codeStart:codeEnd])
+	if !strings.EqualFold(code, "invalid_request_body") {
+		return body, isResponsesPromptLimitCode(code)
+	}
+	msgStart, msgEnd, found, ok := uniqueRawJSONObjectField(body, start, end, "message")
+	if !ok || !found {
+		return body, false
+	}
+	firstSentence, _, _ := strings.Cut(rawJSONString(body[msgStart:msgEnd]), ".")
+	if !strings.EqualFold(firstSentence, "Your input exceeds the context window of this model") {
+		return body, false
+	}
+	return slices.Replace(body, codeStart, codeEnd, []byte(`"context_length_exceeded"`)...), true
+}
+
 func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx context.Context, bodyBytes []byte, extraHeaders, upstreamHeaders http.Header, resp *http.Response) (*http.Response, error) {
-	if resp == nil || resp.StatusCode != http.StatusRequestEntityTooLarge {
+	resp, oversized := prepareResponsesReplayFallback(resp)
+	if !oversized {
 		return resp, nil
 	}
 
 	var requestFields map[string]json.RawMessage
 	if err := json.Unmarshal(bodyBytes, &requestFields); err != nil {
-		h.log.Debug("responses 413 compaction skipped", logger.F("reason", "invalid_request_json"), logger.Err(err))
+		h.log.Debug("responses replay compaction skipped", logger.F("reason", "invalid_request_json"), logger.Err(err))
 		return resp, nil
 	}
 
@@ -3235,19 +3288,19 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 
 	var model string
 	if err := json.Unmarshal(requestFields["model"], &model); err != nil || strings.TrimSpace(model) == "" {
-		h.log.Debug("responses 413 compaction skipped", logger.F("reason", "missing_model"))
+		h.log.Debug("responses replay compaction skipped", logger.F("reason", "missing_model"))
 		return resp, nil
 	}
 	model = strings.TrimSpace(model)
 
 	var input []json.RawMessage
 	if err := json.Unmarshal(requestFields["input"], &input); err != nil {
-		h.log.Debug("responses 413 compaction skipped", logger.F("reason", "input_not_array"), logger.Err(err))
+		h.log.Debug("responses replay compaction skipped", logger.F("reason", "input_not_array"), logger.Err(err))
 		return resp, nil
 	}
 	additionalTools, history := partitionResponsesAdditionalToolsInputItems(input)
 	if !isLikelyResponsesReplay(history) {
-		h.log.Info("responses 413 compaction skipped",
+		h.log.Info("responses replay compaction skipped",
 			logger.F("reason", "not_replay_like"),
 			logger.F("input_items", len(input)),
 			logger.F("previous_response_id_present", previousResponseID != ""),
@@ -3257,13 +3310,13 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 
 	configuredKeepTail := h.responsesWebSocketConfig().AutoCompactKeepTail
 	if configuredKeepTail <= 0 {
-		h.log.Debug("responses 413 compaction skipped", logger.F("reason", "keep_tail_disabled"), logger.F("keep_tail", configuredKeepTail))
+		h.log.Debug("responses replay compaction skipped", logger.F("reason", "keep_tail_disabled"), logger.F("keep_tail", configuredKeepTail))
 		return resp, nil
 	}
 
 	keepTailSchedule := compactedResponsesRetryKeepTailSchedule(len(history), configuredKeepTail)
 	if len(keepTailSchedule) == 0 {
-		h.log.Debug("responses 413 compaction skipped", logger.F("reason", "not_enough_input_items"), logger.F("input_items", len(input)), logger.F("keep_tail", configuredKeepTail))
+		h.log.Debug("responses replay compaction skipped", logger.F("reason", "not_enough_input_items"), logger.F("input_items", len(input)), logger.F("keep_tail", configuredKeepTail))
 		return resp, nil
 	}
 
@@ -3284,17 +3337,20 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 	lastAlignedKeepTail := 0
 	for attempt, keepTail := range keepTailSchedule {
 		prefixLen := compactedResponsesAlignedPrefixLen(history, keepTail)
+		if prefixLen == 0 {
+			continue
+		}
 		alignedKeepTail := len(history) - prefixLen
 		lastAlignedKeepTail = alignedKeepTail
 		summary, err := h.compactResponsesInputWithBudget(ctx, model, history[:prefixLen], extraHeaders, budget)
 		if err != nil {
-			h.log.Debug("responses 413 compaction failed", logger.F("keep_tail", keepTail), logger.Err(err))
+			h.log.Debug("responses replay compaction failed", logger.F("keep_tail", keepTail), logger.Err(err))
 			return lastResp, nil
 		}
 
 		checkpoint, err := proxyCompactionContextRawMessage(summary)
 		if err != nil {
-			h.log.Debug("responses 413 compaction checkpoint build failed", logger.F("keep_tail", keepTail), logger.Err(err))
+			h.log.Debug("responses replay compaction checkpoint build failed", logger.F("keep_tail", keepTail), logger.Err(err))
 			return lastResp, nil
 		}
 
@@ -3305,18 +3361,19 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 
 		compactedInputRaw, err := json.Marshal(compactedInput)
 		if err != nil {
-			h.log.Debug("responses 413 compaction marshal failed", logger.F("keep_tail", keepTail), logger.Err(err))
+			h.log.Debug("responses replay compaction marshal failed", logger.F("keep_tail", keepTail), logger.Err(err))
 			return lastResp, nil
 		}
 		requestFields["input"] = compactedInputRaw
 
 		retryBody, err := json.Marshal(requestFields)
 		if err != nil {
-			h.log.Debug("responses 413 retry body marshal failed", logger.F("keep_tail", keepTail), logger.Err(err))
+			h.log.Debug("responses replay retry body marshal failed", logger.F("keep_tail", keepTail), logger.Err(err))
 			return lastResp, nil
 		}
 
 		fields := []logger.Field{
+			logger.F("status", lastResp.StatusCode),
 			logger.F("model", model),
 			logger.F("original_items", len(input)),
 			logger.F("compacted_items", len(compactedInput)),
@@ -3333,14 +3390,15 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 		} else {
 			fields = append(fields, logger.F("previous_response_id_present", false))
 		}
-		h.log.Info("retrying responses request with compacted history after 413", fields...)
+		h.log.Info("retrying responses request with compacted history", fields...)
 
 		retryResp, retryErr := h.postResponsesWithHeaders(withRouteAttemptKind(ctx, routeAttemptCompaction), retryBody, upstreamHeaders)
 		if retryErr != nil {
-			h.log.Debug("responses 413 retry request failed", logger.F("keep_tail", keepTail), logger.Err(retryErr))
+			h.log.Debug("compacted responses replay failed", logger.F("keep_tail", keepTail), logger.Err(retryErr))
 			return lastResp, nil
 		}
-		if retryResp.StatusCode != http.StatusRequestEntityTooLarge {
+		retryResp, oversized = prepareResponsesReplayFallback(retryResp)
+		if !oversized {
 			return retryResp, nil
 		}
 
@@ -3355,7 +3413,7 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 		}
 
 		if attempt+1 < len(keepTailSchedule) {
-			h.log.Debug("responses 413 retry still too large; reducing keep tail",
+			h.log.Debug("compacted responses replay still too large; reducing keep tail",
 				logger.F("keep_tail", keepTail),
 				logger.F("next_keep_tail", keepTailSchedule[attempt+1]),
 				logger.F("tail_attempt", attempt+1),
@@ -3369,7 +3427,7 @@ func (h *ProxyHandler) maybeRetryCompactedResponsesRequest(ctx, observeCtx conte
 		lastKeepTail = keepTailSchedule[len(keepTailSchedule)-1]
 	}
 	compactAttempts, compactMaxAttempts := budget.attemptsSnapshot()
-	h.log.Info("responses 413 fallback exhausted",
+	h.log.Info("responses replay fallback exhausted",
 		logger.F("model", model),
 		logger.F("input_items", len(input)),
 		logger.F("original_bytes", rawMessagesSize(input)),
@@ -3918,6 +3976,14 @@ func writeResponsesSSEData(w io.Writer, payload interface{}) {
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
 }
 
+func isResponsesPromptLimitCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "model_max_prompt_tokens_exceeded", "max_prompt_tokens_exceeded", "context_length_exceeded":
+		return true
+	}
+	return false
+}
+
 func isCompactPromptTooLargeError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusBadRequest {
 		return false
@@ -3933,8 +3999,7 @@ func isCompactPromptTooLargeError(statusCode int, body []byte) bool {
 		return false
 	}
 
-	switch strings.ToLower(strings.TrimSpace(envelope.Error.Code)) {
-	case "model_max_prompt_tokens_exceeded", "max_prompt_tokens_exceeded", "context_length_exceeded":
+	if isResponsesPromptLimitCode(envelope.Error.Code) {
 		return true
 	}
 

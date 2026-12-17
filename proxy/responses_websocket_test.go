@@ -3144,6 +3144,15 @@ func TestHandleResponsesWebSocket_Compacted413BodyCancellationPreservesStatus(t 
 }
 
 func TestHandleResponsesWebSocket_ReducesKeepTailWhenCompactedReplayStill413s(t *testing.T) {
+	testHandleResponsesWebSocketReducesReplayTail(t, http.StatusRequestEntityTooLarge, `{"error":{"message":"request too large","code":"payload_too_large"}}`)
+}
+
+func TestHandleResponsesWebSocket_ReducesKeepTailOnContextWindowError(t *testing.T) {
+	testHandleResponsesWebSocketReducesReplayTail(t, http.StatusBadRequest, copilotContextWindowError)
+}
+
+func testHandleResponsesWebSocketReducesReplayTail(t *testing.T, status int, rejection string) {
+	t.Helper()
 	var upstreamRequestsMu sync.Mutex
 	upstreamRequests := make([]map[string]interface{}, 0, 6)
 	var normalRequests atomic.Int32
@@ -3178,14 +3187,10 @@ func TestHandleResponsesWebSocket_ReducesKeepTailWhenCompactedReplayStill413s(t 
 			_, _ = fmt.Fprint(w, "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg-2\",\"content\":[{\"type\":\"output_text\",\"text\":\"second\"}]}}\n\n")
 			_, _ = fmt.Fprint(w, "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg-3\",\"content\":[{\"type\":\"output_text\",\"text\":\"third\"}]}}\n\n")
 			_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\",\"usage\":{\"input_tokens\":0,\"input_tokens_details\":null,\"output_tokens\":0,\"output_tokens_details\":null,\"total_tokens\":0}}}\n\n")
-		case 2:
+		case 2, 3:
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = fmt.Fprint(w, `{"error":{"message":"failed to parse request","code":"payload_too_large"}}`)
-		case 3:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = fmt.Fprint(w, `{"error":{"message":"compacted replay still too large","code":"payload_too_large"}}`)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, rejection)
 		case 4:
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-2\"}}\n\n")
@@ -3249,13 +3254,13 @@ func TestHandleResponsesWebSocket_ReducesKeepTailWhenCompactedReplayStill413s(t 
 	requests := snapshotResponsesWebSocketRequests(&upstreamRequestsMu, upstreamRequests)
 	for len(requests) < 6 {
 		if time.Now().After(deadline) {
-			t.Fatalf("expected 6 upstream requests (turn + 413 + compact + 413 + compact + retry), got %d", len(requests))
+			t.Fatalf("expected 6 upstream requests (turn + rejection + compact + rejection + compact + retry), got %d", len(requests))
 		}
 		time.Sleep(10 * time.Millisecond)
 		requests = snapshotResponsesWebSocketRequests(&upstreamRequestsMu, upstreamRequests)
 	}
 	if len(requests) != 6 {
-		t.Fatalf("expected exactly 6 upstream requests (turn + 413 + compact + 413 + compact + retry), got %d", len(requests))
+		t.Fatalf("expected exactly 6 upstream requests (turn + rejection + compact + rejection + compact + retry), got %d", len(requests))
 	}
 
 	initialReplayInput := upstreamInputItems(t, requests[1])

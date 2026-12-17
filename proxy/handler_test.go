@@ -5249,6 +5249,15 @@ func TestHandleResponses_Skips413CompactionForPureUserOnlyInput(t *testing.T) {
 }
 
 func TestHandleResponses_ReducesKeepTailWhenCompactedReplayStill413s(t *testing.T) {
+	testHandleResponsesReducesReplayTail(t, http.StatusRequestEntityTooLarge, `{"error":{"message":"request too large","code":"payload_too_large"}}`)
+}
+
+func TestHandleResponses_ReducesKeepTailOnContextWindowError(t *testing.T) {
+	testHandleResponsesReducesReplayTail(t, http.StatusBadRequest, copilotContextWindowError)
+}
+
+func testHandleResponsesReducesReplayTail(t *testing.T, status int, rejection string) {
+	t.Helper()
 	var upstreamRequestsMu sync.Mutex
 	upstreamRequests := make([]map[string]interface{}, 0, 5)
 	var normalRequests atomic.Int32
@@ -5277,14 +5286,10 @@ func TestHandleResponses_ReducesKeepTailWhenCompactedReplayStill413s(t *testing.
 		}
 
 		switch normalRequests.Add(1) {
-		case 1:
+		case 1, 2:
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = w.Write([]byte(`{"error":{"message":"failed to parse request","code":"payload_too_large"}}`))
-		case 2:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = w.Write([]byte(`{"error":{"message":"compacted replay still too large","code":"payload_too_large"}}`))
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, rejection)
 		case 3:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"resp-dynamic-tail-retried","object":"response","status":"completed"}`))
@@ -5334,7 +5339,7 @@ func TestHandleResponses_ReducesKeepTailWhenCompactedReplayStill413s(t *testing.
 	upstreamRequestsMu.Unlock()
 
 	if len(requests) != 5 {
-		t.Fatalf("expected 5 upstream requests (413 + compact + 413 + compact + retry), got %d", len(requests))
+		t.Fatalf("expected 5 upstream requests (rejection + compact + rejection + compact + retry), got %d", len(requests))
 	}
 
 	firstCompactionInput := upstreamInputItems(t, requests[1])
