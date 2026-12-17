@@ -37,7 +37,6 @@ type copilotQuotaProvider struct {
 }
 
 type copilotQuotaState struct {
-	source     [32]byte
 	observedAt time.Time
 	statusCode int
 	categories map[string]copilotQuotaSnapshot
@@ -45,6 +44,7 @@ type copilotQuotaState struct {
 
 type copilotQuotaCollector struct {
 	mu        sync.Mutex
+	source    [32]byte
 	providers map[string]*copilotQuotaState
 }
 
@@ -162,20 +162,22 @@ func copilotQuotaNumber(fields url.Values, key string) (float64, bool) {
 	return number, true
 }
 
+func (c *copilotQuotaCollector) syncSourceLocked(currentSource func() ([32]byte, bool)) bool {
+	current, known := currentSource()
+	if known && c.source != current {
+		c.source = current
+		clear(c.providers)
+	}
+	return known
+}
+
 func (c *copilotQuotaCollector) record(provider string, source [32]byte, currentSource func() ([32]byte, bool), statusCode int, now time.Time, snapshots map[string]copilotQuotaSnapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current, known := currentSource(); !known || current != source {
+	if !c.syncSourceLocked(currentSource) || c.source != source || len(snapshots) == 0 {
 		return
 	}
 	state := c.providers[provider]
-	if state != nil && state.source != source {
-		delete(c.providers, provider)
-		state = nil
-	}
-	if len(snapshots) == 0 {
-		return
-	}
 	if state == nil {
 		if c.providers == nil {
 			c.providers = make(map[string]*copilotQuotaState)
@@ -186,7 +188,6 @@ func (c *copilotQuotaCollector) record(provider string, source [32]byte, current
 		state = &copilotQuotaState{categories: make(map[string]copilotQuotaSnapshot)}
 		c.providers[provider] = state
 	}
-	state.source = source
 	state.observedAt = now
 	state.statusCode = statusCode
 	for category, snapshot := range snapshots {
@@ -197,17 +198,17 @@ func (c *copilotQuotaCollector) record(provider string, source [32]byte, current
 	}
 }
 
-func (c *copilotQuotaCollector) snapshot(current [32]byte, currentKnown bool) []copilotQuotaProvider {
+func (c *copilotQuotaCollector) snapshot(currentSource func() ([32]byte, bool)) []copilotQuotaProvider {
 	out := []copilotQuotaProvider{}
-	if c == nil || !currentKnown {
+	if c == nil {
 		return out
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.syncSourceLocked(currentSource) {
+		return out
+	}
 	for provider, state := range c.providers {
-		if state.source != current {
-			continue
-		}
 		entry := copilotQuotaProvider{
 			Provider:   provider,
 			ObservedAt: state.observedAt.Unix(),

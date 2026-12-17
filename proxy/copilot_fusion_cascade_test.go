@@ -451,10 +451,11 @@ func TestBoundCopilotFusionTextKeepsHeadAndTail(t *testing.T) {
 	}
 }
 
-func TestCopilotFusionCascadeRaisesSmallAnthropicLimitOnlyForResponsesSteps(t *testing.T) {
+func TestCopilotFusionCascadeClaudeCodeProbeRaisesLimitOnlyForResponsesSteps(t *testing.T) {
 	upstream, h := newCopilotFusionCascadeTest(t, `{"score":2,"rationale":"misses the retry path"}`)
 
-	recorder := serveCopilotFusionTestRequest(h.HandleAnthropicMessages, "/v1/messages", `{"model":"copilot-fusion-max","max_tokens":1,"stream":true,"messages":[{"role":"user","content":"design the outbox"}]}`)
+	recorder := httptest.NewRecorder()
+	h.HandleAnthropicMessages(recorder, claudeCodeProbeRequest("copilot-fusion-max"))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}

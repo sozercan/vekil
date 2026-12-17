@@ -134,8 +134,9 @@ Categories are the lowercased header suffix, such as `premium_interactions`,
 `chat`, and `completions`. An `entitlement` of `-1` means the category is
 unlimited. Fields the header omits or that fail to parse are left out. Only snapshots
 from the Copilot account Vekil is currently signed in with are reported:
-responses for a previous account are ignored, and its snapshots disappear as
-soon as the account changes. While the current account cannot be read, such as
+Vekil discards all retained snapshots when a stats read or Copilot response
+first observes an account change. Late responses from the previous account
+are ignored. While the current account cannot be read, such as
 during a token refresh, the array is empty. Credentials and account fingerprints are never exposed.
 
 ## AI insights (optional)

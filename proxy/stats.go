@@ -1649,7 +1649,7 @@ func (h *ProxyHandler) HandleStatsJSON(w http.ResponseWriter, r *http.Request) {
 	snap.StateBindings = (*stateBindingStore)(nil).dashboardStats()
 	snap.CopilotQuota = []copilotQuotaProvider{}
 	if h != nil && h.stats != nil {
-		snap.CopilotQuota = h.stats.copilotQuota.snapshot(h.auth.CurrentSourceFingerprint())
+		snap.CopilotQuota = h.stats.copilotQuota.snapshot(h.auth.CurrentSourceFingerprint)
 	}
 	if h != nil {
 		snap.StateBindings = h.stateBindings.dashboardStats()

@@ -2367,8 +2367,22 @@ func translateOpenAIToAnthropicForRequest(resp *models.OpenAIResponse, req *mode
 	return translated
 }
 
-func anthropicMaxTokensBelowResponsesMinimum(maxTokens *int) bool {
-	return maxTokens != nil && *maxTokens > 0 && *maxTokens < responsesChatMinimumOutputTokens
+func isClaudeCodeModelProbe(userAgent string, req *models.AnthropicRequest) bool {
+	if req.MaxTokens == nil || *req.MaxTokens != 1 || req.Stream || !strings.HasPrefix(userAgent, "claude-cli/") {
+		return false
+	}
+	if len(req.Messages) != 1 || req.Messages[0].Role != "user" || len(req.System) != 0 ||
+		len(req.Tools) != 0 || req.ToolChoice != nil || req.Thinking != nil || req.OutputConfig != nil ||
+		len(req.StopSequences) != 0 || req.Temperature != nil || req.TopP != nil || req.TopK != nil {
+		return false
+	}
+	var blocks []models.ContentBlock
+	if json.Unmarshal(req.Messages[0].Content, &blocks) != nil || len(blocks) != 1 {
+		return false
+	}
+	block := blocks[0]
+	return block.Type == "text" && derefString(block.Text) == "Hi" &&
+		!rawJSONIsNullOrEmpty(block.CacheControl) && validateNativeChatCacheControl(block.CacheControl) == nil
 }
 
 func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
@@ -2482,7 +2496,7 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 
 	scope := chatToolExecutionScopeFromHeaders(r.Header)
 	responsesMinimumOutputTokens := 0
-	if anthropicMaxTokensBelowResponsesMinimum(req.MaxTokens) {
+	if isClaudeCodeModelProbe(r.UserAgent(), &req) {
 		responsesMinimumOutputTokens = responsesChatMinimumOutputTokens
 	}
 	oaiBody, mode, err := prepareAnthropicChatCompletionsRequestWithModelOverride(&req, providerModel)

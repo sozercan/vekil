@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/sozercan/vekil/models"
@@ -128,11 +129,7 @@ func requireResponsesFormatStrict(t *testing.T, body []byte, want bool) {
 	if !ok {
 		t.Fatalf("Responses text.format = %v, want explicit strict boolean", request.Text.Format)
 	}
-	var got bool
-	if err := json.Unmarshal(rawStrict, &got); err != nil {
-		t.Fatalf("Responses text.format.strict = %s, want boolean", rawStrict)
-	}
-	if got != want {
-		t.Fatalf("Responses text.format.strict = %v, want %v", got, want)
+	if string(rawStrict) != strconv.FormatBool(want) {
+		t.Fatalf("Responses text.format.strict = %s, want %v", rawStrict, want)
 	}
 }

@@ -102,7 +102,7 @@ func TestCopilotQuotaCollectorClearsSnapshotsOnSourceChange(t *testing.T) {
 		"X-Quota-Snapshot-Premium_interactions": {"rem=0"},
 	}))
 
-	snapshot := collector.snapshot(sha256.Sum256([]byte("second")), true)
+	snapshot := collector.snapshot(currentIs(second))
 	if len(snapshot) != 1 || len(snapshot[0].Snapshots) != 1 {
 		t.Fatalf("snapshot = %#v, want only the new source's category", snapshot)
 	}
@@ -132,14 +132,15 @@ func TestCopilotQuotaCollectorDropsSnapshotsWhenANewSourceSendsNone(t *testing.T
 		"X-Quota-Snapshot-Premium_interactions": {livePremiumQuotaSnapshot},
 	}))
 	collector.record("copilot", first, currentIs(first), http.StatusOK, now, nil)
-	if got := collector.snapshot(first, false); len(got) != 0 {
+	if got := collector.snapshot(func() ([32]byte, bool) { return [32]byte{}, false }); len(got) != 0 {
 		t.Fatalf("snapshot = %#v, want nothing while the current source is unknown", got)
 	}
-	if got := collector.snapshot(first, true); len(got) != 1 {
+	if got := collector.snapshot(currentIs(first)); len(got) != 1 {
 		t.Fatalf("snapshot = %#v, want the same source's quota kept", got)
 	}
-	collector.record("copilot", sha256.Sum256([]byte("second")), currentIs(sha256.Sum256([]byte("second"))), http.StatusOK, now, nil)
-	if got := collector.snapshot(first, true); len(got) != 0 {
+	second := sha256.Sum256([]byte("second"))
+	collector.record("other-provider", second, currentIs(second), http.StatusOK, now, nil)
+	if got := collector.snapshot(currentIs(first)); len(got) != 0 {
 		t.Fatalf("snapshot = %#v, want the previous source's quota dropped", got)
 	}
 }
@@ -156,7 +157,7 @@ func TestCopilotQuotaCollectorRevalidatesTheSourceWhileRecording(t *testing.T) {
 	collector.record("copilot", second, currentIs(second), http.StatusOK, now, premium)
 	collector.record("copilot", first, currentIs(second), http.StatusOK, now, premium)
 	collector.record("copilot", second, func() ([32]byte, bool) { return [32]byte{}, false }, http.StatusOK, now, nil)
-	if got := collector.snapshot(second, true); len(got) != 1 || len(got[0].Snapshots) != 1 {
+	if got := collector.snapshot(currentIs(second)); len(got) != 1 || len(got[0].Snapshots) != 1 {
 		t.Fatalf("snapshot = %#v, want the current source's quota kept", got)
 	}
 }
@@ -198,6 +199,11 @@ func TestCopilotQuotaFollowsTheCurrentCopilotAccount(t *testing.T) {
 	if got := remaining(); len(got) != 0 {
 		t.Fatalf("remaining after the switch with no response from account B = %v, want none", got)
 	}
+	h.auth = auth.NewTestAuthenticator("account-a")
+	if got := remaining(); len(got) != 0 {
+		t.Fatalf("remaining after switching back without a fresh observation = %v, want none", got)
+	}
+	h.auth = auth.NewTestAuthenticator("account-b")
 	observe("account-a", "79")
 	if got := remaining(); len(got) != 0 {
 		t.Fatalf("remaining after a late account A response = %v, want none", got)
@@ -216,7 +222,7 @@ func TestCopilotQuotaCollectorBoundsProviders(t *testing.T) {
 	for i := 0; i < copilotQuotaMaxProviders+3; i++ {
 		collector.record("provider-"+string(rune('a'+i)), source, currentIs(source), http.StatusOK, time.Unix(0, 0), snapshots)
 	}
-	if got := len(collector.snapshot(source, true)); got != copilotQuotaMaxProviders {
+	if got := len(collector.snapshot(currentIs(source))); got != copilotQuotaMaxProviders {
 		t.Fatalf("providers = %d, want %d", got, copilotQuotaMaxProviders)
 	}
 }
