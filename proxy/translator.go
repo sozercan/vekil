@@ -192,7 +192,7 @@ func validateAnthropicOutputConfigEffortFast(body []byte) (error, bool) {
 		if done {
 			break
 		}
-		if !rawJSONKeyEqual(key, "output_config") {
+		if string(key) != "output_config" {
 			continue
 		}
 		if outputConfigSeen {
@@ -222,7 +222,7 @@ func validateAnthropicOutputConfigEffortFast(body []byte) (error, bool) {
 		if done {
 			break
 		}
-		if !rawJSONKeyEqual(key, "effort") {
+		if string(key) != "effort" {
 			continue
 		}
 		if effortSeen {
@@ -235,7 +235,7 @@ func validateAnthropicOutputConfigEffortFast(body []byte) (error, bool) {
 		return nil, true
 	}
 
-	contentStart, contentEnd, valueEnd, escaped, stringOK := scanStrictRawJSONString(rawEffort, 0)
+	contentStart, contentEnd, valueEnd, escaped, stringOK := scanRawJSONString(rawEffort, 0)
 	if !stringOK || valueEnd != len(rawEffort) {
 		return fmt.Errorf("output_config.effort must be a non-empty string"), true
 	}

@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -23,11 +24,9 @@ func TestInspectOpenAIChatRequestFastStrictJSON(t *testing.T) {
 			if !ok {
 				t.Fatal("strict inspection unexpectedly fell back")
 			}
-			validated, ok := inspectOpenAIChatRequestFastValidated([]byte(body))
-			if !ok {
-				t.Fatal("validated inspection unexpectedly fell back")
-			}
-			if strict.message != validated.message || strict.param != validated.param || strict.invalid != validated.invalid ||
+			validated := inspectOpenAIChatRequestWithJSON([]byte(body))
+			validated.mode = parseOpenAIChatCompletionsModeWithJSON([]byte(body))
+			if !reflect.DeepEqual(strict.validationErr, validated.validationErr) ||
 				strict.mode != validated.mode || !bytes.Equal(strict.modelRaw, validated.modelRaw) {
 				t.Fatalf("strict inspection = %+v, validated = %+v", strict, validated)
 			}
@@ -82,9 +81,6 @@ func TestInspectOpenAIChatRequestFastStrictJSON(t *testing.T) {
 func TestRawJSONStringScannersRejectInvalidUTF8(t *testing.T) {
 	rawString := []byte{'"', 0xff, '"'}
 	if _, _, _, _, ok := scanRawJSONString(rawString, 0); ok {
-		t.Fatal("non-strict string scanner accepted invalid UTF-8")
-	}
-	if _, _, _, _, ok := scanStrictRawJSONString(rawString, 0); ok {
 		t.Fatal("strict string scanner accepted invalid UTF-8")
 	}
 
@@ -119,11 +115,9 @@ func FuzzInspectOpenAIChatRequestFastStrictJSON(f *testing.F) {
 		if !json.Valid(body) {
 			t.Fatalf("strict inspection accepted invalid JSON: %q", body)
 		}
-		validated, validatedOK := inspectOpenAIChatRequestFastValidated(body)
-		if !validatedOK {
-			t.Fatalf("strict inspection accepted input rejected by validated scanner: %q", body)
-		}
-		if strict.message != validated.message || strict.param != validated.param || strict.invalid != validated.invalid ||
+		validated := inspectOpenAIChatRequestWithJSON(body)
+		validated.mode = parseOpenAIChatCompletionsModeWithJSON(body)
+		if !reflect.DeepEqual(strict.validationErr, validated.validationErr) ||
 			strict.mode != validated.mode || !bytes.Equal(strict.modelRaw, validated.modelRaw) {
 			t.Fatalf("strict inspection = %+v, validated = %+v for %q", strict, validated, body)
 		}
@@ -210,7 +204,11 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 			body:           `{"id":"chat-1","object":"chat.completion","created":1,"model":"upstream-model","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"tool_calls","tool_calls":[]}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`,
 		},
 		{
-			name:           "usage details fall back",
+			name:           "typed usage details",
+			wantOK:         true,
+			wantPrompt:     1,
+			wantCompletion: 2,
+			wantTotal:      3,
 			requestedModel: "public-model",
 			body:           `{"id":"chat-1","object":"chat.completion","created":1,"model":"upstream-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":1}}}`,
 		},
@@ -277,7 +275,7 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			usage, ok := inspectCanonicalOpenAIChatCompletionResponseFast([]byte(tt.body), tt.requestedModel)
+			usage, ok := inspectCanonicalOpenAIChatCompletionResponse([]byte(tt.body), tt.requestedModel)
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %t, want %t", ok, tt.wantOK)
 			}
@@ -287,9 +285,9 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 			if !json.Valid([]byte(tt.body)) {
 				t.Fatal("strict response inspection accepted invalid JSON")
 			}
-			validatedUsage, validatedOK := inspectCanonicalOpenAIChatCompletionResponseFastValidated([]byte(tt.body), tt.requestedModel)
-			if !validatedOK || validatedUsage != usage {
-				t.Fatalf("strict usage = %+v, validated usage = %+v, ok = %t", usage, validatedUsage, validatedOK)
+			typedUsage := sniffOpenAIUsage([]byte(tt.body))
+			if !reflect.DeepEqual(typedUsage, &usage) {
+				t.Fatalf("strict usage = %+v, typed usage = %+v", usage, typedUsage)
 			}
 			if usage.PromptTokens != tt.wantPrompt || usage.CompletionTokens != tt.wantCompletion || usage.TotalTokens != tt.wantTotal {
 				t.Fatalf("usage = %+v, want prompt=%d completion=%d total=%d", usage, tt.wantPrompt, tt.wantCompletion, tt.wantTotal)
@@ -364,16 +362,16 @@ func FuzzInspectCanonicalOpenAIChatCompletionResponseFastStrictJSON(f *testing.F
 	}
 
 	f.Fuzz(func(t *testing.T, body []byte) {
-		usage, ok := inspectCanonicalOpenAIChatCompletionResponseFast(body, "public-model")
+		usage, ok := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model")
 		if !ok {
 			return
 		}
 		if !json.Valid(body) {
 			t.Fatalf("strict response inspection accepted invalid JSON: %q", body)
 		}
-		validatedUsage, validatedOK := inspectCanonicalOpenAIChatCompletionResponseFastValidated(body, "public-model")
-		if !validatedOK || validatedUsage != usage {
-			t.Fatalf("strict usage = %+v, validated usage = %+v, ok = %t for %q", usage, validatedUsage, validatedOK, body)
+		typedUsage := sniffOpenAIUsage(body)
+		if !reflect.DeepEqual(typedUsage, &usage) {
+			t.Fatalf("strict usage = %+v, typed usage = %+v for %q", usage, typedUsage, body)
 		}
 	})
 }

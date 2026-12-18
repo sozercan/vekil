@@ -296,16 +296,6 @@ func LoadProvidersConfigFileContext(ctx context.Context, path string) (Providers
 	return validated.config, nil
 }
 
-func sniffProvidersConfigSchemaVersionYAML(body []byte) int {
-	var header struct {
-		SchemaVersion int `yaml:"schema_version"`
-	}
-	if yaml.Unmarshal(body, &header) != nil {
-		return 0
-	}
-	return header.SchemaVersion
-}
-
 func ResolveStaticProviderModel(cfg ProvidersConfig, modelID string) (ProviderModelConfig, bool, error) {
 	modelID = strings.TrimSpace(modelID)
 	if modelID == "" {
@@ -444,67 +434,87 @@ func decodeProvidersConfigFile(path string, body []byte, cfg *ProvidersConfig) e
 
 	switch providersConfigSourceExtension(path) {
 	case ".yaml", ".yml":
-		allowMergeKeys := !providersConfigSchemaUsesStrictDecoding(sniffProvidersConfigSchemaVersionYAML(body))
-		if err := rejectDuplicateYAMLMappingKeys(body, allowMergeKeys); err != nil {
+		if err := decodeYAMLProvidersConfig(body, cfg); err != nil {
 			return fmt.Errorf("decode providers config %q as YAML: %w", displayPath, err)
 		}
-		if !allowMergeKeys {
-			if err := validateYAMLConfigFieldPaths(body); err != nil {
-				return fmt.Errorf("decode providers config %q as YAML: %w", displayPath, err)
-			}
-		}
-		decoder := yaml.NewDecoder(bytes.NewReader(body))
-		decoder.KnownFields(true)
-		if err := decoder.Decode(cfg); err != nil {
-			return fmt.Errorf("decode providers config %q as YAML: %w", displayPath, err)
-		}
-		var extra interface{}
-		if err := decoder.Decode(&extra); err != io.EOF {
-			if err != nil {
-				return fmt.Errorf("decode providers config %q as YAML: trailing document: %w", displayPath, err)
-			}
-			return fmt.Errorf("decode providers config %q as YAML: more than one YAML document", displayPath)
-		}
-		present, err := yamlTopLevelConfigFields(body)
-		if err != nil {
-			return fmt.Errorf("decode providers config %q as YAML: %w", displayPath, err)
-		}
-		cfg.schemaVersionSet = present["schema_version"]
-		cfg.modelRoutesSet = present["model_routes"]
-		cfg.policyProfilesSet = present["policy_profiles"]
-		cfg.stateBindingsSet = present["state_bindings"]
-		cfg.conversationMigrationSet = present["conversation_migration"]
-		markYAMLProvidersConfigFieldPresence(body, cfg)
 	default:
-		if err := rejectDuplicateJSONMappingKeys(body); err != nil {
+		if err := decodeJSONProvidersConfig(body, cfg); err != nil {
 			return fmt.Errorf("decode providers config %q as JSON: %w", displayPath, err)
 		}
-		if err := validateJSONConfigFieldPaths(body); err != nil {
-			return fmt.Errorf("decode providers config %q as JSON: %w", displayPath, err)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(cfg); err != nil {
-			return fmt.Errorf("decode providers config %q as JSON: %w", displayPath, err)
-		}
-		var extra interface{}
-		if err := decoder.Decode(&extra); err != io.EOF {
-			if err != nil {
-				return fmt.Errorf("decode providers config %q as JSON: trailing value: %w", displayPath, err)
-			}
-			return fmt.Errorf("decode providers config %q as JSON: more than one JSON value", displayPath)
-		}
-		present, err := jsonTopLevelConfigFields(body)
-		if err != nil {
-			return fmt.Errorf("decode providers config %q as JSON: %w", displayPath, err)
-		}
-		cfg.schemaVersionSet = present["schema_version"]
-		cfg.modelRoutesSet = present["model_routes"]
-		cfg.policyProfilesSet = present["policy_profiles"]
-		cfg.stateBindingsSet = present["state_bindings"]
-		cfg.conversationMigrationSet = present["conversation_migration"]
-		markJSONProvidersConfigFieldPresence(body, cfg)
 	}
+	return nil
+}
+
+func decodeYAMLProvidersConfig(body []byte, cfg *ProvidersConfig) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		return err
+	}
+	if len(doc.Content) == 0 {
+		return io.EOF
+	}
+	node := doc.Content[0]
+	var header struct {
+		SchemaVersion int `yaml:"schema_version"`
+	}
+	strict := node.Decode(&header) == nil && providersConfigSchemaUsesStrictDecoding(header.SchemaVersion)
+	if err := scanYAMLNodeForDuplicateKeys(node, "", make(map[*yaml.Node]bool), !strict); err != nil {
+		return err
+	}
+	root := yamlConfigValue{node}.object()
+	if strict {
+		if err := providerConfigSchema.validate(root, ""); err != nil {
+			return err
+		}
+		if migration := yamlDereferenceAlias(yamlMappingValue(node, "conversation_migration")); migration != nil && migration.Kind == yaml.MappingNode {
+			if err := validateYAMLConversationMigrationFieldTypes(migration); err != nil {
+				return err
+			}
+		}
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(body))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil {
+		return err
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return fmt.Errorf("trailing document: %w", err)
+		}
+		return fmt.Errorf("more than one YAML document")
+	}
+	if root == nil {
+		return fmt.Errorf("top-level provider configuration must be a YAML mapping")
+	}
+	root.markPresence(cfg)
+	return nil
+}
+
+func decodeJSONProvidersConfig(body []byte, cfg *ProvidersConfig) error {
+	if err := rejectDuplicateJSONMappingKeys(body); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	root := jsonConfigValue(bytes.TrimSpace(body)).object()
+	if err := providerConfigSchema.validate(root, ""); err != nil {
+		return err
+	}
+	if err := decoder.Decode(cfg); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return fmt.Errorf("trailing value: %w", err)
+		}
+		return fmt.Errorf("more than one JSON value")
+	}
+	if root == nil {
+		return fmt.Errorf("top-level provider configuration must be a JSON object")
+	}
+	root.markPresence(cfg)
 	return nil
 }
 

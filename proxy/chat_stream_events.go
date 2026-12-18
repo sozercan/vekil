@@ -23,20 +23,19 @@ var (
 	errChatStreamClientWriteFailed  = errors.New("writing chat stream to client failed")
 )
 
-type chatStreamEventKind uint8
+type chatStreamControl interface {
+	terminatesChatStream() bool
+}
 
-const (
-	chatStreamEventChunk chatStreamEventKind = iota + 1
-	chatStreamEventSuccess
-	chatStreamEventError
-	chatStreamEventCarriedReasoning
-)
+type chatStreamSuccess struct{}
+
+func (chatStreamSuccess) terminatesChatStream() bool   { return true }
+func (*chatExecutionError) terminatesChatStream() bool { return true }
+func (carriedTurn) terminatesChatStream() bool         { return false }
 
 type chatStreamEvent struct {
-	kind             chatStreamEventKind
-	chunk            models.OpenAIStreamChunk
-	streamErr        *chatStreamError
-	carriedReasoning carriedTurn
+	chunk   models.OpenAIStreamChunk
+	control chatStreamControl
 }
 
 type chatStreamError = chatExecutionError
@@ -96,28 +95,28 @@ func newChatStreamEventPipe(parent context.Context) (*chatStreamEventWriter, *ch
 }
 
 func (w *chatStreamEventWriter) sendChunk(chunk models.OpenAIStreamChunk) error {
-	return w.send(chatStreamEvent{kind: chatStreamEventChunk, chunk: chunk}, false)
+	return w.send(chatStreamEvent{chunk: chunk})
 }
 
 func (w *chatStreamEventWriter) sendCarriedReasoning(turn carriedTurn) error {
 	if !turn.present() {
 		return nil
 	}
-	return w.send(chatStreamEvent{kind: chatStreamEventCarriedReasoning, carriedReasoning: turn}, false)
+	return w.send(chatStreamEvent{control: turn})
 }
 
 func (w *chatStreamEventWriter) succeed() error {
-	return w.send(chatStreamEvent{kind: chatStreamEventSuccess}, true)
+	return w.send(chatStreamEvent{control: chatStreamSuccess{}})
 }
 
 func (w *chatStreamEventWriter) fail(streamErr *chatStreamError) error {
 	if streamErr == nil {
 		streamErr = &chatStreamError{StatusCode: http.StatusBadGateway}
 	}
-	return w.send(chatStreamEvent{kind: chatStreamEventError, streamErr: streamErr}, true)
+	return w.send(chatStreamEvent{control: streamErr})
 }
 
-func (w *chatStreamEventWriter) send(event chatStreamEvent, terminal bool) error {
+func (w *chatStreamEventWriter) send(event chatStreamEvent) error {
 	if w == nil {
 		return errChatStreamTerminated
 	}
@@ -127,21 +126,16 @@ func (w *chatStreamEventWriter) send(event chatStreamEvent, terminal bool) error
 	if w.terminated {
 		return errChatStreamTerminated
 	}
-	if terminal {
-		w.terminated = true
-	}
+	w.terminated = event.control != nil && event.control.terminatesChatStream()
 
 	select {
 	case w.events <- event:
-		if terminal {
+		if w.terminated {
 			close(w.events)
 		}
 		return nil
 	case <-w.ctx.Done():
-		if cause := context.Cause(w.ctx); cause != nil {
-			return cause
-		}
-		return w.ctx.Err()
+		return context.Cause(w.ctx)
 	}
 }
 
@@ -149,26 +143,21 @@ func (s *chatStreamEventStream) next() (chatStreamEvent, error) {
 	if s == nil {
 		return chatStreamEvent{}, errChatStreamMissingTermination
 	}
+	var event chatStreamEvent
+	var ok bool
 	select {
-	case event, ok := <-s.events:
-		if !ok {
-			return chatStreamEvent{}, errChatStreamMissingTermination
-		}
-		return event, nil
+	case event, ok = <-s.events:
 	default:
-	}
-	select {
-	case event, ok := <-s.events:
-		if !ok {
-			return chatStreamEvent{}, errChatStreamMissingTermination
+		select {
+		case event, ok = <-s.events:
+		case <-s.ctx.Done():
+			return chatStreamEvent{}, context.Cause(s.ctx)
 		}
-		return event, nil
-	case <-s.ctx.Done():
-		if cause := context.Cause(s.ctx); cause != nil {
-			return chatStreamEvent{}, cause
-		}
-		return chatStreamEvent{}, s.ctx.Err()
 	}
+	if !ok {
+		return chatStreamEvent{}, errChatStreamMissingTermination
+	}
+	return event, nil
 }
 
 func (s *chatStreamEventStream) stop(cause error) {
@@ -184,42 +173,31 @@ func (s *chatStreamEventStream) stop(cause error) {
 func consumeChatStreamEvents(stream *chatStreamEventStream, onChunk func(models.OpenAIStreamChunk) error,
 	onCarriedReasoning func(carriedTurn) error,
 ) (err error) {
-	defer func() {
-		if stream != nil {
-			stream.stop(err)
-		}
-	}()
-
+	defer func() { stream.stop(err) }()
 	for {
 		event, nextErr := stream.next()
 		if nextErr != nil {
 			return nextErr
 		}
-		switch event.kind {
-		case chatStreamEventChunk:
+		switch control := event.control.(type) {
+		case nil:
 			if onChunk != nil {
-				if err := onChunk(event.chunk); err != nil {
-					return err
-				}
+				err = onChunk(event.chunk)
 			}
-		case chatStreamEventSuccess:
-			return nil
-		case chatStreamEventCarriedReasoning:
-			if stream != nil {
-				stream.carriedReasoning = event.carriedReasoning
-			}
+		case carriedTurn:
+			stream.carriedReasoning = control
 			if onCarriedReasoning != nil {
-				if err := onCarriedReasoning(event.carriedReasoning); err != nil {
-					return err
-				}
+				err = onCarriedReasoning(control)
 			}
-		case chatStreamEventError:
-			if event.streamErr == nil {
-				return &chatStreamError{StatusCode: http.StatusBadGateway}
-			}
-			return event.streamErr
+		case chatStreamSuccess:
+			return nil
+		case *chatStreamError:
+			return control
 		default:
-			return fmt.Errorf("unknown chat stream event kind %d", event.kind)
+			return fmt.Errorf("unknown chat stream control %T", control)
+		}
+		if err != nil {
+			return err
 		}
 	}
 }
@@ -258,31 +236,36 @@ func addChatStreamChunkForToolCapture(aggregator *openAIResponseAggregator, chun
 	aggregator.addChunk(toolOnly)
 }
 
-func streamChatEventsToOpenAI(w http.ResponseWriter, stream *chatStreamEventStream, callbackOptions ...chatStreamEventCallbacks) error {
-	setChatStreamSSEHeaders(w)
-	callbacks := selectChatStreamEventCallbacks(callbackOptions)
+func (callbacks chatStreamEventCallbacks) consume(stream *chatStreamEventStream, write func(models.OpenAIStreamChunk) error, carry func(carriedTurn) error) (*openAIResponseAggregator, error) {
 	var aggregator *openAIResponseAggregator
 	if callbacks.OnFinal != nil {
 		aggregator = newOpenAIResponseAggregator()
 	}
-
 	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
 		if callbacks.OnCopilotUsage != nil && !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
 			callbacks.OnCopilotUsage(chunk.CopilotUsage)
 		}
-		if chunk.Usage != nil && callbacks.OnUsage != nil {
+		if callbacks.OnUsage != nil && chunk.Usage != nil {
 			callbacks.OnUsage(chunk.Usage)
 		}
-		if aggregator != nil {
-			addChatStreamChunkForToolCapture(aggregator, chunk)
-		}
+		addChatStreamChunkForToolCapture(aggregator, chunk)
+		return write(chunk)
+	}, carry)
+	return aggregator, err
+}
+
+func streamChatEventsToOpenAI(w http.ResponseWriter, stream *chatStreamEventStream, callbackOptions ...chatStreamEventCallbacks) error {
+	setChatStreamSSEHeaders(w)
+	callbacks := selectChatStreamEventCallbacks(callbackOptions)
+
+	aggregator, err := callbacks.consume(stream, func(chunk models.OpenAIStreamChunk) error {
 		if callbacks.DropUsage && chunk.Usage != nil && len(chunk.Choices) == 0 {
 			if rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
 				return nil
 			}
 			chunk.Usage = nil
 		}
-		if err := writeOpenAIChatSSEData(w, chunk); err != nil {
+		if err := writeChatStreamJSONFrame(w, "data: ", chunk); err != nil {
 			return errors.Join(errChatStreamClientWriteFailed, err)
 		}
 		return nil
@@ -311,11 +294,7 @@ func setChatStreamSSEHeaders(w http.ResponseWriter) {
 	w.Header().Del("Content-Length")
 }
 
-func writeOpenAIChatSSEData(w http.ResponseWriter, data interface{}) error {
-	return writeChatStreamJSONFrame(w, "data: ", data)
-}
-
-func writeChatStreamJSONFrame(w http.ResponseWriter, prefix string, data interface{}) error {
+func writeChatStreamJSONFrame[T models.OpenAIStreamChunk | openAIChatStreamErrorEnvelope](w http.ResponseWriter, prefix string, data T) error {
 	buf := bufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	defer bufPool.Put(buf)
@@ -386,9 +365,7 @@ func aggregatePolicyChatStreamEvents(stream *chatStreamEventStream) (*models.Ope
 
 func aggregateChatStreamEventsWithOptions(stream *chatStreamEventStream, options openAIResponseBuildOptions) (*models.OpenAIResponse, error) {
 	aggregator := newOpenAIResponseAggregatorWithOptions(options)
-	if err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
-		return aggregator.addChunkBounded(chunk)
-	}, nil); err != nil {
+	if err := consumeChatStreamEvents(stream, aggregator.addChunkBounded, nil); err != nil {
 		return nil, err
 	}
 	if options.rejectInvalidTextDeltas {
@@ -408,26 +385,13 @@ func streamChatEventsToAnthropic(
 ) error {
 	setChatStreamSSEHeaders(w)
 	callbacks := selectChatStreamEventCallbacks(callbackOptions)
-	var aggregator *openAIResponseAggregator
-	if callbacks.OnFinal != nil {
-		aggregator = newOpenAIResponseAggregator()
-	}
 	state := newAnthropicStreamState(w, model, requestID)
 	if !state.start() {
 		stream.stop(errChatStreamClientWriteFailed)
 		return errChatStreamClientWriteFailed
 	}
 
-	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
-		if callbacks.OnCopilotUsage != nil && !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
-			callbacks.OnCopilotUsage(chunk.CopilotUsage)
-		}
-		if chunk.Usage != nil && callbacks.OnUsage != nil {
-			callbacks.OnUsage(chunk.Usage)
-		}
-		if aggregator != nil {
-			addChatStreamChunkForToolCapture(aggregator, chunk)
-		}
+	aggregator, err := callbacks.consume(stream, func(chunk models.OpenAIStreamChunk) error {
 		if !state.consumeChunk(chunk) {
 			return errChatStreamClientWriteFailed
 		}
@@ -458,66 +422,34 @@ func streamChatEventsToAnthropic(
 
 func streamChatEventsToGemini(w http.ResponseWriter, stream *chatStreamEventStream, callbackOptions ...chatStreamEventCallbacks) error {
 	setChatStreamSSEHeaders(w)
-	keepAlive := startGeminiSSEKeepAliveWithFailureCallback(w, geminiSSEKeepAliveInterval, func() {
-		if stream != nil {
-			stream.stop(errChatStreamClientWriteFailed)
-		}
-	})
+	keepAlive := startGeminiSSEKeepAliveWithFailureCallback(w, geminiSSEKeepAliveInterval, func() { stream.stop(errChatStreamClientWriteFailed) })
 	defer keepAlive.Close()
-	w = keepAlive
 	callbacks := selectChatStreamEventCallbacks(callbackOptions)
-	var aggregator *openAIResponseAggregator
-	if callbacks.OnFinal != nil {
-		aggregator = newOpenAIResponseAggregator()
-	}
-	state := newGeminiStreamState(w)
+	state := newGeminiStreamState(keepAlive)
 	state.urlContext = callbacks.GeminiURLContext
 	state.commitHeaders()
 
-	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
-		if callbacks.OnCopilotUsage != nil && !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
-			callbacks.OnCopilotUsage(chunk.CopilotUsage)
-		}
-		if chunk.Usage != nil && callbacks.OnUsage != nil {
-			callbacks.OnUsage(chunk.Usage)
-		}
-		if aggregator != nil {
-			addChatStreamChunkForToolCapture(aggregator, chunk)
-		}
-		if state.consumeChunk(chunk) {
+	writeResult := func(ok bool) error {
+		if ok {
 			return nil
 		}
 		if state.upstreamProtocolError != nil {
-			return &chatStreamError{
-				StatusCode: http.StatusBadGateway,
-				Type:       "api_error",
-				Message:    state.upstreamProtocolError.Error(),
-			}
+			return &chatStreamError{StatusCode: http.StatusBadGateway, Type: "api_error", Message: state.upstreamProtocolError.Error()}
 		}
 		return errChatStreamClientWriteFailed
+	}
+	aggregator, err := callbacks.consume(stream, func(chunk models.OpenAIStreamChunk) error {
+		return writeResult(state.consumeChunk(chunk))
 	}, nil)
+	if err == nil {
+		err = writeResult(state.finish())
+	}
 	if err != nil {
 		var streamErr *chatStreamError
-		if errors.As(err, &streamErr) {
-			if !state.writeError(chatStreamErrorStatus(streamErr), chatStreamErrorMessage(streamErr)) {
-				return errors.Join(streamErr, errChatStreamClientWriteFailed)
-			}
+		if errors.As(err, &streamErr) && !state.writeError(chatStreamErrorStatus(streamErr), chatStreamErrorMessage(streamErr)) {
+			return errors.Join(streamErr, errChatStreamClientWriteFailed)
 		}
 		return err
-	}
-	if !state.finish() {
-		if state.upstreamProtocolError != nil {
-			streamErr := &chatStreamError{
-				StatusCode: http.StatusBadGateway,
-				Type:       "api_error",
-				Message:    state.upstreamProtocolError.Error(),
-			}
-			if !state.writeError(chatStreamErrorStatus(streamErr), chatStreamErrorMessage(streamErr)) {
-				return errors.Join(streamErr, errChatStreamClientWriteFailed)
-			}
-			return streamErr
-		}
-		return errChatStreamClientWriteFailed
 	}
 	if aggregator != nil {
 		callbacks.OnFinal(state.finalResponse(aggregator))

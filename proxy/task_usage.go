@@ -173,9 +173,9 @@ func (s *taskInferenceSend) finishResponse(resp *http.Response, sendErr error) {
 	state.observer.requireResponsesTerminal = true
 	state.observer.requireMessageStop = true
 	if !state.observer.streaming && state.observer.envelope != nil {
-		state.observer.envelope.fields = append(state.observer.envelope.fields, routeAttemptJSONField{name: "copilot_usage", maxBytes: 64 << 10})
+		state.observer.envelope.track("copilot_usage", 64<<10)
 		if state.nativeCount {
-			state.observer.envelope.fields = append(state.observer.envelope.fields, routeAttemptJSONField{name: "input_tokens", maxBytes: 32})
+			state.observer.envelope.track("input_tokens", 32)
 		}
 	}
 	if resp.Body == nil || resp.Body == http.NoBody {

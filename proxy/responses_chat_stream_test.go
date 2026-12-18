@@ -599,12 +599,14 @@ func TestResponsesChatStream_TrailingCarrierFollowsPrecommitChunks(t *testing.T)
 		if nextErr != nil {
 			t.Fatalf("stream.next() error = %v", nextErr)
 		}
-		switch event.kind {
-		case chatStreamEventChunk:
+		switch event.control.(type) {
+		case nil:
 			lastChunk = position
-		case chatStreamEventCarriedReasoning:
+		case carriedTurn:
 			carrier = position
-		case chatStreamEventSuccess:
+		case *chatStreamError:
+			t.Fatalf("unexpected stream failure: %v", event.control)
+		case chatStreamSuccess:
 			if lastChunk < 0 || carrier < 0 || carrier <= lastChunk {
 				t.Fatalf("event order last chunk=%d carrier=%d, want every precommit chunk before trailing carrier", lastChunk, carrier)
 			}
@@ -1097,7 +1099,7 @@ func TestResponsesChatStream_PrecommitTimeoutEmitsRoleAndCloseCleansUp(t *testin
 		t.Fatalf("precommit elapsed = %v", elapsed)
 	}
 	event, err := stream.next()
-	if err != nil || event.kind != chatStreamEventChunk || event.chunk.Choices[0].Delta.Role != "assistant" {
+	if err != nil || event.control != nil || event.chunk.Choices[0].Delta.Role != "assistant" {
 		t.Fatalf("first event = %#v, err = %v", event, err)
 	}
 	stream.stop(context.Canceled)
@@ -1820,11 +1822,11 @@ func TestResponsesChatStream_VisibleOrderAllowsUnfinishedNonvisibleItems(t *test
 			}
 			defer prefix.stop(context.Canceled)
 			role, err := prefix.next()
-			if err != nil || role.kind != chatStreamEventChunk || role.chunk.Choices[0].Delta.Role != "assistant" {
+			if err != nil || role.control != nil || role.chunk.Choices[0].Delta.Role != "assistant" {
 				t.Fatalf("role event = %#v, error = %v", role, err)
 			}
 			text, err := prefix.next()
-			if err != nil || text.kind != chatStreamEventChunk || streamChunkText(t, text.chunk) != "first " {
+			if err != nil || text.control != nil || streamChunkText(t, text.chunk) != "first " {
 				t.Fatalf("visible event = %#v, error = %v", text, err)
 			}
 			prefix.stop(context.Canceled)

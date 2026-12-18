@@ -30,11 +30,9 @@ type chatCompletionsMode struct {
 }
 
 type openAIChatRequestInspection struct {
-	modelRaw []byte
-	message  string
-	param    string
-	invalid  bool
-	mode     chatCompletionsMode
+	modelRaw      []byte
+	validationErr *chatExecutionError
+	mode          chatCompletionsMode
 }
 
 type chatCompletionsResponseHandlers struct {
@@ -1569,13 +1567,6 @@ func parseOpenAIChatCompletionsMode(body []byte) chatCompletionsMode {
 	return parseOpenAIChatCompletionsModeWithJSON(body)
 }
 
-func parseOpenAIChatCompletionsModeValidated(body []byte) chatCompletionsMode {
-	if mode, ok := parseOpenAIChatCompletionsModeFastValidated(body); ok {
-		return mode
-	}
-	return parseOpenAIChatCompletionsModeWithJSON(body)
-}
-
 func parseOpenAIChatCompletionsModeWithJSON(body []byte) chatCompletionsMode {
 	var partial struct {
 		Stream        *bool                 `json:"stream,omitempty"`
@@ -1585,7 +1576,7 @@ func parseOpenAIChatCompletionsModeWithJSON(body []byte) chatCompletionsMode {
 	_ = json.Unmarshal(body, &partial)
 
 	clientRequestedStream := partial.Stream != nil && *partial.Stream
-	requestHasTools := hasNonEmptyTools(partial.Tools)
+	requestHasTools := nonEmptyJSONArray(partial.Tools)
 	return chatCompletionsMode{
 		clientRequestedStream:      clientRequestedStream,
 		clientRequestedStreamUsage: clientRequestedStream && partial.StreamOptions != nil && partial.StreamOptions.IncludeUsage,
@@ -1595,54 +1586,8 @@ func parseOpenAIChatCompletionsModeWithJSON(body []byte) chatCompletionsMode {
 }
 
 func parseOpenAIChatCompletionsModeFast(body []byte) (chatCompletionsMode, bool) {
-	if !json.Valid(body) {
-		return chatCompletionsMode{}, false
-	}
-	return parseOpenAIChatCompletionsModeFastValidated(body)
-}
-
-func parseOpenAIChatCompletionsModeFastValidated(body []byte) (chatCompletionsMode, bool) {
-	object, ok := newRawJSONObjectScanner(body)
-	if !ok {
-		return chatCompletionsMode{}, false
-	}
-	var stream, streamOptions, tools []byte
-	var streamSeen, streamOptionsSeen, toolsSeen bool
-	for {
-		key, start, end, done, scanOK := object.next()
-		if !scanOK {
-			return chatCompletionsMode{}, false
-		}
-		if done {
-			break
-		}
-		switch {
-		case rawJSONKeyEqual(key, "stream"):
-			if streamSeen {
-				return chatCompletionsMode{}, false
-			}
-			streamSeen = true
-			stream = body[start:end]
-		case rawJSONKeyEqual(key, "stream_options"):
-			if streamOptionsSeen {
-				return chatCompletionsMode{}, false
-			}
-			streamOptionsSeen = true
-			streamOptions = body[start:end]
-		case rawJSONKeyEqual(key, "tools"):
-			if toolsSeen {
-				return chatCompletionsMode{}, false
-			}
-			toolsSeen = true
-			tools = body[start:end]
-		default:
-			if rawJSONKeyEqualFold(key, "stream") || rawJSONKeyEqualFold(key, "stream_options") || rawJSONKeyEqualFold(key, "tools") {
-				return chatCompletionsMode{}, false
-			}
-		}
-	}
-
-	return parseOpenAIChatCompletionsModeRaw(stream, streamOptions, tools)
+	inspection, ok := inspectOpenAIChatRequestFast(body)
+	return inspection.mode, ok
 }
 
 func parseOpenAIChatCompletionsModeRaw(stream, streamOptions, tools []byte) (chatCompletionsMode, bool) {
@@ -1656,10 +1601,7 @@ func parseOpenAIChatCompletionsModeRaw(stream, streamOptions, tools []byte) (cha
 			return chatCompletionsMode{}, false
 		}
 	}
-	requestHasTools := false
-	if len(tools) > 0 {
-		requestHasTools, _ = rawJSONHasNonEmptyArrayFast(tools)
-	}
+	requestHasTools := nonEmptyJSONArray(tools)
 	includeUsage := false
 	if clientRequestedStream && len(streamOptions) > 0 {
 		var streamOptionsOK bool
@@ -1681,20 +1623,7 @@ func inspectOpenAIChatRequestFast(body []byte) (openAIChatRequestInspection, boo
 	if !ok {
 		return openAIChatRequestInspection{}, false
 	}
-	return inspectOpenAIChatRequestFastWithScanner(body, &object)
-}
-
-func inspectOpenAIChatRequestFastValidated(body []byte) (openAIChatRequestInspection, bool) {
-	object, ok := newRawJSONObjectScanner(body)
-	if !ok {
-		return openAIChatRequestInspection{}, false
-	}
-	return inspectOpenAIChatRequestFastWithScanner(body, &object)
-}
-
-func inspectOpenAIChatRequestFastWithScanner(body []byte, object *rawJSONObjectScanner) (openAIChatRequestInspection, bool) {
 	var model, messages, toolChoice, tools, responseFormat, stream, streamOptions []byte
-	var streamSeen, streamOptionsSeen, toolsSeen bool
 	for {
 		key, start, end, done, scanOK := object.next()
 		if !scanOK {
@@ -1704,32 +1633,29 @@ func inspectOpenAIChatRequestFastWithScanner(body []byte, object *rawJSONObjectS
 			break
 		}
 		value := body[start:end]
-		switch {
-		case rawJSONKeyEqual(key, "model"):
+		switch string(key) {
+		case "model":
 			model = value
-		case rawJSONKeyEqual(key, "messages"):
+		case "messages":
 			messages = value
-		case rawJSONKeyEqual(key, "tool_choice"):
+		case "tool_choice":
 			toolChoice = value
-		case rawJSONKeyEqual(key, "tools"):
-			if toolsSeen {
+		case "tools":
+			if tools != nil {
 				return openAIChatRequestInspection{}, false
 			}
-			toolsSeen = true
 			tools = value
-		case rawJSONKeyEqual(key, "response_format"):
+		case "response_format":
 			responseFormat = value
-		case rawJSONKeyEqual(key, "stream"):
-			if streamSeen {
+		case "stream":
+			if stream != nil {
 				return openAIChatRequestInspection{}, false
 			}
-			streamSeen = true
 			stream = value
-		case rawJSONKeyEqual(key, "stream_options"):
-			if streamOptionsSeen {
+		case "stream_options":
+			if streamOptions != nil {
 				return openAIChatRequestInspection{}, false
 			}
-			streamOptionsSeen = true
 			streamOptions = value
 		default:
 			if rawJSONKeyEqualFold(key, "stream") || rawJSONKeyEqualFold(key, "stream_options") || rawJSONKeyEqualFold(key, "tools") {
@@ -1742,17 +1668,14 @@ func inspectOpenAIChatRequestFastWithScanner(body []byte, object *rawJSONObjectS
 	if !ok {
 		return openAIChatRequestInspection{}, false
 	}
-	message, param, invalid := validateOpenAIChatRequestRaw(messages, toolChoice, tools, responseFormat)
 	return openAIChatRequestInspection{
-		modelRaw: model,
-		message:  message,
-		param:    param,
-		invalid:  invalid,
-		mode:     mode,
+		modelRaw:      model,
+		mode:          mode,
+		validationErr: validateOpenAIChatRequestRaw(messages, toolChoice, tools, responseFormat),
 	}, true
 }
 
-func decodeRequestModelRaw(raw []byte) string {
+func decodeRequestString(raw []byte) string {
 	raw = bytes.TrimSpace(raw)
 	contentStart, contentEnd, end, escaped, ok := scanRawJSONString(raw, 0)
 	if !ok || end != len(raw) {
@@ -1761,11 +1684,7 @@ func decodeRequestModelRaw(raw []byte) string {
 	if !escaped {
 		return strings.TrimSpace(string(raw[contentStart:contentEnd]))
 	}
-	var model string
-	if err := json.Unmarshal(raw, &model); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(model)
+	return jsonRawString(raw)
 }
 
 func (h *ProxyHandler) decodeInternedRequestModelRaw(raw []byte) string {
@@ -1775,7 +1694,7 @@ func (h *ProxyHandler) decodeInternedRequestModelRaw(raw []byte) string {
 		return ""
 	}
 	if escaped {
-		return decodeRequestModelRaw(raw)
+		return jsonRawString(raw)
 	}
 	content := bytes.TrimSpace(raw[contentStart:contentEnd])
 	if len(content) == 0 {
@@ -1797,7 +1716,6 @@ func rawJSONStreamOptionsIncludeUsageFast(raw []byte) (bool, bool) {
 		return false, false
 	}
 	var includeUsage []byte
-	includeUsageSeen := false
 	for {
 		key, start, end, done, scanOK := object.next()
 		if !scanOK {
@@ -1806,11 +1724,10 @@ func rawJSONStreamOptionsIncludeUsageFast(raw []byte) (bool, bool) {
 		if done {
 			break
 		}
-		if rawJSONKeyEqual(key, "include_usage") {
-			if includeUsageSeen {
+		if string(key) == "include_usage" {
+			if includeUsage != nil {
 				return false, false
 			}
-			includeUsageSeen = true
 			includeUsage = raw[start:end]
 		} else if rawJSONKeyEqualFold(key, "include_usage") {
 			return false, false
@@ -1830,11 +1747,7 @@ func rawJSONStreamOptionsIncludeUsageFast(raw []byte) (bool, bool) {
 }
 
 func prepareOpenAIChatCompletionsRequest(body []byte) ([]byte, chatCompletionsMode) {
-	return prepareOpenAIChatCompletionsRequestWithParallelToolCalls(body, chatParallelToolCallsDefault, false)
-}
-
-func prepareOpenAIChatCompletionsRequestValidated(body []byte) ([]byte, chatCompletionsMode) {
-	return prepareOpenAIChatCompletionsRequestWithParallelToolCalls(body, chatParallelToolCallsDefault, true)
+	return prepareOpenAIChatCompletionsRequestWithMode(body, chatParallelToolCallsDefault, parseOpenAIChatCompletionsMode(body))
 }
 
 type chatParallelToolCallsPreparation uint8
@@ -1844,14 +1757,6 @@ const (
 	chatParallelToolCallsForceFalse
 	chatParallelToolCallsOmit
 )
-
-func preparePolicyOpenAIChatCompletionsRequest(body []byte, contract publicModelContract, terminalParallelToolCalls *bool) ([]byte, chatCompletionsMode) {
-	return prepareOpenAIChatCompletionsRequestWithParallelToolCalls(body, policyParallelToolCallsPreparation(contract, terminalParallelToolCalls), false)
-}
-
-func preparePolicyOpenAIChatCompletionsRequestValidated(body []byte, contract publicModelContract, terminalParallelToolCalls *bool) ([]byte, chatCompletionsMode) {
-	return prepareOpenAIChatCompletionsRequestWithParallelToolCalls(body, policyParallelToolCallsPreparation(contract, terminalParallelToolCalls), true)
-}
 
 func applyPolicyOpenAIChatParallelToolCalls(body []byte, contract publicModelContract, terminalParallelToolCalls *bool) []byte {
 	switch policyParallelToolCallsPreparation(contract, terminalParallelToolCalls) {
@@ -1873,16 +1778,6 @@ func policyParallelToolCallsPreparation(contract publicModelContract, terminalPa
 		}
 	}
 	return preparation
-}
-
-func prepareOpenAIChatCompletionsRequestWithParallelToolCalls(body []byte, preparation chatParallelToolCallsPreparation, validated bool) ([]byte, chatCompletionsMode) {
-	var mode chatCompletionsMode
-	if validated {
-		mode = parseOpenAIChatCompletionsModeValidated(body)
-	} else {
-		mode = parseOpenAIChatCompletionsMode(body)
-	}
-	return prepareOpenAIChatCompletionsRequestWithMode(body, preparation, mode)
 }
 
 func prepareOpenAIChatCompletionsRequestWithMode(body []byte, preparation chatParallelToolCallsPreparation, mode chatCompletionsMode) ([]byte, chatCompletionsMode) {
@@ -1912,26 +1807,11 @@ func extractOpenAIChatCompletionsRequestModel(body []byte) string {
 	if model, _, ok := extractTopLevelJSONStringFast(body, "model", true); ok {
 		return model
 	}
-	return extractOpenAIChatCompletionsRequestModelWithJSON(body)
-}
-
-func extractOpenAIChatCompletionsRequestModelValidated(body []byte) string {
-	if model, _, ok := extractTopLevelJSONStringFastValidated(body, "model", true); ok {
-		return model
-	}
-	return extractOpenAIChatCompletionsRequestModelWithJSON(body)
-}
-
-func extractOpenAIChatCompletionsRequestModelWithJSON(body []byte) string {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return ""
 	}
-	var model string
-	if err := json.Unmarshal(payload["model"], &model); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(model)
+	return jsonRawString(payload["model"])
 }
 
 func prepareAnthropicChatCompletionsRequest(req *models.AnthropicRequest) ([]byte, chatCompletionsMode, error) {
@@ -2070,11 +1950,6 @@ func shouldForwardAnthropicMessagesDirectResolved(provider *providerRuntime, own
 		return true
 	}
 	return false
-}
-
-func (h *ProxyHandler) shouldForwardAnthropicCountTokensDirect(model string) bool {
-	provider, owner, known := h.resolveProviderModelForRequest(model, providerEndpointMessages)
-	return shouldForwardAnthropicMessagesDirectResolved(provider, owner, known)
 }
 
 func (h *ProxyHandler) forwardAnthropicMessagesDirect(w http.ResponseWriter, r *http.Request, body []byte, req *models.AnthropicRequest, publicModel, upstreamModel string) {
@@ -3357,21 +3232,13 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 	if r, bodyBytes, fusionOK = h.routeCopilotFusionRequest(w, r, copilotFusionOpenAIChat, bodyBytes); !fusionOK {
 		return
 	}
-	requestInspection, requestInspectionOK := inspectOpenAIChatRequestFast(bodyBytes)
-	requestJSONValid := requestInspectionOK
+	inspection, fast := inspectOpenAIChatRequestFast(bodyBytes)
 	var requestedModel string
-	if !requestInspectionOK {
-		requestJSONValid = json.Valid(bodyBytes)
-		if requestJSONValid {
-			requestInspection, requestInspectionOK = inspectOpenAIChatRequestFastValidated(bodyBytes)
-		}
-	}
-	if requestInspectionOK {
-		requestedModel = h.decodeInternedRequestModelRaw(requestInspection.modelRaw)
-	} else if requestJSONValid {
-		requestedModel = extractOpenAIChatCompletionsRequestModelValidated(bodyBytes)
+	if fast {
+		requestedModel = h.decodeInternedRequestModelRaw(inspection.modelRaw)
 	} else {
-		requestedModel = extractOpenAIChatCompletionsRequestModel(bodyBytes)
+		inspection = inspectOpenAIChatRequestWithJSON(bodyBytes)
+		requestedModel = jsonRawString(inspection.modelRaw)
 	}
 	h.observePolicyRequestSummary(r.Context(), "openai_chat", requestedModel, false)
 	publicModel := requestedModel
@@ -3390,17 +3257,8 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 		return
 	}
 
-	var message, param string
-	var invalid bool
-	if requestInspectionOK {
-		message, param, invalid = requestInspection.message, requestInspection.param, requestInspection.invalid
-	} else if requestJSONValid {
-		message, param, invalid = validateOpenAIChatRequestValidated(bodyBytes)
-	} else {
-		message, param, invalid = validateOpenAIChatRequest(bodyBytes)
-	}
-	if invalid {
-		writeOpenAIErrorWithDetails(w, http.StatusBadRequest, message, "invalid_request_error", param, "")
+	if inspection.validationErr != nil {
+		writeOpenAIChatExecutionError(w, inspection.validationErr)
 		return
 	}
 
@@ -3413,7 +3271,7 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 		writeOpenAIError(w, statusCode, err.Error(), "invalid_request_error")
 		return
 	}
-	terminalParallelToolCalls := cloneBoolPtr(policyPlan.terminalParallelToolCalls)
+	preparation := chatParallelToolCallsDefault
 	if policyPlan.valid() {
 		if admittedOperation != nil {
 			writeOpenAIError(w, http.StatusInternalServerError, "policy model was also admitted as a direct route", "server_error")
@@ -3426,6 +3284,7 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 		}
 		r = r.WithContext(plannedCtx)
 		w.Header().Set("X-Vekil-Request-ID", plannedOperation.operationID())
+		preparation = policyParallelToolCallsPreparation(policyPlan.contract, policyPlan.terminalParallelToolCalls)
 		publicModel = policyPlan.publicID
 		bodyBytes, err = forcePolicyOpenAIChatReasoningEffort(bodyBytes, policyPlan.selectedReasoningEffort)
 		if err != nil {
@@ -3435,24 +3294,10 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 	}
 
 	scope := chatToolExecutionScopeFromHeaders(r.Header)
-	var mode chatCompletionsMode
-	if policyPlan.valid() {
-		if requestInspectionOK {
-			bodyBytes, mode = prepareOpenAIChatCompletionsRequestWithMode(bodyBytes, policyParallelToolCallsPreparation(policyPlan.contract, terminalParallelToolCalls), requestInspection.mode)
-		} else if requestJSONValid {
-			bodyBytes, mode = preparePolicyOpenAIChatCompletionsRequestValidated(bodyBytes, policyPlan.contract, terminalParallelToolCalls)
-		} else {
-			bodyBytes, mode = preparePolicyOpenAIChatCompletionsRequest(bodyBytes, policyPlan.contract, terminalParallelToolCalls)
-		}
-	} else {
-		if requestInspectionOK {
-			bodyBytes, mode = prepareOpenAIChatCompletionsRequestWithMode(bodyBytes, chatParallelToolCallsDefault, requestInspection.mode)
-		} else if requestJSONValid {
-			bodyBytes, mode = prepareOpenAIChatCompletionsRequestValidated(bodyBytes)
-		} else {
-			bodyBytes, mode = prepareOpenAIChatCompletionsRequest(bodyBytes)
-		}
+	if !fast {
+		inspection.mode = parseOpenAIChatCompletionsModeWithJSON(bodyBytes)
 	}
+	bodyBytes, mode := prepareOpenAIChatCompletionsRequestWithMode(bodyBytes, preparation, inspection.mode)
 	h.observeRequestSummary(r.Context(), "openai_chat", publicModel, mode.clientRequestedStream, providerEndpointChatCompletions)
 	bodyBytes = h.rewriteOpenAIChatRequestBodyWithToolOptimizers(r.Context(), bodyBytes, h.toolContexts, scope)
 
@@ -3717,91 +3562,28 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 	}
 }
 
-func validateOpenAIChatRequest(body []byte) (string, string, bool) {
-	if message, param, invalid, ok := validateOpenAIChatRequestFast(body); ok {
-		return message, param, invalid
+func inspectOpenAIChatRequestWithJSON(body []byte) openAIChatRequestInspection {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return openAIChatRequestInspection{}
 	}
-	return validateOpenAIChatRequestWithJSON(body)
+	return openAIChatRequestInspection{
+		modelRaw:      fields["model"],
+		validationErr: validateOpenAIChatRequestRaw(fields["messages"], fields["tool_choice"], fields["tools"], fields["response_format"]),
+	}
 }
 
-func validateOpenAIChatRequestValidated(body []byte) (string, string, bool) {
-	if message, param, invalid, ok := validateOpenAIChatRequestFastValidated(body); ok {
-		return message, param, invalid
+func validateOpenAIChatRequestRaw(messages, toolChoice, tools, responseFormat []byte) *chatExecutionError {
+	if !nonEmptyJSONArray(messages) {
+		return newChatInvalidRequest("messages", "messages must be a non-empty array")
 	}
-	return validateOpenAIChatRequestWithJSON(body)
-}
-
-func validateOpenAIChatRequestFast(body []byte) (message, param string, invalid, ok bool) {
-	if !json.Valid(body) {
-		return "", "", false, false
-	}
-	return validateOpenAIChatRequestFastValidated(body)
-}
-
-func validateOpenAIChatRequestFastValidated(body []byte) (message, param string, invalid, ok bool) {
-	object, scanOK := newRawJSONObjectScanner(body)
-	if !scanOK {
-		return "", "", false, false
-	}
-	var messages, toolChoice, tools, responseFormat []byte
-	for {
-		key, start, end, done, fieldOK := object.next()
-		if !fieldOK {
-			return "", "", false, false
-		}
-		if done {
-			break
-		}
-		switch {
-		case rawJSONKeyEqual(key, "messages"):
-			messages = body[start:end]
-		case rawJSONKeyEqual(key, "tool_choice"):
-			toolChoice = body[start:end]
-		case rawJSONKeyEqual(key, "tools"):
-			tools = body[start:end]
-		case rawJSONKeyEqual(key, "response_format"):
-			responseFormat = body[start:end]
-		}
-	}
-	message, param, invalid = validateOpenAIChatRequestRaw(messages, toolChoice, tools, responseFormat)
-	return message, param, invalid, true
-}
-
-func validateOpenAIChatRequestRaw(messages, toolChoice, tools, responseFormat []byte) (message, param string, invalid bool) {
-	messagesPresent, _ := rawJSONHasNonEmptyArrayFast(messages)
-	if !messagesPresent {
-		return "messages must be a non-empty array", "messages", true
-	}
-	toolsPresent, _ := rawJSONHasNonEmptyArrayFast(tools)
-	if len(toolChoice) > 0 && openAIToolChoiceRequiresTools(toolChoice) && !toolsPresent {
-		return "tool_choice requires non-empty tools", "tool_choice", true
+	if len(toolChoice) > 0 && openAIToolChoiceRequiresTools(toolChoice) && !nonEmptyJSONArray(tools) {
+		return newChatInvalidRequest("tool_choice", "tool_choice requires non-empty tools")
 	}
 	if len(responseFormat) > 0 && responseFormatMissingJSONSchema(responseFormat) {
-		return "response_format json_schema requires json_schema.schema", "response_format.json_schema.schema", true
+		return newChatInvalidRequest("response_format.json_schema.schema", "response_format json_schema requires json_schema.schema")
 	}
-	return "", "", false
-}
-
-func validateOpenAIChatRequestWithJSON(body []byte) (string, string, bool) {
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", "", false
-	}
-	if rawMessages, ok := payload["messages"]; !ok || !rawJSONHasNonEmptyArray(rawMessages) {
-		return "messages must be a non-empty array", "messages", true
-	}
-	if rawToolChoice, ok := payload["tool_choice"]; ok && openAIToolChoiceRequiresTools(rawToolChoice) && !hasNonEmptyTools(payload["tools"]) {
-		return "tool_choice requires non-empty tools", "tool_choice", true
-	}
-	if rawResponseFormat, ok := payload["response_format"]; ok && responseFormatMissingJSONSchema(rawResponseFormat) {
-		return "response_format json_schema requires json_schema.schema", "response_format.json_schema.schema", true
-	}
-	return "", "", false
-}
-
-func rawJSONHasNonEmptyArray(raw json.RawMessage) bool {
-	var values []json.RawMessage
-	return json.Unmarshal(raw, &values) == nil && len(values) > 0
+	return nil
 }
 
 func openAIToolChoiceRequiresTools(raw json.RawMessage) bool {
@@ -3841,26 +3623,13 @@ func responseFormatMissingJSONSchema(raw json.RawMessage) bool {
 	return len(bytes.TrimSpace(schema.Schema)) == 0 || string(bytes.TrimSpace(schema.Schema)) == "null"
 }
 
-func hasNonEmptyTools(raw json.RawMessage) bool {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false
-	}
-
-	var tools []json.RawMessage
-	if err := json.Unmarshal(raw, &tools); err != nil {
-		return false
-	}
-
-	return len(tools) > 0
-}
-
 func injectParallelToolCalls(body []byte) []byte {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
 		return body
 	}
 	tools, hasTools := m["tools"]
-	if !hasTools || !hasNonEmptyTools(tools) {
+	if !hasTools || !nonEmptyJSONArray(tools) {
 		return body
 	}
 	if rawToolChoice, ok := m["tool_choice"]; ok && openAIToolChoiceIsNone(rawToolChoice) {
@@ -3884,7 +3653,7 @@ func enforceParallelToolCallsFalse(body []byte) []byte {
 	}
 	raw, hasPTC := m["parallel_tool_calls"]
 	tools, hasTools := m["tools"]
-	if !hasPTC && (!hasTools || !hasNonEmptyTools(tools)) {
+	if !hasPTC && (!hasTools || !nonEmptyJSONArray(tools)) {
 		return body
 	}
 	if hasPTC && bytes.Equal(bytes.TrimSpace(raw), []byte("false")) {

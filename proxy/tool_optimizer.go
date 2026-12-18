@@ -67,11 +67,13 @@ type ToolOptimizerManager struct {
 	externalCalls chan struct{}
 }
 
+type toolOptimizerStage string
+
 type toolOptimizerTurnBudgetContextKey struct{}
 
 type toolOptimizerTurnBudget struct {
 	manager *ToolOptimizerManager
-	stage   string
+	stage   toolOptimizerStage
 
 	mu               sync.Mutex
 	providerCalls    int
@@ -151,7 +153,7 @@ func (m *ToolOptimizerManager) ShellCommandArgPath() string {
 	return path
 }
 
-func (h *ProxyHandler) withToolOptimizerStageContext(parent context.Context, manager *ToolOptimizerManager, stage string) (context.Context, context.CancelFunc) {
+func (h *ProxyHandler) withToolOptimizerStageContext(parent context.Context, manager *ToolOptimizerManager, stage toolOptimizerStage) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -169,7 +171,22 @@ func (h *ProxyHandler) withToolOptimizerStageContext(parent context.Context, man
 	}
 }
 
-func (m *ToolOptimizerManager) withTurnBudget(parent context.Context, stage string) (context.Context, context.CancelFunc) {
+func (p stagedToolOptimizer) supports(stage toolOptimizerStage) bool {
+	return stage == toolOptimizerStageCommandRewrite && p.commandRewrite || stage == toolOptimizerStageOutputReduce && p.outputReduce
+}
+
+func (m *ToolOptimizerManager) stageTimeoutMS(stage toolOptimizerStage) int {
+	switch stage {
+	case toolOptimizerStageCommandRewrite:
+		return m.cfg.CommandRewrite.TimeoutMS
+	case toolOptimizerStageOutputReduce:
+		return m.cfg.OutputReduce.TimeoutMS
+	default:
+		return 0
+	}
+}
+
+func (m *ToolOptimizerManager) withTurnBudget(parent context.Context, stage toolOptimizerStage) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -177,14 +194,7 @@ func (m *ToolOptimizerManager) withTurnBudget(parent context.Context, stage stri
 		return parent, func() {}
 	}
 
-	timeoutMS := 0
-	switch stage {
-	case toolOptimizerStageCommandRewrite:
-		timeoutMS = m.cfg.CommandRewrite.TimeoutMS
-	case toolOptimizerStageOutputReduce:
-		timeoutMS = m.cfg.OutputReduce.TimeoutMS
-	}
-	budgetCtx, cancel := optimizerCallContext(parent, timeoutMS)
+	budgetCtx, cancel := optimizerCallContext(parent, m.stageTimeoutMS(stage))
 	budget := &toolOptimizerTurnBudget{
 		manager:          m,
 		stage:            stage,
@@ -193,7 +203,7 @@ func (m *ToolOptimizerManager) withTurnBudget(parent context.Context, stage stri
 	return context.WithValue(budgetCtx, toolOptimizerTurnBudgetContextKey{}, budget), cancel
 }
 
-func toolOptimizerTurnBudgetFromContext(ctx context.Context, manager *ToolOptimizerManager, stage string) *toolOptimizerTurnBudget {
+func toolOptimizerTurnBudgetFromContext(ctx context.Context, manager *ToolOptimizerManager, stage toolOptimizerStage) *toolOptimizerTurnBudget {
 	if ctx == nil {
 		return nil
 	}
@@ -204,17 +214,14 @@ func toolOptimizerTurnBudgetFromContext(ctx context.Context, manager *ToolOptimi
 	return budget
 }
 
-func (b *toolOptimizerTurnBudget) providerAvailable(providerIndex int) (available, exhausted bool) {
+func (b *toolOptimizerTurnBudget) providerAvailable(providerIndex int) bool {
 	if b == nil {
-		return true, false
+		return true
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.providerCalls >= defaultToolOptimizerMaxProviderCallsPerTurn {
-		return false, true
-	}
 	_, stopped := b.stoppedProviders[providerIndex]
-	return !stopped, false
+	return !stopped && b.providerCalls < defaultToolOptimizerMaxProviderCallsPerTurn
 }
 
 func (b *toolOptimizerTurnBudget) startProviderCall(providerIndex int) bool {
@@ -246,155 +253,73 @@ func (m *ToolOptimizerManager) RewriteCommand(ctx context.Context, req ToolComma
 	if !m.CommandRewriteEnabled() || strings.TrimSpace(req.Command) == "" {
 		return ToolCommandRewriteResult{}
 	}
-	budget := toolOptimizerTurnBudgetFromContext(ctx, m, toolOptimizerStageCommandRewrite)
-	for providerIndex, provider := range m.providers {
-		if provider.optimizer == nil || !provider.commandRewrite {
-			continue
+	return runToolOptimizers(ctx, m, toolOptimizerStageCommandRewrite, func(ctx context.Context, optimizer ToolOptimizer) (ToolCommandRewriteResult, bool, error) {
+		result, err := optimizer.RewriteCommand(ctx, req)
+		if err != nil || !result.Changed || !validCommandReplacement(req.Command, result.Command) {
+			return ToolCommandRewriteResult{}, false, err
 		}
-		if budget != nil {
-			available, exhausted := budget.providerAvailable(providerIndex)
-			if exhausted {
-				return ToolCommandRewriteResult{}
-			}
-			if !available {
-				continue
-			}
-		}
-
-		callCtx, cancel := optimizerProviderCallContext(ctx, m.cfg.CommandRewrite.TimeoutMS, budget)
-		if optimizerContextErr(callCtx) != nil {
-			cancel()
-			return ToolCommandRewriteResult{}
-		}
-		release, acquired := m.acquireExternalCall(callCtx, provider.optimizer)
-		if !acquired {
-			if budget != nil && optimizerContextErr(callCtx) != nil {
-				budget.stopProvider(providerIndex)
-			}
-			cancel()
-			return ToolCommandRewriteResult{}
-		}
-		if budget != nil && !budget.startProviderCall(providerIndex) {
-			release()
-			cancel()
-			return ToolCommandRewriteResult{}
-		}
-
-		result, err := provider.optimizer.RewriteCommand(callCtx, req)
-		release()
-		if callCtxErr := optimizerContextErr(callCtx); callCtxErr != nil {
-			cancel()
-			if budget != nil {
-				budget.stopProvider(providerIndex)
-			}
-			return ToolCommandRewriteResult{}
-		}
-		if err != nil {
-			cancel()
-			if budget != nil && optimizerProviderTimedOut(err) {
-				budget.stopProvider(providerIndex)
-			}
-			continue
-		}
-		if !result.Changed {
-			cancel()
-			continue
-		}
-		result.Provider = firstNonEmpty(result.Provider, provider.optimizer.ID())
-		if !validCommandReplacement(req.Command, result.Command) {
-			cancel()
-			continue
-		}
-		if optimizerContextErr(callCtx) != nil {
-			cancel()
-			if budget != nil {
-				budget.stopProvider(providerIndex)
-			}
-			return ToolCommandRewriteResult{}
-		}
-		cancel()
-		return result
-	}
-	return ToolCommandRewriteResult{}
+		result.Provider = firstNonEmpty(result.Provider, optimizer.ID())
+		return result, true, nil
+	})
 }
 
 func (m *ToolOptimizerManager) ReduceOutput(ctx context.Context, req ToolOutputReduceRequest) ToolOutputReduceResult {
-	if !m.OutputReduceEnabled() {
+	if !m.OutputReduceEnabled() || !m.outputWithinConfiguredThresholds(req.Output) {
 		return ToolOutputReduceResult{}
 	}
-	if !m.outputWithinConfiguredThresholds(req.Output) {
-		return ToolOutputReduceResult{}
-	}
-	budget := toolOptimizerTurnBudgetFromContext(ctx, m, toolOptimizerStageOutputReduce)
-	for providerIndex, provider := range m.providers {
-		if provider.optimizer == nil || !provider.outputReduce {
+	return runToolOptimizers(ctx, m, toolOptimizerStageOutputReduce, func(ctx context.Context, optimizer ToolOptimizer) (ToolOutputReduceResult, bool, error) {
+		result, err := optimizer.ReduceOutput(ctx, req)
+		if err != nil || !result.Changed || !validOutputReplacement(req.Output, result.Output) {
+			return ToolOutputReduceResult{}, false, err
+		}
+		result.Provider = firstNonEmpty(result.Provider, optimizer.ID())
+		return result, true, nil
+	})
+}
+
+func runToolOptimizers[R ToolCommandRewriteResult | ToolOutputReduceResult](
+	ctx context.Context, m *ToolOptimizerManager, stage toolOptimizerStage,
+	try func(context.Context, ToolOptimizer) (R, bool, error),
+) R {
+	var unchanged R
+	budget := toolOptimizerTurnBudgetFromContext(ctx, m, stage)
+	for i, provider := range m.providers {
+		if provider.optimizer == nil || !provider.supports(stage) || !budget.providerAvailable(i) {
 			continue
 		}
-		if budget != nil {
-			available, exhausted := budget.providerAvailable(providerIndex)
-			if exhausted {
-				return ToolOutputReduceResult{}
-			}
-			if !available {
-				continue
-			}
-		}
-
-		callCtx, cancel := optimizerProviderCallContext(ctx, m.cfg.OutputReduce.TimeoutMS, budget)
+		callCtx, cancel := optimizerProviderCallContext(ctx, m.stageTimeoutMS(stage), budget)
 		if optimizerContextErr(callCtx) != nil {
 			cancel()
-			return ToolOutputReduceResult{}
+			break
 		}
 		release, acquired := m.acquireExternalCall(callCtx, provider.optimizer)
 		if !acquired {
-			if budget != nil && optimizerContextErr(callCtx) != nil {
-				budget.stopProvider(providerIndex)
+			if optimizerContextErr(callCtx) != nil {
+				budget.stopProvider(i)
 			}
 			cancel()
-			return ToolOutputReduceResult{}
+			break
 		}
-		if budget != nil && !budget.startProviderCall(providerIndex) {
+		if !budget.startProviderCall(i) {
 			release()
 			cancel()
-			return ToolOutputReduceResult{}
+			break
 		}
-
-		result, err := provider.optimizer.ReduceOutput(callCtx, req)
+		result, changed, err := try(callCtx, provider.optimizer)
 		release()
-		if callCtxErr := optimizerContextErr(callCtx); callCtxErr != nil {
-			cancel()
-			if budget != nil {
-				budget.stopProvider(providerIndex)
-			}
-			return ToolOutputReduceResult{}
-		}
-		if err != nil {
-			cancel()
-			if budget != nil && optimizerProviderTimedOut(err) {
-				budget.stopProvider(providerIndex)
-			}
-			continue
-		}
-		if !result.Changed {
-			cancel()
-			continue
-		}
-		result.Provider = firstNonEmpty(result.Provider, provider.optimizer.ID())
-		if !validOutputReplacement(req.Output, result.Output) {
-			cancel()
-			continue
-		}
-		if optimizerContextErr(callCtx) != nil {
-			cancel()
-			if budget != nil {
-				budget.stopProvider(providerIndex)
-			}
-			return ToolOutputReduceResult{}
-		}
+		expired := optimizerContextErr(callCtx) != nil
 		cancel()
-		return result
+		if expired || optimizerProviderTimedOut(err) {
+			budget.stopProvider(i)
+		}
+		if expired {
+			break
+		}
+		if changed {
+			return result
+		}
 	}
-	return ToolOutputReduceResult{}
+	return unchanged
 }
 
 func optimizerProviderCallContext(parent context.Context, timeoutMS int, budget *toolOptimizerTurnBudget) (context.Context, context.CancelFunc) {

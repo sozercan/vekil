@@ -2270,3 +2270,59 @@ func TestRouteAttemptObserverRejectsInvalidNonStreamingEnvelopes(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteAttemptEnvelopeBoundedCapture(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"usage":1,"nested":{"usage":2},"us\u0061ge":[true, null, -2.50E+01]}`, `[true, null, -2.50E+01]`},
+		{`{"usage":1,"usage":"` + strings.Repeat("x", routeAttemptObservationJSONFieldMax) + `"}`, ""},
+		{`{"usage":"` + strings.Repeat("x", routeAttemptObservationJSONFieldMax) + `","usage":{"total_tokens":3}}`, `{"total_tokens":3}`},
+		{`{"usage":1,"` + strings.Repeat("x", routeAttemptObservationJSONKeyMax) + `":2}`, "1"},
+	} {
+		e := newRouteAttemptEnvelopeExtractor(providerEndpointResponses)
+		body := []byte(tc.body)
+		for i := range body {
+			e.observe(body[i : i+1])
+		}
+		raw, ok := e.field("usage")
+		if !e.complete() || ok != (tc.want != "") || string(raw) != tc.want {
+			t.Fatalf("complete=%t usage=%q, want %q", e.complete(), raw, tc.want)
+		}
+	}
+}
+
+func TestRouteAttemptEnvelopeRecoversUsageWithoutAcceptingMalformedOutput(t *testing.T) {
+	for _, broken := range []string{`[true,]`, `{"nested":01}`, `{"text":"\x"}`, `[false, {"usage":{"input_tokens":999}},]`, `truX`, `1e+`} {
+		body := `{"type":"message","content":` + broken + `,"usage":{"input_tokens":39}}`
+		attempt := observeNonStreamingRouteAttempt(t, providerEndpointMessages, body)
+		if attempt.Outcome != routeAttemptOutcomeFailed || attempt.ReportedUsage == nil || attempt.ReportedUsage.PromptTokens != 39 {
+			t.Fatalf("attempt for %s = %+v", body, attempt)
+		}
+	}
+}
+
+func FuzzRouteAttemptEnvelope(f *testing.F) {
+	for _, value := range []string{`null`, `false`, `true`, `-0.50e+30`, `1e-3`, `{"a":[{},1.1,"\u003c\"\\"]}`, `[1,]`, `01`, `1e+`, `"\u00zz"`, `{]`, `0} {"usage":1`} {
+		f.Add(value)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		if len(value) > routeAttemptObservationJSONDepthMax-1 {
+			return
+		}
+		body := []byte(`{"usage":` + value + `}`)
+		e := newRouteAttemptEnvelopeExtractor(providerEndpointResponses)
+		for i := range body {
+			e.observe(body[i : i+1])
+		}
+		var fields map[string]json.RawMessage
+		valid := json.Unmarshal(body, &fields) == nil
+		if valid != e.complete() {
+			t.Fatalf("complete=%t for %q", e.complete(), body)
+		}
+		if valid {
+			raw, ok := e.field("usage")
+			if !ok || !bytes.Equal(raw, fields["usage"]) {
+				t.Fatalf("usage=%q, want %q for %q", raw, fields["usage"], body)
+			}
+		}
+	})
+}

@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1363,246 +1364,6 @@ func configFieldSet(fields ...string) map[string]struct{} {
 	return set
 }
 
-func validateJSONConfigFieldPaths(body []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	var document interface{}
-	if err := decoder.Decode(&document); err != nil {
-		return err
-	}
-	root, ok := document.(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	if err := validateJSONKnownFields(root, topLevelProviderConfigFields, ""); err != nil {
-		return err
-	}
-	if bindings, ok := root["state_bindings"].(map[string]interface{}); ok {
-		if err := validateJSONKnownFields(bindings, stateBindingsConfigFields, "state_bindings"); err != nil {
-			return err
-		}
-	}
-	if migration, ok := root["conversation_migration"].(map[string]interface{}); ok {
-		if err := validateJSONKnownFields(migration, conversationMigrationConfigFields, "conversation_migration"); err != nil {
-			return err
-		}
-	}
-	if providers, ok := root["providers"].([]interface{}); ok {
-		for index, rawProvider := range providers {
-			provider, ok := rawProvider.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			path := fmt.Sprintf("providers[%d]", index)
-			if err := validateJSONKnownFields(provider, providerConfigFields, path); err != nil {
-				return err
-			}
-			if models, ok := provider["models"].([]interface{}); ok {
-				for modelIndex, rawModel := range models {
-					model, ok := rawModel.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					if err := validateJSONKnownFields(model, providerModelConfigFields, fmt.Sprintf("%s.models[%d]", path, modelIndex)); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	if routes, ok := root["model_routes"].([]interface{}); ok {
-		for index, rawRoute := range routes {
-			route, ok := rawRoute.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			path := fmt.Sprintf("model_routes[%d]", index)
-			if err := validateJSONKnownFields(route, modelRouteConfigFields, path); err != nil {
-				return err
-			}
-			if targets, ok := route["targets"].([]interface{}); ok {
-				for targetIndex, rawTarget := range targets {
-					target, ok := rawTarget.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					if err := validateJSONKnownFields(target, modelRouteTargetConfigFields, fmt.Sprintf("%s.targets[%d]", path, targetIndex)); err != nil {
-						return err
-					}
-				}
-			}
-			if routing, ok := route["routing"].(map[string]interface{}); ok {
-				if err := validateJSONKnownFields(routing, modelRouteRoutingConfigFields, path+".routing"); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if profiles, ok := root["policy_profiles"].([]interface{}); ok {
-		for index, rawProfile := range profiles {
-			profile, ok := rawProfile.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			path := fmt.Sprintf("policy_profiles[%d]", index)
-			if err := validateJSONKnownFields(profile, policyProfileConfigFields, path); err != nil {
-				return err
-			}
-			for _, tierName := range []string{"lightweight", "powerful"} {
-				if tier, ok := profile[tierName].(map[string]interface{}); ok {
-					if err := validateJSONKnownFields(tier, policyTierConfigFields, path+"."+tierName); err != nil {
-						return err
-					}
-				}
-			}
-			if classifier, ok := profile["classifier"].(map[string]interface{}); ok {
-				if err := validateJSONKnownFields(classifier, policyClassifierConfigFields, path+".classifier"); err != nil {
-					return err
-				}
-			}
-			if dataPolicy, ok := profile["data_policy"].(map[string]interface{}); ok {
-				if err := validateJSONKnownFields(dataPolicy, policyDataPolicyConfigFields, path+".data_policy"); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func validateJSONKnownFields(object map[string]interface{}, allowed map[string]struct{}, path string) error {
-	fields := make([]string, 0, len(object))
-	for field := range object {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
-	for _, field := range fields {
-		if _, ok := allowed[field]; ok {
-			continue
-		}
-		return configPathError(appendConfigObjectPath(path, field), "unknown field %q", field)
-	}
-	return nil
-}
-
-func validateYAMLConfigFieldPaths(body []byte) error {
-	decoder := yaml.NewDecoder(bytes.NewReader(body))
-	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
-		return err
-	}
-	if len(document.Content) == 0 {
-		return nil
-	}
-	root := document.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return nil
-	}
-	if err := validateYAMLKnownFields(root, topLevelProviderConfigFields, ""); err != nil {
-		return err
-	}
-	if bindings := yamlMappingValue(root, "state_bindings"); bindings != nil && bindings.Kind == yaml.MappingNode {
-		if err := validateYAMLKnownFields(bindings, stateBindingsConfigFields, "state_bindings"); err != nil {
-			return err
-		}
-	}
-	if migration := yamlDereferenceAlias(yamlMappingValue(root, "conversation_migration")); migration != nil && migration.Kind == yaml.MappingNode {
-		if err := validateYAMLKnownFields(migration, conversationMigrationConfigFields, "conversation_migration"); err != nil {
-			return err
-		}
-		if err := validateYAMLConversationMigrationFieldTypes(migration); err != nil {
-			return err
-		}
-	}
-	if providers := yamlMappingValue(root, "providers"); providers != nil && providers.Kind == yaml.SequenceNode {
-		for index, provider := range providers.Content {
-			if provider.Kind != yaml.MappingNode {
-				continue
-			}
-			path := fmt.Sprintf("providers[%d]", index)
-			if err := validateYAMLKnownFields(provider, providerConfigFields, path); err != nil {
-				return err
-			}
-			if models := yamlMappingValue(provider, "models"); models != nil && models.Kind == yaml.SequenceNode {
-				for modelIndex, model := range models.Content {
-					if model.Kind != yaml.MappingNode {
-						continue
-					}
-					if err := validateYAMLKnownFields(model, providerModelConfigFields, fmt.Sprintf("%s.models[%d]", path, modelIndex)); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	if routes := yamlMappingValue(root, "model_routes"); routes != nil && routes.Kind == yaml.SequenceNode {
-		for index, route := range routes.Content {
-			if route.Kind != yaml.MappingNode {
-				continue
-			}
-			path := fmt.Sprintf("model_routes[%d]", index)
-			if err := validateYAMLKnownFields(route, modelRouteConfigFields, path); err != nil {
-				return err
-			}
-			if targets := yamlMappingValue(route, "targets"); targets != nil && targets.Kind == yaml.SequenceNode {
-				for targetIndex, target := range targets.Content {
-					if target.Kind != yaml.MappingNode {
-						continue
-					}
-					if err := validateYAMLKnownFields(target, modelRouteTargetConfigFields, fmt.Sprintf("%s.targets[%d]", path, targetIndex)); err != nil {
-						return err
-					}
-				}
-			}
-			if routing := yamlMappingValue(route, "routing"); routing != nil && routing.Kind == yaml.MappingNode {
-				if err := validateYAMLKnownFields(routing, modelRouteRoutingConfigFields, path+".routing"); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if profiles := yamlMappingValue(root, "policy_profiles"); profiles != nil && profiles.Kind == yaml.SequenceNode {
-		for index, profile := range profiles.Content {
-			if profile.Kind != yaml.MappingNode {
-				continue
-			}
-			path := fmt.Sprintf("policy_profiles[%d]", index)
-			if err := validateYAMLKnownFields(profile, policyProfileConfigFields, path); err != nil {
-				return err
-			}
-			for _, tierName := range []string{"lightweight", "powerful"} {
-				if tier := yamlDereferenceAlias(yamlMappingValue(profile, tierName)); tier != nil && tier.Kind == yaml.MappingNode {
-					if err := validateYAMLKnownFields(tier, policyTierConfigFields, path+"."+tierName); err != nil {
-						return err
-					}
-				}
-			}
-			if classifier := yamlMappingValue(profile, "classifier"); classifier != nil && classifier.Kind == yaml.MappingNode {
-				if err := validateYAMLKnownFields(classifier, policyClassifierConfigFields, path+".classifier"); err != nil {
-					return err
-				}
-			}
-			if dataPolicy := yamlMappingValue(profile, "data_policy"); dataPolicy != nil && dataPolicy.Kind == yaml.MappingNode {
-				if err := validateYAMLKnownFields(dataPolicy, policyDataPolicyConfigFields, path+".data_policy"); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func validateYAMLKnownFields(node *yaml.Node, allowed map[string]struct{}, path string) error {
-	for index := 0; index+1 < len(node.Content); index += 2 {
-		field := node.Content[index].Value
-		if _, ok := allowed[field]; ok {
-			continue
-		}
-		return configPathError(appendConfigObjectPath(path, field), "unknown field %q", field)
-	}
-	return nil
-}
-
 func yamlMappingValue(node *yaml.Node, field string) *yaml.Node {
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
@@ -1613,183 +1374,6 @@ func yamlMappingValue(node *yaml.Node, field string) *yaml.Node {
 		}
 	}
 	return nil
-}
-
-func markJSONProvidersConfigFieldPresence(body []byte, cfg *ProvidersConfig) {
-	if cfg == nil {
-		return
-	}
-	var root map[string]json.RawMessage
-	if json.Unmarshal(body, &root) != nil {
-		return
-	}
-	if cfg.StateBindings != nil {
-		var bindings map[string]json.RawMessage
-		if json.Unmarshal(root["state_bindings"], &bindings) == nil {
-			_, cfg.StateBindings.maxEntriesSet = bindings["max_entries"]
-		}
-	}
-	if cfg.ConversationMigration != nil {
-		var migration map[string]json.RawMessage
-		if json.Unmarshal(root["conversation_migration"], &migration) == nil {
-			_, cfg.ConversationMigration.maxHistoryBytesSet = migration["max_history_bytes"]
-			_, cfg.ConversationMigration.maxTotalBytesSet = migration["max_total_bytes"]
-			_, cfg.ConversationMigration.maxSnapshotsSet = migration["max_snapshots"]
-		}
-	}
-
-	var providers []map[string]json.RawMessage
-	if json.Unmarshal(root["providers"], &providers) == nil {
-		for index := range providers {
-			if index >= len(cfg.Providers) {
-				break
-			}
-			_, cfg.Providers[index].trustDomainSet = providers[index]["trust_domain"]
-			_, cfg.Providers[index].classifierNoStoreSupportedSet = providers[index]["classifier_no_store_supported"]
-			_, cfg.Providers[index].hostedToolsSet = providers[index]["hosted_tools"]
-		}
-	}
-
-	var routes []map[string]json.RawMessage
-	if json.Unmarshal(root["model_routes"], &routes) == nil {
-		for index := range routes {
-			if index >= len(cfg.ModelRoutes) {
-				break
-			}
-			_, cfg.ModelRoutes[index].exposureSet = routes[index]["exposure"]
-			_, cfg.ModelRoutes[index].internalPurposeSet = routes[index]["internal_purpose"]
-			_, cfg.ModelRoutes[index].publicIDSet = routes[index]["public_id"]
-			_, cfg.ModelRoutes[index].modelPickerEnabledSet = routes[index]["model_picker_enabled"]
-			_, cfg.ModelRoutes[index].modelPickerCategorySet = routes[index]["model_picker_category"]
-		}
-	}
-
-	var profiles []map[string]json.RawMessage
-	if json.Unmarshal(root["policy_profiles"], &profiles) == nil {
-		for index := range profiles {
-			if index >= len(cfg.PolicyProfiles) {
-				break
-			}
-			profile := &cfg.PolicyProfiles[index]
-			for _, tierField := range []struct {
-				name          string
-				tier          *PolicyTierConfig
-				set, nullFlag *bool
-			}{
-				{name: "lightweight", tier: &profile.Lightweight, set: &profile.lightweightSet, nullFlag: &profile.lightweightNull},
-				{name: "powerful", tier: &profile.Powerful, set: &profile.powerfulSet, nullFlag: &profile.powerfulNull},
-			} {
-				rawTier, tierSet := profiles[index][tierField.name]
-				*tierField.set = tierSet
-				*tierField.nullFlag = tierSet && bytes.Equal(bytes.TrimSpace(rawTier), []byte("null"))
-				var fields map[string]json.RawMessage
-				if json.Unmarshal(rawTier, &fields) == nil {
-					rawEffort, effortSet := fields["reasoning_effort"]
-					tierField.tier.reasoningEffortSet = effortSet
-					tierField.tier.reasoningEffortNull = effortSet && bytes.Equal(bytes.TrimSpace(rawEffort), []byte("null"))
-				}
-			}
-			var classifier map[string]json.RawMessage
-			if json.Unmarshal(profiles[index]["classifier"], &classifier) != nil {
-				continue
-			}
-			markPolicyClassifierFieldPresence(&cfg.PolicyProfiles[index].Classifier, func(field string) bool {
-				_, ok := classifier[field]
-				return ok
-			}, func(field string) bool {
-				raw, ok := classifier[field]
-				return ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-			})
-		}
-	}
-}
-
-func markYAMLProvidersConfigFieldPresence(body []byte, cfg *ProvidersConfig) {
-	if cfg == nil {
-		return
-	}
-	decoder := yaml.NewDecoder(bytes.NewReader(body))
-	var document yaml.Node
-	if decoder.Decode(&document) != nil || len(document.Content) == 0 {
-		return
-	}
-	root := document.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return
-	}
-	if cfg.StateBindings != nil {
-		bindings := yamlDereferenceAlias(yamlMappingValue(root, "state_bindings"))
-		if bindings != nil && bindings.Kind == yaml.MappingNode {
-			cfg.StateBindings.maxEntriesSet = yamlMappingHasField(bindings, "max_entries")
-		}
-	}
-	if cfg.ConversationMigration != nil {
-		migration := yamlDereferenceAlias(yamlMappingValue(root, "conversation_migration"))
-		if migration != nil && migration.Kind == yaml.MappingNode {
-			cfg.ConversationMigration.maxHistoryBytesSet = yamlMappingHasField(migration, "max_history_bytes")
-			cfg.ConversationMigration.maxTotalBytesSet = yamlMappingHasField(migration, "max_total_bytes")
-			cfg.ConversationMigration.maxSnapshotsSet = yamlMappingHasField(migration, "max_snapshots")
-		}
-	}
-
-	if providers := yamlMappingValue(root, "providers"); providers != nil && providers.Kind == yaml.SequenceNode {
-		for index, provider := range providers.Content {
-			provider = yamlDereferenceAlias(provider)
-			if index >= len(cfg.Providers) || provider == nil || provider.Kind != yaml.MappingNode {
-				continue
-			}
-			cfg.Providers[index].trustDomainSet = yamlMappingHasField(provider, "trust_domain")
-			cfg.Providers[index].classifierNoStoreSupportedSet = yamlMappingHasField(provider, "classifier_no_store_supported")
-			cfg.Providers[index].hostedToolsSet = yamlMappingHasField(provider, "hosted_tools")
-		}
-	}
-	if routes := yamlMappingValue(root, "model_routes"); routes != nil && routes.Kind == yaml.SequenceNode {
-		for index, route := range routes.Content {
-			route = yamlDereferenceAlias(route)
-			if index >= len(cfg.ModelRoutes) || route == nil || route.Kind != yaml.MappingNode {
-				continue
-			}
-			cfg.ModelRoutes[index].exposureSet = yamlMappingHasField(route, "exposure")
-			cfg.ModelRoutes[index].internalPurposeSet = yamlMappingHasField(route, "internal_purpose")
-			cfg.ModelRoutes[index].publicIDSet = yamlMappingHasField(route, "public_id")
-			cfg.ModelRoutes[index].modelPickerEnabledSet = yamlMappingHasField(route, "model_picker_enabled")
-			cfg.ModelRoutes[index].modelPickerCategorySet = yamlMappingHasField(route, "model_picker_category")
-		}
-	}
-	if profiles := yamlMappingValue(root, "policy_profiles"); profiles != nil && profiles.Kind == yaml.SequenceNode {
-		for index, profile := range profiles.Content {
-			profile = yamlDereferenceAlias(profile)
-			if index >= len(cfg.PolicyProfiles) || profile == nil || profile.Kind != yaml.MappingNode {
-				continue
-			}
-			profileCfg := &cfg.PolicyProfiles[index]
-			for _, tierField := range []struct {
-				name          string
-				tier          *PolicyTierConfig
-				set, nullFlag *bool
-			}{
-				{name: "lightweight", tier: &profileCfg.Lightweight, set: &profileCfg.lightweightSet, nullFlag: &profileCfg.lightweightNull},
-				{name: "powerful", tier: &profileCfg.Powerful, set: &profileCfg.powerfulSet, nullFlag: &profileCfg.powerfulNull},
-			} {
-				*tierField.set = yamlMappingHasField(profile, tierField.name)
-				*tierField.nullFlag = yamlMappingFieldIsNull(profile, tierField.name)
-				tier := yamlDereferenceAlias(yamlMappingValue(profile, tierField.name))
-				if tier != nil && tier.Kind == yaml.MappingNode {
-					tierField.tier.reasoningEffortSet = yamlMappingHasField(tier, "reasoning_effort")
-					tierField.tier.reasoningEffortNull = yamlMappingFieldIsNull(tier, "reasoning_effort")
-				}
-			}
-			classifier := yamlDereferenceAlias(yamlMappingValue(profile, "classifier"))
-			if classifier == nil || classifier.Kind != yaml.MappingNode {
-				continue
-			}
-			markPolicyClassifierFieldPresence(&cfg.PolicyProfiles[index].Classifier, func(field string) bool {
-				return yamlMappingHasField(classifier, field)
-			}, func(field string) bool {
-				return yamlMappingFieldIsNull(classifier, field)
-			})
-		}
-	}
 }
 
 func yamlDereferenceAlias(node *yaml.Node) *yaml.Node {
@@ -1804,89 +1388,213 @@ func yamlDereferenceAlias(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-func markPolicyClassifierFieldPresence(classifier *PolicyClassifierConfig, has func(string) bool, isNull func(string) bool) {
-	if classifier == nil || has == nil {
-		return
-	}
-	classifier.reasoningEffortSet = has("reasoning_effort")
-	classifier.timeoutMSSet = has("timeout_ms")
-	classifier.maxCompletionTokensSet = has("max_completion_tokens")
-	classifier.maxRequestBytesSet = has("max_request_bytes")
-	classifier.recentTurnsSet = has("recent_turns")
-	classifier.maxConcurrencySet = has("max_concurrency")
-	classifier.observeSampleRateSet = has("observe_sample_rate")
-	if isNull == nil {
-		return
-	}
-	classifier.reasoningEffortNull = isNull("reasoning_effort")
-	classifier.timeoutMSNull = isNull("timeout_ms")
-	classifier.maxCompletionTokensNull = isNull("max_completion_tokens")
-	classifier.maxRequestBytesNull = isNull("max_request_bytes")
-	classifier.recentTurnsNull = isNull("recent_turns")
-	classifier.maxConcurrencyNull = isNull("max_concurrency")
-	classifier.observeSampleRateNull = isNull("observe_sample_rate")
+type configPresence uint8
+
+const (
+	configMissing configPresence = iota
+	configNull
+	configPresent
+)
+
+type configValue interface {
+	object() configObject
+	items() []configObject
+	presence() configPresence
 }
 
-func yamlMappingFieldIsNull(node *yaml.Node, field string) bool {
-	value := yamlDereferenceAlias(yamlMappingValue(node, field))
-	if value == nil {
-		return false
-	}
-	if value.Tag == "!!null" {
-		return true
-	}
-	trimmed := strings.TrimSpace(value.Value)
-	return value.Kind == yaml.ScalarNode && (trimmed == "" || trimmed == "~" || strings.EqualFold(trimmed, "null"))
+type configObject []struct {
+	name  string
+	value configValue
 }
 
-func yamlMappingHasField(node *yaml.Node, field string) bool {
-	if node == nil || node.Kind != yaml.MappingNode {
-		return false
-	}
-	for index := 0; index+1 < len(node.Content); index += 2 {
-		if node.Content[index].Value == field {
-			return true
+func (o configObject) get(name string) configValue {
+	for _, field := range o {
+		if field.name == name {
+			return field.value
 		}
 	}
-	return false
+	return jsonConfigValue(nil)
 }
 
-func jsonTopLevelConfigFields(body []byte) (map[string]bool, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, err
+func (o configObject) has(name string) bool { return o.get(name).presence() != configMissing }
+
+type jsonConfigValue json.RawMessage
+
+func (v jsonConfigValue) object() configObject {
+	if len(v) == 0 || v[0] != '{' {
+		return nil
 	}
-	if raw == nil {
-		return nil, fmt.Errorf("top-level provider configuration must be a JSON object")
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(v, &fields) != nil {
+		return nil
 	}
-	present := make(map[string]bool, len(raw))
-	for key := range raw {
-		present[key] = true
+	obj := make(configObject, len(fields))
+	for i, name := range slices.Sorted(maps.Keys(fields)) {
+		obj[i].name = name
+		obj[i].value = jsonConfigValue(fields[name])
 	}
-	return present, nil
+	return obj
 }
 
-func yamlTopLevelConfigFields(body []byte) (map[string]bool, error) {
-	decoder := yaml.NewDecoder(bytes.NewReader(body))
-	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
-		return nil, err
+func (v jsonConfigValue) items() []configObject {
+	if len(v) == 0 || v[0] != '[' {
+		return nil
 	}
-	present := make(map[string]bool)
-	if len(document.Content) == 0 {
-		return present, nil
+	var raw []json.RawMessage
+	if json.Unmarshal(v, &raw) != nil {
+		return nil
 	}
-	root := document.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("top-level provider configuration must be a YAML mapping")
+	items := make([]configObject, len(raw))
+	for i, item := range raw {
+		items[i] = jsonConfigValue(item).object()
 	}
-	for index := 0; index+1 < len(root.Content); index += 2 {
-		key := root.Content[index]
-		if key.Kind == yaml.ScalarNode {
-			present[key.Value] = true
+	return items
+}
+
+func (v jsonConfigValue) presence() configPresence {
+	if len(v) == 0 {
+		return configMissing
+	}
+	if string(v) == "null" {
+		return configNull
+	}
+	return configPresent
+}
+
+type yamlConfigValue struct{ *yaml.Node }
+
+func (v yamlConfigValue) object() configObject {
+	if v.Kind != yaml.MappingNode {
+		return nil
+	}
+	obj := make(configObject, len(v.Content)/2)
+	for i := range obj {
+		obj[i].name = v.Content[2*i].Value
+		obj[i].value = yamlConfigValue{yamlDereferenceAlias(v.Content[2*i+1])}
+	}
+	return obj
+}
+
+func (v yamlConfigValue) items() []configObject {
+	if v.Kind != yaml.SequenceNode {
+		return nil
+	}
+	items := make([]configObject, len(v.Content))
+	for i, node := range v.Content {
+		items[i] = yamlConfigValue{yamlDereferenceAlias(node)}.object()
+	}
+	return items
+}
+
+func (v yamlConfigValue) presence() configPresence {
+	text := strings.TrimSpace(v.Value)
+	if v.Tag == "!!null" || v.Kind == yaml.ScalarNode && (text == "" || text == "~" || strings.EqualFold(text, "null")) {
+		return configNull
+	}
+	return configPresent
+}
+
+type configSection struct {
+	name     string
+	fields   map[string]struct{}
+	list     bool
+	children []configSection
+}
+
+var providerConfigSchema = configSection{fields: topLevelProviderConfigFields, children: []configSection{
+	{name: "state_bindings", fields: stateBindingsConfigFields},
+	{name: "conversation_migration", fields: conversationMigrationConfigFields},
+	{name: "providers", fields: providerConfigFields, list: true, children: []configSection{
+		{name: "models", fields: providerModelConfigFields, list: true},
+	}},
+	{name: "model_routes", fields: modelRouteConfigFields, list: true, children: []configSection{
+		{name: "targets", fields: modelRouteTargetConfigFields, list: true},
+		{name: "routing", fields: modelRouteRoutingConfigFields},
+	}},
+	{name: "policy_profiles", fields: policyProfileConfigFields, list: true, children: []configSection{
+		{name: "lightweight", fields: policyTierConfigFields},
+		{name: "powerful", fields: policyTierConfigFields},
+		{name: "classifier", fields: policyClassifierConfigFields},
+		{name: "data_policy", fields: policyDataPolicyConfigFields},
+	}},
+}}
+
+func (s configSection) validate(obj configObject, path string) error {
+	for _, field := range obj {
+		if _, ok := s.fields[field.name]; !ok {
+			return configPathError(appendConfigObjectPath(path, field.name), "unknown field %q", field.name)
 		}
 	}
-	return present, nil
+	for _, child := range s.children {
+		value := obj.get(child.name)
+		childPath := appendConfigObjectPath(path, child.name)
+		if child.list {
+			for i, item := range value.items() {
+				if err := child.validate(item, fmt.Sprintf("%s[%d]", childPath, i)); err != nil {
+					return err
+				}
+			}
+		} else if err := child.validate(value.object(), childPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (root configObject) markPresence(cfg *ProvidersConfig) {
+	cfg.schemaVersionSet = root.has("schema_version")
+	cfg.modelRoutesSet = root.has("model_routes")
+	cfg.policyProfilesSet = root.has("policy_profiles")
+	cfg.stateBindingsSet = root.has("state_bindings")
+	cfg.conversationMigrationSet = root.has("conversation_migration")
+	if cfg.StateBindings != nil {
+		cfg.StateBindings.maxEntriesSet = root.get("state_bindings").object().has("max_entries")
+	}
+	if cfg.ConversationMigration != nil {
+		fields := root.get("conversation_migration").object()
+		cfg.ConversationMigration.maxHistoryBytesSet = fields.has("max_history_bytes")
+		cfg.ConversationMigration.maxTotalBytesSet = fields.has("max_total_bytes")
+		cfg.ConversationMigration.maxSnapshotsSet = fields.has("max_snapshots")
+	}
+	for i, fields := range root.get("providers").items() {
+		if i >= len(cfg.Providers) {
+			break
+		}
+		provider := &cfg.Providers[i]
+		provider.trustDomainSet = fields.has("trust_domain")
+		provider.classifierNoStoreSupportedSet = fields.has("classifier_no_store_supported")
+		provider.hostedToolsSet = fields.has("hosted_tools")
+	}
+	for i, fields := range root.get("model_routes").items() {
+		if i >= len(cfg.ModelRoutes) {
+			break
+		}
+		route := &cfg.ModelRoutes[i]
+		route.exposureSet = fields.has("exposure")
+		route.internalPurposeSet = fields.has("internal_purpose")
+		route.publicIDSet = fields.has("public_id")
+		route.modelPickerEnabledSet = fields.has("model_picker_enabled")
+		route.modelPickerCategorySet = fields.has("model_picker_category")
+	}
+	for i, fields := range root.get("policy_profiles").items() {
+		if i >= len(cfg.PolicyProfiles) {
+			break
+		}
+		profile := &cfg.PolicyProfiles[i]
+		light, power := fields.get("lightweight"), fields.get("powerful")
+		profile.lightweightPresence = light.presence()
+		profile.powerfulPresence = power.presence()
+		profile.Lightweight.reasoningEffortPresence = light.object().get("reasoning_effort").presence()
+		profile.Powerful.reasoningEffortPresence = power.object().get("reasoning_effort").presence()
+		classifier := fields.get("classifier").object()
+		profile.Classifier.reasoningEffortPresence = classifier.get("reasoning_effort").presence()
+		profile.Classifier.timeoutMSPresence = classifier.get("timeout_ms").presence()
+		profile.Classifier.maxCompletionTokensPresence = classifier.get("max_completion_tokens").presence()
+		profile.Classifier.maxRequestBytesPresence = classifier.get("max_request_bytes").presence()
+		profile.Classifier.recentTurnsPresence = classifier.get("recent_turns").presence()
+		profile.Classifier.maxConcurrencyPresence = classifier.get("max_concurrency").presence()
+		profile.Classifier.observeSampleRatePresence = classifier.get("observe_sample_rate").presence()
+	}
 }
 
 func rejectDuplicateJSONMappingKeys(body []byte) error {
@@ -2004,18 +1712,6 @@ func (s *jsonDuplicateKeyScanner) pathString() string {
 		}
 	}
 	return path.String()
-}
-
-func rejectDuplicateYAMLMappingKeys(body []byte, allowMergeKeys bool) error {
-	decoder := yaml.NewDecoder(bytes.NewReader(body))
-	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
-		return err
-	}
-	if len(document.Content) == 0 {
-		return nil
-	}
-	return scanYAMLNodeForDuplicateKeys(document.Content[0], "", make(map[*yaml.Node]bool), allowMergeKeys)
 }
 
 func scanYAMLNodeForDuplicateKeys(node *yaml.Node, path string, visiting map[*yaml.Node]bool, allowMergeKeys bool) error {
