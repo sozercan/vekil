@@ -2102,6 +2102,7 @@ type routeAttemptResponseObserver struct {
 	acceptIncompleteResponses bool
 	requireResponsesTerminal  bool
 	requireMessageStop        bool
+	chatPassthrough           bool
 	terminal                  bool
 	cleanupTimedOut           bool
 	line                      []byte
@@ -2350,6 +2351,9 @@ func (o *routeAttemptResponseObserver) observeSSEEvent(eventType, data string) b
 		return false
 	default:
 		inspection := inspectOpenAIChatStreamEvent(eventType, data)
+		if inspection.decodeErr != nil && !o.chatPassthrough {
+			inspection.failure = &explicitRouteStreamFailure{statusCode: http.StatusBadGateway, message: inspection.decodeErr.Error()}
+		}
 		if o.captureCopilotUsage && inspection.chunk != nil {
 			if usage, ok := parseCopilotUsage(inspection.chunk.CopilotUsage); ok {
 				o.copilotUsage.merge(usage)
@@ -2983,6 +2987,7 @@ func observeRouteAttemptResponse(resp *http.Response, record *routeAttemptRecord
 	observer.azureTraffic = traffic
 	if resp.Request != nil {
 		observer.attemptCtx = resp.Request.Context()
+		observer.chatPassthrough, _ = observer.attemptCtx.Value(directChatPassthroughKey{}).(bool)
 	}
 	if terminal, ok := routeAttemptPreparedTerminalFromResponse(resp); ok && endpoint == providerEndpointResponses && !terminal.Response.Usage.isZero() {
 		observer.mu.Lock()

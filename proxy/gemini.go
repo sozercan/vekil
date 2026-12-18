@@ -1625,15 +1625,29 @@ func normalizeGeminiFunctionResponse(raw json.RawMessage, unwrapCLITextOutput bo
 
 var errGeminiToolCall = errors.New("upstream returned a malformed function call")
 
-func geminiToolArguments(name, arguments string) (json.RawMessage, error) {
+func geminiGenerationInterrupted(finishReason string) bool {
+	return finishReason == "length" || finishReason == "content_filter"
+}
+
+func geminiToolArguments(name, arguments, finishReason string) (json.RawMessage, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errGeminiToolCall
 	}
-	if strings.TrimSpace(arguments) == "" {
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" {
+		if geminiGenerationInterrupted(finishReason) {
+			return nil, nil
+		}
 		return json.RawMessage(`{}`), nil
 	}
+	if trimmed[0] != '{' {
+		return nil, errGeminiToolCall
+	}
 	args, err := canonicalizeJSON(json.RawMessage(arguments))
-	if err != nil || len(args) == 0 || args[0] != '{' {
+	if geminiGenerationInterrupted(finishReason) && errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, errGeminiToolCall
 	}
 	return args, nil
@@ -1681,9 +1695,12 @@ func TranslateOpenAIToGemini(resp *models.OpenAIResponse) *models.GeminiGenerate
 	}
 
 	for _, toolCall := range choice.Message.ToolCalls {
-		args, err := geminiToolArguments(toolCall.Function.Name, toolCall.Function.Arguments)
+		args, err := geminiToolArguments(toolCall.Function.Name, toolCall.Function.Arguments, derefString(choice.FinishReason))
 		if err != nil {
 			return nil
+		}
+		if args == nil {
+			continue
 		}
 		content.Parts = append(content.Parts, models.GeminiPart{
 			FunctionCall: &models.GeminiFunctionCall{

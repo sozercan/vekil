@@ -520,7 +520,7 @@ func streamChatEventsToGemini(w http.ResponseWriter, stream *chatStreamEventStre
 		return errChatStreamClientWriteFailed
 	}
 	if aggregator != nil {
-		callbacks.OnFinal(aggregator.buildResponse())
+		callbacks.OnFinal(state.finalResponse(aggregator))
 	}
 	return nil
 }

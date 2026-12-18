@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -315,7 +316,7 @@ func streamOpenAIToGeminiWithLifecycle(
 		return
 	}
 	if onFinalResponse != nil {
-		onFinalResponse(aggregator.buildResponse())
+		onFinalResponse(state.finalResponse(aggregator))
 	}
 }
 
@@ -500,6 +501,20 @@ func (s *geminiStreamState) finish() bool {
 	return s.writeTail()
 }
 
+func (s *geminiStreamState) finalResponse(aggregator *openAIResponseAggregator) *models.OpenAIResponse {
+	if !geminiGenerationInterrupted(s.storedFinishReason) {
+		return aggregator.buildResponse()
+	}
+	resp := aggregator.buildResponseWithOptions(openAIResponseBuildOptions{preserveInvalidToolArguments: true})
+	for i := range resp.Choices {
+		message := &resp.Choices[i].Message
+		message.ToolCalls = slices.DeleteFunc(message.ToolCalls, func(call models.OpenAIToolCall) bool {
+			return !json.Valid([]byte(call.Function.Arguments))
+		})
+	}
+	return resp
+}
+
 func (s *geminiStreamState) flushToolCalls() bool {
 	if len(s.bufferedToolCalls) == 0 {
 		return true
@@ -518,10 +533,13 @@ func (s *geminiStreamState) flushToolCalls() bool {
 	var parts []models.GeminiPart
 	for _, toolIndex := range toolIndexes {
 		buffered := s.bufferedToolCalls[toolIndex]
-		normalized, err := geminiToolArguments(buffered.Name, buffered.Arguments.String())
+		normalized, err := geminiToolArguments(buffered.Name, buffered.Arguments.String(), s.storedFinishReason)
 		if err != nil {
 			s.upstreamProtocolError = err
 			return false
+		}
+		if normalized == nil {
+			continue
 		}
 
 		parts = append(parts, models.GeminiPart{

@@ -18,6 +18,8 @@ import (
 	"github.com/sozercan/vekil/models"
 )
 
+type directChatPassthroughKey struct{}
+
 type chatCompletionsMode struct {
 	clientRequestedStream      bool
 	clientRequestedStreamUsage bool
@@ -3486,6 +3488,9 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 
 	responseModel := explicitRoutePublicModel(route, publicModel)
 	bodyBytes = detachBorrowedRequestBody(bodyBytes, pooledBody)
+	if mode.clientRequestedStream {
+		upstreamCtx = context.WithValue(upstreamCtx, directChatPassthroughKey{}, true)
+	}
 	result, err := h.executeRoutedChatCompletions(upstreamCtx, bodyBytes, mode, chatExecutionOptions{}, requestedModel)
 	if err != nil {
 		if h.handleShutdownError(w, r, upstreamCtx, err) {

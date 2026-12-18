@@ -716,6 +716,51 @@ func TestRouteAttemptObservesCumulativelyOversizedResponsesTerminal(t *testing.T
 	}
 }
 
+func TestChatAttemptAfterUnrecognizedDelta(t *testing.T) {
+	const request = `{"model":"public-model","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`
+	const delta = `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"public-model","choices":[{"index":0,"delta":{"content":[{"type":"text","text":"mid"}]}}]}` + "\n\n"
+	for _, tc := range []struct {
+		name      string
+		tail      string
+		translate bool
+		outcome   routeAttemptOutcome
+		status    int
+	}{
+		{"done", "data: [DONE]\n\n", false, routeAttemptOutcomeSucceeded, http.StatusOK},
+		{"rate limit", `data: {"error":{"message":"quota","type":"rate_limit_error","code":"rate_limit_exceeded"}}` + "\n\n", false, routeAttemptOutcomeFailed, http.StatusTooManyRequests},
+		{"Anthropic translation", "data: [DONE]\n\n", true, routeAttemptOutcomeFailed, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := delta + tc.tail
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, stream)
+			}))
+			defer upstream.Close()
+			h := newExplicitRouteSurfaceHandler(t, providerTypeOpenAICompatible, providerEndpointChatCompletions, upstream.URL, upstream.URL)
+			h.stats = newStatsCollector()
+			ctx, _ := WithRequestSummary(context.Background())
+			w := httptest.NewRecorder()
+			if tc.translate {
+				const messages = `{"model":"public-model","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+				h.HandleAnthropicMessages(w, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(messages)).WithContext(ctx))
+				if !strings.Contains(w.Body.String(), errOpenAIStreamMalformedChunk.Error()) {
+					t.Fatalf("expected a translation error, got %d %q", w.Code, w.Body.String())
+				}
+			} else {
+				h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(request)).WithContext(ctx))
+				if w.Code != http.StatusOK || w.Body.String() != stream {
+					t.Fatalf("passthrough = %d %q, want 200 %q", w.Code, w.Body.String(), stream)
+				}
+			}
+			attempts := h.stats.snapshot().RecentAttempts
+			if len(attempts) != 1 || attempts[0].Outcome != tc.outcome || attempts[0].StatusCode != tc.status {
+				t.Fatalf("attempts = %+v, want one %s/%d", attempts, tc.outcome, tc.status)
+			}
+		})
+	}
+}
+
 func TestStreamingTerminalFailureCannotBeWeakenedByLaterSuccessInSameRead(t *testing.T) {
 	tests := []struct {
 		name             string

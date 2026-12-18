@@ -202,6 +202,7 @@ func (f *explicitRouteStreamFailure) asUpstreamError(headers http.Header) error 
 
 type explicitRouteStreamInspection struct {
 	chunk           *models.OpenAIStreamChunk
+	decodeErr       error
 	progress        upstreamSemanticProgress
 	failure         *explicitRouteStreamFailure
 	terminalSuccess bool
@@ -276,10 +277,7 @@ func inspectOpenAIChatStreamEvent(eventType, data string) explicitRouteStreamIns
 	var raw map[string]json.RawMessage
 	chunk, err := decodeOpenAIStreamChunk(data)
 	if err != nil || json.Unmarshal([]byte(data), &raw) != nil {
-		return explicitRouteStreamInspection{
-			progress: upstreamProgressUnknown,
-			failure:  &explicitRouteStreamFailure{statusCode: http.StatusBadGateway, message: errOpenAIStreamMalformedChunk.Error()},
-		}
+		return explicitRouteStreamInspection{progress: upstreamProgressUnknown, decodeErr: errOpenAIStreamMalformedChunk}
 	}
 
 	progress := classifyOpenAIChatChunkProgress(raw)
@@ -773,12 +771,15 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
 		result := inspectOpenAIChatStreamEvent(eventType, data)
+		progress = mergeUpstreamSemanticProgress(progress, result.progress)
+		if result.decodeErr != nil {
+			streamReadErr = result.decodeErr
+			return false
+		}
 		if result.failure != nil {
-			progress = mergeUpstreamSemanticProgress(progress, result.progress)
 			streamReadErr = &openAIStreamError{Type: result.failure.errType, Code: result.failure.code, Message: result.failure.Error()}
 			return false
 		}
-		progress = mergeUpstreamSemanticProgress(progress, result.progress)
 		if result.terminalSuccess && strings.TrimSpace(data) == "[DONE]" {
 			sawDone = true
 			return false
