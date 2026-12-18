@@ -1692,6 +1692,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 	canonicalRefresh := isCanonicalModelsQuery(rawQuery)
 	rawEntries := make([]json.RawMessage, 0)
 	owners := make(map[string]mergedModelReservation)
+	copilotModels := make(map[string]bool)
 	if registry := setup.routeRegistry(); registry != nil {
 		for _, route := range registry.explicitRoutes() {
 			if route == nil {
@@ -1756,6 +1757,9 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 			}
 			if appendModel {
 				rawEntries = append(rawEntries, model.raw)
+				if provider.kind == providerTypeCopilot {
+					copilotModels[model.publicID] = true
+				}
 			}
 		}
 	}
@@ -1782,7 +1786,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 	}
 
 	annotated, responsesOverChat := h.annotateResponsesOverChatCatalog(body)
-	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat)
+	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat, copilotModels)
 	var responseETag string
 	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) || fusionPlanned || (len(setup.providerOrder) > 1 && len(providerETags) > 0) {
 		responseETag = fmt.Sprintf(`"vekil-%x"`, sha256.Sum256(representation))
@@ -1844,10 +1848,29 @@ func reserveMergedModelOwner(owners map[string]mergedModelReservation, model pro
 }
 
 func transformModelsResponse(body []byte) []byte {
-	return transformModelsResponseWithCompatibility(body, nil)
+	return transformModelsResponseWithCompatibility(body, nil, nil)
 }
 
-func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map[string]struct{}) []byte {
+func copilotAutoCompactTokenLimit(contextWindow, totalWindow *int64, maxOutputTokens json.RawMessage) *int64 {
+	if contextWindow == nil || totalWindow == nil {
+		return nil
+	}
+	var output int64
+	if json.Unmarshal(maxOutputTokens, &output) != nil || output <= 0 || output >= *totalWindow {
+		return nil
+	}
+	budget := *totalWindow - output
+	if *contextWindow <= budget {
+		return nil
+	}
+	limit := budget/100*95 + budget%100*95/100
+	if limit == 0 {
+		return nil
+	}
+	return &limit
+}
+
+func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map[string]struct{}, copilotModels map[string]bool) []byte {
 	var upstream struct {
 		Data   []json.RawMessage `json:"data"`
 		Object string            `json:"object"`
@@ -1914,12 +1937,13 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 			SupportedEndpoints []string `json:"supported_endpoints"`
 			Capabilities       struct {
 				Limits struct {
-					MaxContextWindowTokens int64 `json:"max_context_window_tokens"`
-					ContextWindow          int64 `json:"context_window"`
-					ContextWindowTokens    int64 `json:"context_window_tokens"`
-					MaxPromptTokens        int64 `json:"max_prompt_tokens"`
-					MaxPrompt              int64 `json:"max_prompt"`
-					MaxInputTokens         int64 `json:"max_input_tokens"`
+					MaxContextWindowTokens int64           `json:"max_context_window_tokens"`
+					MaxOutputTokens        json.RawMessage `json:"max_output_tokens"`
+					ContextWindow          int64           `json:"context_window"`
+					ContextWindowTokens    int64           `json:"context_window_tokens"`
+					MaxPromptTokens        int64           `json:"max_prompt_tokens"`
+					MaxPrompt              int64           `json:"max_prompt"`
+					MaxInputTokens         int64           `json:"max_input_tokens"`
 				} `json:"limits"`
 				Supports struct {
 					ParallelToolCalls bool     `json:"parallel_tool_calls"`
@@ -1987,6 +2011,9 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 		maxContextWindow := m.MaxContextWindow
 		if maxContextWindow == nil {
 			maxContextWindow = totalWindow
+		}
+		if m.AutoCompactTokenLimit == nil && supportsResponses && copilotModels[strings.TrimSpace(m.ID)] {
+			m.AutoCompactTokenLimit = copilotAutoCompactTokenLimit(ctxWindow, maxContextWindow, m.Capabilities.Limits.MaxOutputTokens)
 		}
 		if maxContextWindow == nil {
 			maxContextWindow = ctxWindow
