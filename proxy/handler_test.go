@@ -12346,6 +12346,56 @@ func TestHandleModels_CodexContractFixture(t *testing.T) {
 	}
 }
 
+func TestHandleModels_CopilotAutoCompactTokenLimit(t *testing.T) {
+	const limits = `"capabilities":{"limits":{"max_context_window_tokens":1050000,"max_prompt_tokens":1050000,"max_output_tokens":128000}}`
+	catalog := func(entries string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"object":"list","data":[%s]}`, entries)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	copilot := catalog(`
+		{"id":"astra","supported_endpoints":["/responses"],` + limits + `},
+		{"id":"explicit","supported_endpoints":["/responses"],"auto_compact_token_limit":800000,` + limits + `},
+		{"id":"capped","supported_endpoints":["/responses"],"capabilities":{"limits":{"max_context_window_tokens":400000,"max_prompt_tokens":272000,"max_output_tokens":128000}}},
+		{"id":"chat","supported_endpoints":["/chat/completions"],` + limits + `},
+		{"id":"rounded","supported_endpoints":["/responses"],"capabilities":{"limits":{"context_window_tokens":200050,"max_output_tokens":10000}}},
+		{"id":"no-output","supported_endpoints":["/responses"],"capabilities":{"limits":{"max_context_window_tokens":400000}}},
+		{"id":"total-only","supported_endpoints":["/responses"],"capabilities":{"limits":{"max_context_window_tokens":400000,"max_output_tokens":128000}}},
+		{"id":"prompt-only","supported_endpoints":["/responses"],"capabilities":{"limits":{"max_prompt_tokens":272000,"max_output_tokens":128000}}},
+		{"id":"invalid","supported_endpoints":["/responses"],"capabilities":{"limits":{"max_context_window_tokens":400000,"max_output_tokens":400000}}},
+		{"id":"malformed","supported_endpoints":["/responses"],"capabilities":{"limits":{"max_context_window_tokens":400000,"max_output_tokens":"unknown"}}}`)
+	other := catalog(`{"id":"other","owned_by":"github-copilot","supported_endpoints":["/responses"],` + limits + `}`)
+	h, err := NewProxyHandler(auth.NewTestAuthenticator("test"), logger.New(logger.LevelError),
+		withCopilotBaseURLForTest(copilot), WithProvidersConfig(ProvidersConfig{Providers: []ProviderConfig{
+			{ID: "github", Type: "copilot"},
+			{ID: "other", Type: "openai-compatible", Default: true, BaseURL: other, AuthType: "none", ModelDiscovery: "openai"},
+		}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	result := fetchROCCatalog(t, h)
+	astra := rocCatalogEntry(t, result.Models, "slug", "astra")
+	if astra["context_window"] != 1050000.0 || astra["max_context_window"] != 1050000.0 {
+		t.Errorf("changed advertised windows: %v", astra)
+	}
+	for id, want := range map[string]float64{"astra": 875900, "explicit": 800000, "total-only": 258400, "rounded": 180547} {
+		if got := rocCatalogEntry(t, result.Models, "slug", id)["auto_compact_token_limit"]; got != want {
+			t.Errorf("%s auto_compact_token_limit = %v, want %.0f", id, got, want)
+		}
+	}
+	for _, id := range []string{"capped", "chat", "no-output", "prompt-only", "invalid", "malformed", "other"} {
+		if got, ok := rocCatalogEntry(t, result.Models, "slug", id)["auto_compact_token_limit"]; ok {
+			t.Errorf("%s auto_compact_token_limit = %v, want absent", id, got)
+		}
+	}
+	if _, ok := rocCatalogEntry(t, result.Data, "id", "astra")["auto_compact_token_limit"]; ok {
+		t.Error("added auto_compact_token_limit to the upstream data entry")
+	}
+}
+
 func TestTransformModelsResponsePreservesCodexContextMetadata(t *testing.T) {
 	contextWindow := int64(272000)
 	maxContextWindow := int64(1000000)
