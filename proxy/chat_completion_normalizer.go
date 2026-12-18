@@ -580,8 +580,12 @@ func defaultOpenAIChatChoiceFinishReason(choice map[string]json.RawMessage) stri
 	return "stop"
 }
 
+var chatUsageFields = [...]string{
+	"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "prompt_tokens_details", "completion_tokens_details",
+}
+
 func normalizeOpenAIChatCompletionUsage(raw json.RawMessage) (json.RawMessage, bool) {
-	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+	if rawJSONIsNullOrEmpty(raw) {
 		return json.RawMessage(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), true
 	}
 
@@ -589,32 +593,38 @@ func normalizeOpenAIChatCompletionUsage(raw json.RawMessage) (json.RawMessage, b
 	if err := json.Unmarshal(raw, &usage); err != nil || usage == nil {
 		return raw, false
 	}
+	canonical := usage["prompt_tokens"] != nil && usage["completion_tokens"] != nil && usage["total_tokens"] != nil
+	if hasCaseFoldedJSONFieldAlias(usage, chatUsageFields[:]...) {
+		members, ok := decodeOrderedRawJSONObject(raw)
+		if !ok {
+			return raw, false
+		}
+		for _, member := range members {
+			for _, name := range chatUsageFields {
+				if strings.EqualFold(member.name, name) {
+					delete(usage, member.name)
+					usage[name] = member.value
+					break
+				}
+			}
+		}
+	}
 
-	changed := false
 	prompt, hasPrompt := jsonRawNumberAsInt64(usage["prompt_tokens"])
 	completion, hasCompletion := jsonRawNumberAsInt64(usage["completion_tokens"])
+	total, hasTotal := jsonRawNumberAsInt64(usage["total_tokens"])
+	inferTotal := !hasTotal || total == 0 && (prompt != 0 || completion != 0)
+	if canonical && hasPrompt && hasCompletion && !inferTotal {
+		return raw, false
+	}
 	if !hasPrompt {
 		usage["prompt_tokens"] = json.RawMessage("0")
-		prompt = 0
-		changed = true
 	}
 	if !hasCompletion {
 		usage["completion_tokens"] = json.RawMessage("0")
-		completion = 0
-		changed = true
 	}
-	total, hasTotal := jsonRawNumberAsInt64(usage["total_tokens"])
-	if !hasTotal || total == 0 && (prompt != 0 || completion != 0) {
-		if hasPrompt || hasCompletion {
-			usage["total_tokens"] = json.RawMessage(strconv.FormatInt(prompt+completion, 10))
-		} else {
-			usage["total_tokens"] = json.RawMessage("0")
-		}
-		changed = true
-	}
-
-	if !changed {
-		return raw, false
+	if inferTotal {
+		usage["total_tokens"] = json.RawMessage(strconv.FormatInt(prompt+completion, 10))
 	}
 	out, err := json.Marshal(usage)
 	if err != nil {

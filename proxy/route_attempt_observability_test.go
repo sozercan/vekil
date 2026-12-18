@@ -526,6 +526,8 @@ func TestNonStreamingChatUsageAliasesFollowWireOrder(t *testing.T) {
 	const request = `{"model":"public-model","messages":[{"role":"user","content":"hi"}],"max_tokens":0}`
 	const lower = `"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}`
 	const upper = `"Usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}`
+	prefix := `"padding":"` + strings.Repeat("p", routeAttemptObservationTail) + `",` + lower + `,`
+	largeUsage := `{"extra":"` + strings.Repeat("x", routeAttemptObservationJSONFieldMax) + `","total_tokens":18}`
 	for _, tc := range []struct {
 		name, fields string
 		want         int64
@@ -533,6 +535,11 @@ func TestNonStreamingChatUsageAliasesFollowWireOrder(t *testing.T) {
 		{"alias last", lower + `,` + upper, 18},
 		{"canonical last", upper + `,` + lower, 3},
 		{"alias only", upper, 18},
+		{"aliased total only", lower + `,"Usage":{"Total_Tokens":18}`, 18},
+		{"aliased count last", `"usage":{"prompt_tokens":1,"Prompt_Tokens":11,"Completion_Tokens":7}`, 18},
+		{"canonical count last", `"usage":{"Prompt_Tokens":11,"prompt_tokens":1,"Completion_Tokens":7}`, 8},
+		{"oversized alias", prefix + `"Usage":` + largeUsage, 18},
+		{"oversized escaped alias", prefix + `"Us\u0061ge":` + largeUsage, 18},
 		{"partial alias", lower + `,"Usage":{"reasoning_tokens":2}`, 0},
 		{"partial canonical", upper + `,"usage":{"prompt_tokens":2}`, 2},
 		{"Unicode alias last", lower + `,` + strings.Replace(upper, "Usage", "uſage", 1), 18},
@@ -557,6 +564,17 @@ func TestNonStreamingChatUsageAliasesFollowWireOrder(t *testing.T) {
 				if w.Code != http.StatusOK {
 					t.Fatalf("status %d: %s", w.Code, w.Body.String())
 				}
+				if path == "/v1/chat/completions" {
+					var client struct {
+						Usage map[string]json.RawMessage `json:"usage"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &client); err != nil {
+						t.Fatal(err)
+					}
+					if total, ok := jsonRawNumberAsInt64(client.Usage["total_tokens"]); !ok || total != tc.want {
+						t.Fatalf("client total_tokens = %s, want %d", client.Usage["total_tokens"], tc.want)
+					}
+				}
 				snapshot := h.stats.snapshot()
 				usage := routeAttemptBySequence(t, snapshot.RecentAttempts, 1).ReportedUsage
 				task := snapshot.TaskUsage.Totals.Usage.TotalTokens
@@ -564,6 +582,22 @@ func TestNonStreamingChatUsageAliasesFollowWireOrder(t *testing.T) {
 					t.Fatalf("attempt=%+v summary=%d task=%d, want %d tokens each", usage, summary.totalTokensValue, task, tc.want)
 				}
 			})
+		}
+	}
+}
+
+func TestRouteAttemptChatUsageTailBoundary(t *testing.T) {
+	const suffix = `","total_tokens":18,"meta":{"usage":{"total_tokens":99}}}}`
+	const start = `{"padding":"`
+	prefix := `{"Usage":` + start
+	for _, extra := range []int{0, 1} {
+		body := prefix + strings.Repeat("x", routeAttemptObservationTail-len(start)-len(suffix)+extra) + suffix
+		attempt := observeNonStreamingRouteAttempt(t, providerEndpointChatCompletions, body)
+		if extra == 0 && (attempt.ReportedUsage == nil || attempt.ReportedUsage.TotalTokens != 18) {
+			t.Fatalf("exact fit: usage=%+v, want 18", attempt.ReportedUsage)
+		}
+		if extra == 1 && attempt.ReportedUsage != nil {
+			t.Fatalf("truncated usage: recovered nested value %+v", attempt.ReportedUsage)
 		}
 	}
 }

@@ -1228,14 +1228,14 @@ const (
 )
 
 type routeAttemptJSONField struct {
-	name     string
-	maxBytes int
-	raw      []byte
-	complete bool
+	name       string
+	maxBytes   int
+	raw        []byte
+	begin, end int64
 }
 
-func (f *routeAttemptJSONField) start(c byte) {
-	f.complete = false
+func (f *routeAttemptJSONField) start(c byte, offset int64) {
+	f.begin, f.end = offset, 0
 	f.raw = append(f.raw[:0], c)
 }
 
@@ -1247,6 +1247,7 @@ func (f *routeAttemptJSONField) append(c byte) {
 
 type routeAttemptEnvelopeExtractor struct {
 	state       routeAttemptJSONState
+	offset      int64
 	malformed   bool
 	foldUsage   bool
 	closing     [routeAttemptObservationJSONDepthMax]byte
@@ -1296,7 +1297,7 @@ func (e *routeAttemptEnvelopeExtractor) field(name string) ([]byte, bool) {
 		return nil, false
 	}
 	f := e.lookup(name)
-	if f == nil || !f.complete || len(f.raw) > f.maxBytes || !json.Valid(f.raw) {
+	if f == nil || f.end == 0 || len(f.raw) > f.maxBytes || !json.Valid(f.raw) {
 		return nil, false
 	}
 	return f.raw, true
@@ -1309,17 +1310,21 @@ func (e *routeAttemptEnvelopeExtractor) complete() bool {
 func (e *routeAttemptEnvelopeExtractor) invalid() bool { return e != nil && e.malformed }
 
 func (e *routeAttemptEnvelopeExtractor) observe(p []byte) {
-	if e == nil || e.state == envelopeInvalid {
+	if e == nil {
 		return
 	}
-	for _, c := range p {
+	for i, c := range p {
+		if e.state == envelopeInvalid {
+			e.offset += int64(len(p) - i)
+			return
+		}
 		if !e.consume(c) {
 			e.malformed = true
 			if !e.recoverFieldBoundary(c) {
 				e.state = envelopeInvalid
-				return
 			}
 		}
+		e.offset++
 	}
 }
 
@@ -1358,7 +1363,7 @@ func (e *routeAttemptEnvelopeExtractor) consume(c byte) bool {
 			e.malformed = true
 			e.literal = ""
 		}
-		e.finishValue()
+		e.finishValue(e.offset)
 	}
 	if e.capture != nil {
 		e.capture.append(c)
@@ -1409,7 +1414,7 @@ func (e *routeAttemptEnvelopeExtractor) consumeStructural(c byte) bool {
 		}
 		if e.depth == 1 {
 			e.capture = &e.key
-			e.key.start(c)
+			e.key.start(c, e.offset)
 		}
 		e.token = envelopeString
 	case envelopeColon:
@@ -1459,7 +1464,7 @@ func (e *routeAttemptEnvelopeExtractor) close(c byte) bool {
 	if e.depth == 0 {
 		e.state = envelopeDone
 	} else {
-		e.finishValue()
+		e.finishValue(e.offset + 1)
 	}
 	return true
 }
@@ -1475,7 +1480,7 @@ func (e *routeAttemptEnvelopeExtractor) startValue(c byte) bool {
 		}
 		e.capture = e.lookup(key)
 		if e.capture != nil {
-			e.capture.start(c)
+			e.capture.start(c, e.offset)
 		}
 	}
 
@@ -1505,10 +1510,10 @@ func (e *routeAttemptEnvelopeExtractor) startValue(c byte) bool {
 	return true
 }
 
-func (e *routeAttemptEnvelopeExtractor) finishValue() {
+func (e *routeAttemptEnvelopeExtractor) finishValue(end int64) {
 	e.token = envelopeBetweenTokens
 	if e.depth == 1 && e.capture != nil {
-		e.capture.complete = true
+		e.capture.end = end
 		e.capture = nil
 	}
 	e.state = envelopeAfterValue
@@ -1526,7 +1531,7 @@ func (e *routeAttemptEnvelopeExtractor) consumeString(c byte) bool {
 			e.token = envelopeBetweenTokens
 			e.state = envelopeColon
 		} else {
-			e.finishValue()
+			e.finishValue(e.offset + 1)
 		}
 	default:
 		return c >= 0x20
@@ -2214,6 +2219,30 @@ func sniffOpenAIUsageFromBuffer(buf []byte, chatPassthrough bool) *models.OpenAI
 	return nil
 }
 
+func (e *routeAttemptEnvelopeExtractor) chatUsage(tail []byte) *models.OpenAIUsage {
+	if e == nil {
+		return sniffOpenAIUsageFromBuffer(tail, false)
+	}
+	f := e.lookup("usage")
+	if f == nil || len(f.raw) == 0 {
+		if e.complete() {
+			return nil
+		}
+		return sniffOpenAIUsageFromBuffer(tail, false)
+	}
+	if f.end == 0 {
+		return nil
+	}
+	if len(f.raw) <= f.maxBytes {
+		return decodeOpenAIUsageObject(f.raw)
+	}
+	start := e.offset - int64(len(tail))
+	if f.begin < start || f.end > e.offset {
+		return nil
+	}
+	return decodeOpenAIUsageObject(tail[f.begin-start : f.end-start])
+}
+
 func (o *routeAttemptResponseObserver) classifyInvalidNonStreamingEnvelopeLocked() {
 	if o == nil {
 		return
@@ -2381,14 +2410,7 @@ func (o *routeAttemptResponseObserver) inspectNonStreamingLocked() {
 			o.outcome = routeAttemptOutcomeFailed
 		}
 	default:
-		var usage *models.OpenAIUsage
-		if raw, ok := o.envelope.field("usage"); ok {
-			usage = decodeOpenAIUsageObject(raw)
-		}
-		if usage == nil {
-			usage = sniffOpenAIUsageFromBuffer(tail, false)
-		}
-		if usage != nil {
+		if usage := o.envelope.chatUsage(tail); usage != nil {
 			o.usage, o.haveUsage = statsTokenUsageFromOpenAI(usage)
 		}
 		if o.statusCode >= http.StatusOK && o.statusCode < http.StatusMultipleChoices {

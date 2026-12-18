@@ -524,7 +524,7 @@ func inspectCanonicalChatUsage(data []byte, pos int) (models.OpenAIUsage, int, b
 			usage.CompletionTokensDetails = nil
 			ok = json.Unmarshal(raw, &usage.CompletionTokensDetails) == nil
 		default:
-			for _, field := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "prompt_tokens_details", "completion_tokens_details"} {
+			for _, field := range chatUsageFields {
 				if rawJSONKeyEqualFold(key, field) {
 					return models.OpenAIUsage{}, 0, false
 				}
