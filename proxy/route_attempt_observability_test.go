@@ -522,6 +522,25 @@ func TestRouteAttemptObserverOversizedNonStreamingEnvelopes(t *testing.T) {
 	}
 }
 
+func TestRouteAttemptObserverReplacesDuplicateChatUsageDetails(t *testing.T) {
+	const counts = `"prompt_tokens":11,"completion_tokens":4,"total_tokens":15,` +
+		`"prompt_tokens_details":{"cached_tokens":8},"prompt_tokens_details":{},` +
+		`"completion_tokens_details":{"reasoning_tokens":3},"completion_tokens_details":{}`
+	padding := strings.Repeat("x", routeAttemptObservationTail)
+	for _, tc := range []struct{ name, body string }{
+		{"captured before tail", `{"usage":{` + counts + `},"padding":"` + padding + `"}`},
+		{"oversized usage recovered from tail", `{"padding":"` + padding + `","usage":{"extra":"` + padding[:routeAttemptObservationJSONFieldMax] + `",` + counts + `}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := observeNonStreamingRouteAttempt(t, providerEndpointChatCompletions, tc.body)
+			want := statsTokenUsage{PromptTokens: 11, CompletionTokens: 4, TotalTokens: 15}
+			if attempt.ReportedUsage == nil || *attempt.ReportedUsage != want {
+				t.Fatalf("reported usage = %+v, want %+v", attempt.ReportedUsage, want)
+			}
+		})
+	}
+}
+
 func TestRouteAttemptObserverValidatesNonStreamingChatEnvelopes(t *testing.T) {
 	tests := []struct {
 		name     string

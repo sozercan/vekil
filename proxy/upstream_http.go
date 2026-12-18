@@ -1176,12 +1176,16 @@ func sniffOpenAIUsage(body []byte) *models.OpenAIUsage {
 	if json.Unmarshal(body, &envelope) != nil || rawJSONIsNullOrEmpty(envelope.Usage) {
 		return nil
 	}
+	return decodeOpenAIUsageObject(envelope.Usage)
+}
+
+func decodeOpenAIUsageObject(raw []byte) *models.OpenAIUsage {
 	var usage struct {
 		models.OpenAIUsage
 		PromptDetails     json.RawMessage `json:"prompt_tokens_details"`
 		CompletionDetails json.RawMessage `json:"completion_tokens_details"`
 	}
-	if json.Unmarshal(envelope.Usage, &usage) != nil {
+	if json.Unmarshal(raw, &usage) != nil {
 		return nil
 	}
 	if usage.PromptDetails != nil && json.Unmarshal(usage.PromptDetails, &usage.PromptTokensDetails) != nil {

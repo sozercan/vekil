@@ -2197,11 +2197,8 @@ func sniffOpenAIUsageFromBuffer(buf []byte, chatPassthrough bool) *models.OpenAI
 					if usage := report.update(object); usage != nil {
 						return usage
 					}
-				} else {
-					var usage models.OpenAIUsage
-					if json.Unmarshal(object, &usage) == nil {
-						return &usage
-					}
+				} else if usage := decodeOpenAIUsageObject(object); usage != nil {
+					return usage
 				}
 			}
 		}
@@ -2379,10 +2376,7 @@ func (o *routeAttemptResponseObserver) inspectNonStreamingLocked() {
 	default:
 		var usage *models.OpenAIUsage
 		if raw, ok := o.envelope.field("usage"); ok {
-			var extracted models.OpenAIUsage
-			if json.Unmarshal(raw, &extracted) == nil {
-				usage = &extracted
-			}
+			usage = decodeOpenAIUsageObject(raw)
 		}
 		if usage == nil {
 			usage = sniffOpenAIUsageFromBuffer(tail, false)
