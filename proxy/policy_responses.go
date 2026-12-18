@@ -62,9 +62,8 @@ func (h *ProxyHandler) handlePolicyResponses(w http.ResponseWriter, r *http.Requ
 		publicModel = strings.TrimSpace(canonicalPublicID)
 	}
 
-	terminalParallelToolCalls := cloneBoolPtr(policyPlan.terminalParallelToolCalls)
-	parallelPreparation := policyParallelToolCallsPreparation(policyPlan.contract, terminalParallelToolCalls)
-	chatBody, mode := preparePolicyOpenAIChatCompletionsRequest(translated.Body, policyPlan.contract, terminalParallelToolCalls)
+	parallelPreparation := policyParallelToolCallsPreparation(policyPlan.contract, policyPlan.terminalParallelToolCalls)
+	chatBody, mode := prepareOpenAIChatCompletionsRequestWithMode(translated.Body, parallelPreparation, parseOpenAIChatCompletionsMode(translated.Body))
 	if parallelPreparation != chatParallelToolCallsDefault {
 		translated.Response.ParallelToolCalls = false
 	}

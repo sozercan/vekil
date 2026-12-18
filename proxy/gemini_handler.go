@@ -267,14 +267,14 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 			passthrough: func(resp *http.Response) error {
 				body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
 				defer func() { _ = body.Close() }()
-				var parsed models.OpenAIResponse
-				if err := json.NewDecoder(body).Decode(&parsed); err != nil {
+				parsed, err := readOpenAIChatCompletion(body)
+				if err != nil {
 					if body.canceledAtFailure() {
 						return context.Canceled
 					}
 					return err
 				}
-				writeCompletion(&parsed)
+				writeCompletion(parsed)
 				return nil
 			},
 		})
@@ -414,14 +414,14 @@ func (h *ProxyHandler) handleGeminiGenerateContent(w http.ResponseWriter, r *htt
 		passthrough: func(resp *http.Response) error {
 			body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
 			defer func() { _ = body.Close() }()
-			var parsed models.OpenAIResponse
-			if err := json.NewDecoder(body).Decode(&parsed); err != nil {
+			parsed, err := readOpenAIChatCompletion(body)
+			if err != nil {
 				if body.canceledAtFailure() {
 					return context.Canceled
 				}
 				return err
 			}
-			writeCompletion(&parsed)
+			writeCompletion(parsed)
 			return nil
 		},
 	})
@@ -789,8 +789,8 @@ func (h *ProxyHandler) decodeGeminiProbeResponse(observationCtx context.Context,
 		return nil, false, protocolErr
 	}
 
-	var oaiResp models.OpenAIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&oaiResp); err != nil {
+	oaiResp, err := readOpenAIChatCompletion(resp.Body)
+	if err != nil {
 		return nil, false, &geminiProtocolError{
 			statusCode: http.StatusInternalServerError,
 			status:     "INTERNAL",
@@ -799,7 +799,7 @@ func (h *ProxyHandler) decodeGeminiProbeResponse(observationCtx context.Context,
 		}
 	}
 
-	return &oaiResp, false, nil
+	return oaiResp, false, nil
 }
 
 type geminiCountTokensEstimateError struct {

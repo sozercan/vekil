@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -276,6 +275,19 @@ func firstProviderChoiceStringField(choice map[string]json.RawMessage, key strin
 	return nil, false
 }
 
+func canonicalizeChatUsageKey(body []byte, payload map[string]json.RawMessage) {
+	alias := false
+	for key := range payload {
+		if key != "usage" && strings.EqualFold(key, "usage") {
+			delete(payload, key)
+			alias = true
+		}
+	}
+	if alias {
+		payload["usage"] = rawOpenAIUsage(body)
+	}
+}
+
 func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, now time.Time) ([]byte, bool, error) {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -288,7 +300,9 @@ func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, n
 		return body, false, nil
 	}
 
-	changed := false
+	_, hasUsage := payload["usage"]
+	canonicalizeChatUsageKey(body, payload)
+	changed := !hasUsage
 	if !hasNonEmptyStringJSONField(payload, "object") {
 		payload["object"] = mustMarshalRaw(openAIChatCompletionObject)
 		changed = true
@@ -313,7 +327,7 @@ func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, n
 		}
 	}
 
-	usage, usageChanged := normalizeOpenAIChatCompletionUsage(payload["usage"])
+	usage, usageChanged := normalizeOpenAIChatCompletionUsage(payload["usage"], false)
 	if usageChanged {
 		payload["usage"] = usage
 		changed = true
@@ -341,368 +355,6 @@ func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, n
 		return nil, false, err
 	}
 	return out, true, nil
-}
-
-func inspectCanonicalOpenAIChatCompletionResponse(body []byte, requestedModel string) (models.OpenAIUsage, bool) {
-	if usage, ok := inspectCanonicalOpenAIChatCompletionResponseFast(body, requestedModel); ok {
-		return usage, true
-	}
-	usage, ok := inspectCanonicalOpenAIChatCompletionResponseWithDecoder(body, requestedModel)
-	if !ok || usage == nil {
-		return models.OpenAIUsage{}, false
-	}
-	return *usage, true
-}
-
-func inspectCanonicalOpenAIChatCompletionResponseWithDecoder(body []byte, requestedModel string) (*models.OpenAIUsage, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-
-	root, err := decoder.Token()
-	if err != nil {
-		return nil, false
-	}
-	if delim, ok := root.(json.Delim); !ok || delim != '{' {
-		return nil, false
-	}
-
-	idOK := false
-	objectOK := false
-	createdOK := false
-	modelOK := strings.TrimSpace(requestedModel) == ""
-	choicesOK := false
-	usageOK := false
-	var usage *models.OpenAIUsage
-
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return nil, false
-		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return nil, false
-		}
-
-		switch key {
-		case "error":
-			return nil, false
-		case "id":
-			idOK = decodeCanonicalNonEmptyString(decoder)
-			if !idOK {
-				return nil, false
-			}
-		case "object":
-			objectOK = decodeCanonicalNonEmptyString(decoder)
-			if !objectOK {
-				return nil, false
-			}
-		case "created":
-			createdOK = decodeCanonicalCreated(decoder)
-			if !createdOK {
-				return nil, false
-			}
-		case "model":
-			modelOK = decodeCanonicalNonEmptyString(decoder)
-			if !modelOK {
-				return nil, false
-			}
-		case "choices":
-			choicesOK = inspectCanonicalOpenAIChatChoices(decoder)
-			if !choicesOK {
-				return nil, false
-			}
-		case "usage":
-			usage, usageOK = inspectCanonicalOpenAIUsage(decoder)
-			if !usageOK {
-				return nil, false
-			}
-		default:
-			if strings.EqualFold(key, "usage") {
-				return nil, false
-			}
-			if err := skipJSONValue(decoder); err != nil {
-				return nil, false
-			}
-		}
-	}
-
-	end, err := decoder.Token()
-	if err != nil {
-		return nil, false
-	}
-	if delim, ok := end.(json.Delim); !ok || delim != '}' {
-		return nil, false
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, false
-	}
-	if !idOK || !objectOK || !createdOK || !modelOK || !choicesOK || !usageOK {
-		return nil, false
-	}
-	return usage, true
-}
-
-func decodeCanonicalNonEmptyString(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	value, ok := token.(string)
-	return ok && strings.TrimSpace(value) != ""
-}
-
-func decodeCanonicalNonNullScalar(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil || token == nil {
-		return false
-	}
-	_, delimited := token.(json.Delim)
-	return !delimited
-}
-
-func decodeCanonicalCreated(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil || token == nil {
-		return false
-	}
-	if _, delimited := token.(json.Delim); delimited {
-		return false
-	}
-	number, ok := token.(json.Number)
-	if !ok {
-		return true
-	}
-	value, err := number.Int64()
-	return err != nil || value != 0
-}
-
-func inspectCanonicalOpenAIUsage(decoder *json.Decoder) (*models.OpenAIUsage, bool) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, false
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return nil, false
-	}
-
-	usage := &models.OpenAIUsage{}
-	promptOK := false
-	completionOK := false
-	totalOK := false
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return nil, false
-		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return nil, false
-		}
-
-		switch key {
-		case "prompt_tokens":
-			usage.PromptTokens, promptOK = decodeCanonicalInt(decoder)
-			if !promptOK {
-				return nil, false
-			}
-		case "completion_tokens":
-			usage.CompletionTokens, completionOK = decodeCanonicalInt(decoder)
-			if !completionOK {
-				return nil, false
-			}
-		case "total_tokens":
-			usage.TotalTokens, totalOK = decodeCanonicalInt(decoder)
-			if !totalOK {
-				return nil, false
-			}
-		case "reasoning_tokens":
-			usage.ReasoningTokens, ok = decodeCanonicalInt(decoder)
-			if !ok {
-				return nil, false
-			}
-		case "prompt_tokens_details":
-			var details *models.OpenAIPromptTokensDetails
-			if err := decoder.Decode(&details); err != nil {
-				return nil, false
-			}
-			usage.PromptTokensDetails = details
-		case "completion_tokens_details":
-			var details *models.OpenAICompletionTokensDetails
-			if err := decoder.Decode(&details); err != nil {
-				return nil, false
-			}
-			usage.CompletionTokensDetails = details
-		default:
-			if strings.EqualFold(key, "prompt_tokens") ||
-				strings.EqualFold(key, "completion_tokens") ||
-				strings.EqualFold(key, "total_tokens") ||
-				strings.EqualFold(key, "reasoning_tokens") ||
-				strings.EqualFold(key, "prompt_tokens_details") ||
-				strings.EqualFold(key, "completion_tokens_details") {
-				return nil, false
-			}
-			if err := skipJSONValue(decoder); err != nil {
-				return nil, false
-			}
-		}
-	}
-
-	end, err := decoder.Token()
-	if err != nil {
-		return nil, false
-	}
-	if delim, ok := end.(json.Delim); !ok || delim != '}' {
-		return nil, false
-	}
-	canonicalTotal := usage.TotalTokens != 0 || usage.PromptTokens == 0 && usage.CompletionTokens == 0
-	return usage, promptOK && completionOK && totalOK && canonicalTotal
-}
-
-func decodeCanonicalInt(decoder *json.Decoder) (int, bool) {
-	token, err := decoder.Token()
-	if err != nil {
-		return 0, false
-	}
-	number, ok := token.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	value, err := strconv.Atoi(number.String())
-	if err != nil {
-		return 0, false
-	}
-	return value, true
-}
-
-func inspectCanonicalOpenAIChatChoices(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '[' {
-		return false
-	}
-
-	for decoder.More() {
-		choiceToken, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		if delim, ok := choiceToken.(json.Delim); !ok || delim != '{' {
-			return false
-		}
-
-		indexOK := false
-		finishReasonOK := false
-		messageOK := false
-		providerToolShape := false
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return false
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return false
-			}
-
-			switch key {
-			case "index":
-				indexOK = decodeCanonicalNonNullScalar(decoder)
-				if !indexOK {
-					return false
-				}
-			case "finish_reason":
-				finishReasonOK = decodeCanonicalNonEmptyString(decoder)
-				if !finishReasonOK {
-					return false
-				}
-			case "message":
-				messageOK = inspectCanonicalOpenAIChatMessage(decoder)
-				if !messageOK {
-					return false
-				}
-			case "tool_calls", "function_call":
-				providerToolShape = true
-				if err := skipJSONValue(decoder); err != nil {
-					return false
-				}
-			default:
-				if err := skipJSONValue(decoder); err != nil {
-					return false
-				}
-			}
-		}
-
-		end, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		if delim, ok := end.(json.Delim); !ok || delim != '}' {
-			return false
-		}
-		if !indexOK || !finishReasonOK || !messageOK || providerToolShape {
-			return false
-		}
-	}
-
-	end, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	if delim, ok := end.(json.Delim); !ok || delim != ']' {
-		return false
-	}
-	return true
-}
-
-func inspectCanonicalOpenAIChatMessage(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return false
-	}
-
-	roleOK := false
-	contentOK := false
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return false
-		}
-		switch key {
-		case "role":
-			roleOK = decodeCanonicalNonEmptyString(decoder)
-			if !roleOK {
-				return false
-			}
-		case "content":
-			contentOK = decodeCanonicalNonNullScalar(decoder)
-			if !contentOK {
-				return false
-			}
-		default:
-			if err := skipJSONValue(decoder); err != nil {
-				return false
-			}
-		}
-	}
-
-	end, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	if delim, ok := end.(json.Delim); !ok || delim != '}' {
-		return false
-	}
-	return roleOK && contentOK
 }
 
 func normalizeOpenAIChatCompletionStruct(resp *models.OpenAIResponse, requestedModel string) {
@@ -928,8 +580,42 @@ func defaultOpenAIChatChoiceFinishReason(choice map[string]json.RawMessage) stri
 	return "stop"
 }
 
-func normalizeOpenAIChatCompletionUsage(raw json.RawMessage) (json.RawMessage, bool) {
-	if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+var chatUsageFields = [...]string{
+	"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "prompt_tokens_details", "completion_tokens_details",
+}
+
+func chatUsageNeedsResolution(usage map[string]json.RawMessage) bool {
+	for _, name := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens"} {
+		if raw, ok := usage[name]; ok && rawJSONIsNullOrEmpty(raw) {
+			return true
+		}
+	}
+	return hasCaseFoldedJSONFieldAlias(usage, chatUsageFields[:]...)
+}
+
+func resolveChatUsageFields(raw json.RawMessage, usage map[string]json.RawMessage) {
+	members, ok := decodeOrderedRawJSONObject(raw)
+	if !ok {
+		return
+	}
+	for _, member := range members {
+		for _, name := range chatUsageFields {
+			if !strings.EqualFold(member.name, name) {
+				continue
+			}
+			if member.name != name {
+				delete(usage, member.name)
+			}
+			if name == "prompt_tokens_details" || name == "completion_tokens_details" || !rawJSONIsNullOrEmpty(member.value) {
+				usage[name] = member.value
+			}
+			break
+		}
+	}
+}
+
+func normalizeOpenAIChatCompletionUsage(raw json.RawMessage, rewriteAliases bool) (json.RawMessage, bool) {
+	if rawJSONIsNullOrEmpty(raw) {
 		return json.RawMessage(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), true
 	}
 
@@ -937,32 +623,30 @@ func normalizeOpenAIChatCompletionUsage(raw json.RawMessage) (json.RawMessage, b
 	if err := json.Unmarshal(raw, &usage); err != nil || usage == nil {
 		return raw, false
 	}
+	needsResolution := chatUsageNeedsResolution(usage)
+	if rewriteAliases && !needsResolution {
+		return raw, false
+	}
+	canonical := usage["prompt_tokens"] != nil && usage["completion_tokens"] != nil && usage["total_tokens"] != nil
+	if needsResolution {
+		resolveChatUsageFields(raw, usage)
+	}
 
-	changed := false
 	prompt, hasPrompt := jsonRawNumberAsInt64(usage["prompt_tokens"])
 	completion, hasCompletion := jsonRawNumberAsInt64(usage["completion_tokens"])
+	total, hasTotal := jsonRawNumberAsInt64(usage["total_tokens"])
+	inferTotal := !hasTotal || total == 0 && (prompt != 0 || completion != 0)
+	if !rewriteAliases && canonical && hasPrompt && hasCompletion && !inferTotal {
+		return raw, false
+	}
 	if !hasPrompt {
 		usage["prompt_tokens"] = json.RawMessage("0")
-		prompt = 0
-		changed = true
 	}
 	if !hasCompletion {
 		usage["completion_tokens"] = json.RawMessage("0")
-		completion = 0
-		changed = true
 	}
-	total, hasTotal := jsonRawNumberAsInt64(usage["total_tokens"])
-	if !hasTotal || total == 0 && (prompt != 0 || completion != 0) {
-		if hasPrompt || hasCompletion {
-			usage["total_tokens"] = json.RawMessage(strconv.FormatInt(prompt+completion, 10))
-		} else {
-			usage["total_tokens"] = json.RawMessage("0")
-		}
-		changed = true
-	}
-
-	if !changed {
-		return raw, false
+	if inferTotal {
+		usage["total_tokens"] = json.RawMessage(strconv.FormatInt(prompt+completion, 10))
 	}
 	out, err := json.Marshal(usage)
 	if err != nil {

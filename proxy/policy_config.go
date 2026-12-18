@@ -49,18 +49,14 @@ type PolicyProfileConfig struct {
 	Classifier PolicyClassifierConfig `json:"classifier" yaml:"classifier"`
 	DataPolicy PolicyDataPolicyConfig `json:"data_policy" yaml:"data_policy"`
 
-	lightweightSet  bool
-	lightweightNull bool
-	powerfulSet     bool
-	powerfulNull    bool
+	lightweightPresence, powerfulPresence configPresence
 }
 
 type PolicyTierConfig struct {
 	Route           string `json:"route" yaml:"route"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty" yaml:"reasoning_effort,omitempty"`
 
-	reasoningEffortSet  bool
-	reasoningEffortNull bool
+	reasoningEffortPresence configPresence
 }
 
 type PolicyClassifierConfig struct {
@@ -74,21 +70,13 @@ type PolicyClassifierConfig struct {
 	MaxConcurrency      int     `json:"max_concurrency,omitempty" yaml:"max_concurrency,omitempty"`
 	ObserveSampleRate   float64 `json:"observe_sample_rate,omitempty" yaml:"observe_sample_rate,omitempty"`
 
-	reasoningEffortSet     bool
-	timeoutMSSet           bool
-	maxCompletionTokensSet bool
-	maxRequestBytesSet     bool
-	recentTurnsSet         bool
-	maxConcurrencySet      bool
-	observeSampleRateSet   bool
-
-	reasoningEffortNull     bool
-	timeoutMSNull           bool
-	maxCompletionTokensNull bool
-	maxRequestBytesNull     bool
-	recentTurnsNull         bool
-	maxConcurrencyNull      bool
-	observeSampleRateNull   bool
+	reasoningEffortPresence     configPresence
+	timeoutMSPresence           configPresence
+	maxCompletionTokensPresence configPresence
+	maxRequestBytesPresence     configPresence
+	recentTurnsPresence         configPresence
+	maxConcurrencyPresence      configPresence
+	observeSampleRatePresence   configPresence
 }
 
 type PolicyDataPolicyConfig struct {
@@ -143,10 +131,10 @@ func normalizeAndValidatePolicyProfileConfig(profile *PolicyProfileConfig, path 
 		profile.ModelPickerCategory = "versatile"
 	}
 
-	if err := normalizeAndValidatePolicyTierConfig(&profile.Lightweight, path+".lightweight", profile.lightweightSet, profile.lightweightNull); err != nil {
+	if err := normalizeAndValidatePolicyTierConfig(&profile.Lightweight, path+".lightweight", profile.lightweightPresence); err != nil {
 		return err
 	}
-	if err := normalizeAndValidatePolicyTierConfig(&profile.Powerful, path+".powerful", profile.powerfulSet, profile.powerfulNull); err != nil {
+	if err := normalizeAndValidatePolicyTierConfig(&profile.Powerful, path+".powerful", profile.powerfulPresence); err != nil {
 		return err
 	}
 	lightweightControlsReasoning := policyTierConfigHasReasoningEffort(profile.Lightweight)
@@ -197,13 +185,13 @@ func normalizeAndValidatePolicyProfileConfig(profile *PolicyProfileConfig, path 
 		name   string
 		isNull bool
 	}{
-		{"reasoning_effort", profile.Classifier.reasoningEffortNull},
-		{"timeout_ms", profile.Classifier.timeoutMSNull},
-		{"max_completion_tokens", profile.Classifier.maxCompletionTokensNull},
-		{"max_request_bytes", profile.Classifier.maxRequestBytesNull},
-		{"recent_turns", profile.Classifier.recentTurnsNull},
-		{"max_concurrency", profile.Classifier.maxConcurrencyNull},
-		{"observe_sample_rate", profile.Classifier.observeSampleRateNull},
+		{"reasoning_effort", profile.Classifier.reasoningEffortPresence == configNull},
+		{"timeout_ms", profile.Classifier.timeoutMSPresence == configNull},
+		{"max_completion_tokens", profile.Classifier.maxCompletionTokensPresence == configNull},
+		{"max_request_bytes", profile.Classifier.maxRequestBytesPresence == configNull},
+		{"recent_turns", profile.Classifier.recentTurnsPresence == configNull},
+		{"max_concurrency", profile.Classifier.maxConcurrencyPresence == configNull},
+		{"observe_sample_rate", profile.Classifier.observeSampleRatePresence == configNull},
 	}
 	for _, field := range nullFields {
 		if field.isNull {
@@ -213,35 +201,35 @@ func normalizeAndValidatePolicyProfileConfig(profile *PolicyProfileConfig, path 
 
 	rawReasoningEffort := profile.Classifier.ReasoningEffort
 	profile.Classifier.ReasoningEffort = strings.TrimSpace(rawReasoningEffort)
-	if profile.Classifier.ReasoningEffort == "" && (profile.Classifier.reasoningEffortSet || rawReasoningEffort != "") {
+	if profile.Classifier.ReasoningEffort == "" && (profile.Classifier.reasoningEffortPresence != configMissing || rawReasoningEffort != "") {
 		return configPathError(classifierPath+".reasoning_effort", "must not be empty")
 	}
 
-	if !profile.Classifier.timeoutMSSet && profile.Classifier.TimeoutMS == 0 {
+	if profile.Classifier.timeoutMSPresence == configMissing && profile.Classifier.TimeoutMS == 0 {
 		profile.Classifier.TimeoutMS = defaultPolicyClassifierTimeoutMS
 	}
 	if profile.Classifier.TimeoutMS < 100 || profile.Classifier.TimeoutMS > 10000 {
 		return configPathError(classifierPath+".timeout_ms", "must be between 100 and 10000")
 	}
-	if !profile.Classifier.maxRequestBytesSet && profile.Classifier.MaxRequestBytes == 0 {
+	if profile.Classifier.maxRequestBytesPresence == configMissing && profile.Classifier.MaxRequestBytes == 0 {
 		profile.Classifier.MaxRequestBytes = defaultPolicyClassifierMaxRequestBytes
 	}
 	if profile.Classifier.MaxRequestBytes < 1024 || profile.Classifier.MaxRequestBytes > 65536 {
 		return configPathError(classifierPath+".max_request_bytes", "must be between 1024 and 65536")
 	}
-	if !profile.Classifier.recentTurnsSet && profile.Classifier.RecentTurns == 0 {
+	if profile.Classifier.recentTurnsPresence == configMissing && profile.Classifier.RecentTurns == 0 {
 		profile.Classifier.RecentTurns = defaultPolicyClassifierRecentTurns
 	}
 	if profile.Classifier.RecentTurns < 0 || profile.Classifier.RecentTurns > 8 {
 		return configPathError(classifierPath+".recent_turns", "must be between 0 and 8")
 	}
-	if !profile.Classifier.maxConcurrencySet && profile.Classifier.MaxConcurrency == 0 {
+	if profile.Classifier.maxConcurrencyPresence == configMissing && profile.Classifier.MaxConcurrency == 0 {
 		profile.Classifier.MaxConcurrency = defaultPolicyClassifierMaxConcurrency
 	}
 	if profile.Classifier.MaxConcurrency < 1 || profile.Classifier.MaxConcurrency > 32 {
 		return configPathError(classifierPath+".max_concurrency", "must be between 1 and 32")
 	}
-	if !profile.Classifier.observeSampleRateSet && profile.Classifier.ObserveSampleRate == 0 {
+	if profile.Classifier.observeSampleRatePresence == configMissing && profile.Classifier.ObserveSampleRate == 0 {
 		profile.Classifier.ObserveSampleRate = defaultPolicyClassifierObserveSampleRate
 	}
 	if math.IsNaN(profile.Classifier.ObserveSampleRate) || math.IsInf(profile.Classifier.ObserveSampleRate, 0) || profile.Classifier.ObserveSampleRate < 0 || profile.Classifier.ObserveSampleRate > 1 {
@@ -260,23 +248,23 @@ func validatePolicyConfigTier(tier, path string) error {
 	}
 }
 
-func normalizeAndValidatePolicyTierConfig(tier *PolicyTierConfig, path string, set, null bool) error {
-	if !set && tier.Route == "" && tier.ReasoningEffort == "" {
+func normalizeAndValidatePolicyTierConfig(tier *PolicyTierConfig, path string, presence configPresence) error {
+	if presence == configMissing && tier.Route == "" && tier.ReasoningEffort == "" {
 		return configPathError(path, "is required")
 	}
-	if null {
+	if presence == configNull {
 		return configPathError(path, "must not be null")
 	}
 	var err error
 	if tier.Route, err = normalizeOperationalID(tier.Route, path+".route"); err != nil {
 		return err
 	}
-	if tier.reasoningEffortNull {
+	if tier.reasoningEffortPresence == configNull {
 		return configPathError(path+".reasoning_effort", "must not be null")
 	}
 	rawReasoningEffort := tier.ReasoningEffort
 	tier.ReasoningEffort = strings.TrimSpace(tier.ReasoningEffort)
-	if tier.ReasoningEffort == "" && (tier.reasoningEffortSet || rawReasoningEffort != "") {
+	if tier.ReasoningEffort == "" && (tier.reasoningEffortPresence != configMissing || rawReasoningEffort != "") {
 		return configPathError(path+".reasoning_effort", "must not be empty")
 	}
 	return nil
@@ -339,11 +327,11 @@ func validatePolicyProfileConfigReferences(
 		return err
 	}
 	if classifierProvider.kind == providerTypeTypeSafeCompatible {
-		if profile.Classifier.maxCompletionTokensSet || profile.Classifier.MaxCompletionTokens != 0 {
+		if profile.Classifier.maxCompletionTokensPresence != configMissing || profile.Classifier.MaxCompletionTokens != 0 {
 			return configPathError(path+".classifier.max_completion_tokens", "is not supported by the TypeSafe protocol")
 		}
 	} else {
-		if !profile.Classifier.maxCompletionTokensSet && profile.Classifier.MaxCompletionTokens == 0 {
+		if profile.Classifier.maxCompletionTokensPresence == configMissing && profile.Classifier.MaxCompletionTokens == 0 {
 			profile.Classifier.MaxCompletionTokens = defaultPolicyClassifierMaxCompletionTokens
 		}
 		if profile.Classifier.MaxCompletionTokens < 32 || profile.Classifier.MaxCompletionTokens > 1024 {
@@ -504,7 +492,7 @@ func (c *PolicyClassifierConfig) SetRecentTurns(value int) {
 		return
 	}
 	c.RecentTurns = value
-	c.recentTurnsSet = true
+	c.recentTurnsPresence = configPresent
 }
 
 func (c *PolicyClassifierConfig) SetObserveSampleRate(value float64) {
@@ -512,5 +500,5 @@ func (c *PolicyClassifierConfig) SetObserveSampleRate(value float64) {
 		return
 	}
 	c.ObserveSampleRate = value
-	c.observeSampleRateSet = true
+	c.observeSampleRatePresence = configPresent
 }

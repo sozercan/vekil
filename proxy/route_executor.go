@@ -1205,814 +1205,338 @@ func (b *routeAttemptTailBuffer) overflowed() bool {
 type routeAttemptJSONState uint8
 
 const (
-	routeAttemptJSONBeforeRoot routeAttemptJSONState = iota
-	routeAttemptJSONExpectKeyOrEnd
-	routeAttemptJSONExpectKey
-	routeAttemptJSONReadKey
-	routeAttemptJSONExpectColon
-	routeAttemptJSONExpectValue
-	routeAttemptJSONReadString
-	routeAttemptJSONReadComposite
-	routeAttemptJSONReadScalar
-	routeAttemptJSONAfterValue
-	routeAttemptJSONDone
-	routeAttemptJSONInvalid
+	envelopeRoot routeAttemptJSONState = iota
+	envelopeFirstKey
+	envelopeKey
+	envelopeColon
+	envelopeFirstElement
+	envelopeValue
+	envelopeAfterValue
+	envelopeDone
+	envelopeInvalid
 )
 
-type routeAttemptJSONContainerState uint8
+type envelopeToken uint8
 
 const (
-	routeAttemptJSONObjectKeyOrEnd routeAttemptJSONContainerState = iota
-	routeAttemptJSONObjectKey
-	routeAttemptJSONObjectColon
-	routeAttemptJSONObjectValue
-	routeAttemptJSONArrayValueOrEnd
-	routeAttemptJSONArrayValue
-	routeAttemptJSONContainerAfterValue
+	envelopeBetweenTokens envelopeToken = iota
+	envelopeString
+	envelopeEscape
+	envelopeUnicode
+	envelopeNumber
+	envelopeLiteral
 )
-
-type routeAttemptJSONContainer struct {
-	kind  byte
-	state routeAttemptJSONContainerState
-}
-
-type routeAttemptJSONLexState uint8
-
-const (
-	routeAttemptJSONLexNone routeAttemptJSONLexState = iota
-	routeAttemptJSONLexString
-	routeAttemptJSONLexEscape
-	routeAttemptJSONLexUnicode
-	routeAttemptJSONLexNumber
-	routeAttemptJSONLexLiteral
-)
-
-type routeAttemptJSONNumberState uint8
-
-const (
-	routeAttemptJSONNumberMinus routeAttemptJSONNumberState = iota
-	routeAttemptJSONNumberZero
-	routeAttemptJSONNumberInteger
-	routeAttemptJSONNumberDecimalPoint
-	routeAttemptJSONNumberFraction
-	routeAttemptJSONNumberExponent
-	routeAttemptJSONNumberExponentSign
-	routeAttemptJSONNumberExponentDigits
-)
-
-type routeAttemptJSONValidator struct {
-	stack [routeAttemptObservationJSONDepthMax]routeAttemptJSONContainer
-	depth int
-
-	started bool
-	done    bool
-	invalid bool
-
-	lex              routeAttemptJSONLexState
-	stringIsKey      bool
-	unicodeRemaining int
-	number           routeAttemptJSONNumberState
-	literal          string
-	literalIndex     int
-}
-
-func (v *routeAttemptJSONValidator) observe(p []byte) {
-	if v == nil || len(p) == 0 || v.invalid {
-		return
-	}
-	for _, c := range p {
-		v.observeByte(c)
-		if v.invalid {
-			return
-		}
-	}
-}
-
-func (v *routeAttemptJSONValidator) observeByte(c byte) {
-	if v == nil || v.invalid {
-		return
-	}
-	if v.done {
-		if !isRouteAttemptJSONSpace(c) {
-			v.invalid = true
-		}
-		return
-	}
-
-	switch v.lex {
-	case routeAttemptJSONLexString:
-		v.observeStringByte(c)
-		return
-	case routeAttemptJSONLexEscape:
-		v.observeEscapeByte(c)
-		return
-	case routeAttemptJSONLexUnicode:
-		if !isRouteAttemptJSONHex(c) {
-			v.invalid = true
-			return
-		}
-		v.unicodeRemaining--
-		if v.unicodeRemaining == 0 {
-			v.lex = routeAttemptJSONLexString
-		}
-		return
-	case routeAttemptJSONLexNumber:
-		if v.observeNumberByte(c) {
-			return
-		}
-		if v.invalid {
-			return
-		}
-		v.lex = routeAttemptJSONLexNone
-		v.valueComplete()
-		v.observeByte(c)
-		return
-	case routeAttemptJSONLexLiteral:
-		if v.literalIndex >= len(v.literal) || c != v.literal[v.literalIndex] {
-			v.invalid = true
-			return
-		}
-		v.literalIndex++
-		if v.literalIndex == len(v.literal) {
-			v.lex = routeAttemptJSONLexNone
-			v.valueComplete()
-		}
-		return
-	}
-
-	if !v.started {
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c != '{' {
-			v.invalid = true
-			return
-		}
-		v.started = true
-		v.pushContainer(c)
-		return
-	}
-	if v.depth == 0 {
-		v.invalid = true
-		return
-	}
-
-	frame := &v.stack[v.depth-1]
-	switch frame.state {
-	case routeAttemptJSONObjectKeyOrEnd:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c == '}' {
-			v.closeContainer(c)
-			return
-		}
-		if c != '"' {
-			v.invalid = true
-			return
-		}
-		v.startString(true)
-	case routeAttemptJSONObjectKey:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c != '"' {
-			v.invalid = true
-			return
-		}
-		v.startString(true)
-	case routeAttemptJSONObjectColon:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c != ':' {
-			v.invalid = true
-			return
-		}
-		frame.state = routeAttemptJSONObjectValue
-	case routeAttemptJSONObjectValue, routeAttemptJSONArrayValue:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		v.startValue(c)
-	case routeAttemptJSONArrayValueOrEnd:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c == ']' {
-			v.closeContainer(c)
-			return
-		}
-		v.startValue(c)
-	case routeAttemptJSONContainerAfterValue:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c == ',' {
-			if frame.kind == '{' {
-				frame.state = routeAttemptJSONObjectKey
-			} else {
-				frame.state = routeAttemptJSONArrayValue
-			}
-			return
-		}
-		if (frame.kind == '{' && c == '}') || (frame.kind == '[' && c == ']') {
-			v.closeContainer(c)
-			return
-		}
-		v.invalid = true
-	default:
-		v.invalid = true
-	}
-}
-
-func (v *routeAttemptJSONValidator) startString(key bool) {
-	v.lex = routeAttemptJSONLexString
-	v.stringIsKey = key
-	v.unicodeRemaining = 0
-}
-
-func (v *routeAttemptJSONValidator) observeStringByte(c byte) {
-	switch {
-	case c < 0x20:
-		v.invalid = true
-	case c == '\\':
-		v.lex = routeAttemptJSONLexEscape
-	case c == '"':
-		v.lex = routeAttemptJSONLexNone
-		if v.stringIsKey {
-			if v.depth == 0 || v.stack[v.depth-1].kind != '{' {
-				v.invalid = true
-				return
-			}
-			v.stack[v.depth-1].state = routeAttemptJSONObjectColon
-			return
-		}
-		v.valueComplete()
-	}
-}
-
-func (v *routeAttemptJSONValidator) observeEscapeByte(c byte) {
-	switch c {
-	case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-		v.lex = routeAttemptJSONLexString
-	case 'u':
-		v.lex = routeAttemptJSONLexUnicode
-		v.unicodeRemaining = 4
-	default:
-		v.invalid = true
-	}
-}
-
-func (v *routeAttemptJSONValidator) startValue(c byte) {
-	switch c {
-	case '{', '[':
-		v.pushContainer(c)
-	case '"':
-		v.startString(false)
-	case 't':
-		v.startLiteral("true")
-	case 'f':
-		v.startLiteral("false")
-	case 'n':
-		v.startLiteral("null")
-	case '-':
-		v.lex = routeAttemptJSONLexNumber
-		v.number = routeAttemptJSONNumberMinus
-	case '0':
-		v.lex = routeAttemptJSONLexNumber
-		v.number = routeAttemptJSONNumberZero
-	default:
-		if c >= '1' && c <= '9' {
-			v.lex = routeAttemptJSONLexNumber
-			v.number = routeAttemptJSONNumberInteger
-			return
-		}
-		v.invalid = true
-	}
-}
-
-func (v *routeAttemptJSONValidator) startLiteral(literal string) {
-	v.lex = routeAttemptJSONLexLiteral
-	v.literal = literal
-	v.literalIndex = 1
-}
-
-func (v *routeAttemptJSONValidator) observeNumberByte(c byte) bool {
-	switch v.number {
-	case routeAttemptJSONNumberMinus:
-		switch {
-		case c == '0':
-			v.number = routeAttemptJSONNumberZero
-			return true
-		case c >= '1' && c <= '9':
-			v.number = routeAttemptJSONNumberInteger
-			return true
-		default:
-			v.invalid = true
-			return false
-		}
-	case routeAttemptJSONNumberZero:
-		switch c {
-		case '.':
-			v.number = routeAttemptJSONNumberDecimalPoint
-			return true
-		case 'e', 'E':
-			v.number = routeAttemptJSONNumberExponent
-			return true
-		default:
-			if isRouteAttemptJSONValueDelimiter(c) {
-				return false
-			}
-			v.invalid = true
-			return false
-		}
-	case routeAttemptJSONNumberInteger:
-		switch {
-		case c >= '0' && c <= '9':
-			return true
-		case c == '.':
-			v.number = routeAttemptJSONNumberDecimalPoint
-			return true
-		case c == 'e' || c == 'E':
-			v.number = routeAttemptJSONNumberExponent
-			return true
-		case isRouteAttemptJSONValueDelimiter(c):
-			return false
-		default:
-			v.invalid = true
-			return false
-		}
-	case routeAttemptJSONNumberDecimalPoint:
-		if c >= '0' && c <= '9' {
-			v.number = routeAttemptJSONNumberFraction
-			return true
-		}
-		v.invalid = true
-		return false
-	case routeAttemptJSONNumberFraction:
-		switch {
-		case c >= '0' && c <= '9':
-			return true
-		case c == 'e' || c == 'E':
-			v.number = routeAttemptJSONNumberExponent
-			return true
-		case isRouteAttemptJSONValueDelimiter(c):
-			return false
-		default:
-			v.invalid = true
-			return false
-		}
-	case routeAttemptJSONNumberExponent:
-		switch {
-		case c == '+' || c == '-':
-			v.number = routeAttemptJSONNumberExponentSign
-			return true
-		case c >= '0' && c <= '9':
-			v.number = routeAttemptJSONNumberExponentDigits
-			return true
-		default:
-			v.invalid = true
-			return false
-		}
-	case routeAttemptJSONNumberExponentSign:
-		if c >= '0' && c <= '9' {
-			v.number = routeAttemptJSONNumberExponentDigits
-			return true
-		}
-		v.invalid = true
-		return false
-	case routeAttemptJSONNumberExponentDigits:
-		if c >= '0' && c <= '9' {
-			return true
-		}
-		if isRouteAttemptJSONValueDelimiter(c) {
-			return false
-		}
-		v.invalid = true
-		return false
-	default:
-		v.invalid = true
-		return false
-	}
-}
-
-func (v *routeAttemptJSONValidator) pushContainer(kind byte) {
-	if v.depth >= len(v.stack) {
-		v.invalid = true
-		return
-	}
-	state := routeAttemptJSONObjectKeyOrEnd
-	if kind == '[' {
-		state = routeAttemptJSONArrayValueOrEnd
-	} else if kind != '{' {
-		v.invalid = true
-		return
-	}
-	v.stack[v.depth] = routeAttemptJSONContainer{kind: kind, state: state}
-	v.depth++
-}
-
-func (v *routeAttemptJSONValidator) closeContainer(close byte) {
-	if v.depth == 0 {
-		v.invalid = true
-		return
-	}
-	frame := v.stack[v.depth-1]
-	if !routeAttemptJSONDelimitersMatch(frame.kind, close) {
-		v.invalid = true
-		return
-	}
-	v.depth--
-	if v.depth == 0 {
-		v.done = true
-		return
-	}
-	v.valueComplete()
-}
-
-func (v *routeAttemptJSONValidator) valueComplete() {
-	if v.depth == 0 {
-		v.invalid = true
-		return
-	}
-	frame := &v.stack[v.depth-1]
-	switch frame.state {
-	case routeAttemptJSONObjectValue, routeAttemptJSONArrayValue, routeAttemptJSONArrayValueOrEnd:
-		frame.state = routeAttemptJSONContainerAfterValue
-	default:
-		v.invalid = true
-	}
-}
-
-func (v *routeAttemptJSONValidator) complete() bool {
-	return v != nil && v.started && v.done && !v.invalid && v.lex == routeAttemptJSONLexNone && v.depth == 0
-}
-
-func (v *routeAttemptJSONValidator) failed() bool {
-	return v != nil && v.invalid
-}
-
-func isRouteAttemptJSONHex(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-func isRouteAttemptJSONValueDelimiter(c byte) bool {
-	return isRouteAttemptJSONSpace(c) || c == ',' || c == '}' || c == ']'
-}
 
 type routeAttemptJSONField struct {
-	name     string
-	maxBytes int
-	raw      []byte
-	present  bool
-	complete bool
-	overflow bool
+	name       string
+	maxBytes   int
+	raw        []byte
+	begin, end int64
+}
+
+func (f *routeAttemptJSONField) start(c byte, offset int64) {
+	f.begin, f.end = offset, 0
+	f.raw = append(f.raw[:0], c)
+}
+
+func (f *routeAttemptJSONField) append(c byte) {
+	if len(f.raw) <= f.maxBytes {
+		f.raw = append(f.raw, c)
+	}
 }
 
 type routeAttemptEnvelopeExtractor struct {
-	state     routeAttemptJSONState
-	validator routeAttemptJSONValidator
-
-	fields       []routeAttemptJSONField
-	currentField int
-	currentKey   string
-	keyRaw       []byte
-	keyOverflow  bool
-	stack        [routeAttemptObservationJSONDepthMax]byte
-	depth        int
-	inString     bool
-	escaped      bool
+	state       routeAttemptJSONState
+	offset      int64
+	malformed   bool
+	foldUsage   bool
+	closing     [routeAttemptObservationJSONDepthMax]byte
+	depth       int
+	token       envelopeToken
+	unicodeLeft int
+	literal     string
+	number      jsonNumberState
+	fields      []routeAttemptJSONField
+	key         routeAttemptJSONField
+	capture     *routeAttemptJSONField
 }
 
 func newRouteAttemptEnvelopeExtractor(endpoint string) *routeAttemptEnvelopeExtractor {
-	var names []string
+	e := &routeAttemptEnvelopeExtractor{}
+	e.key.maxBytes = routeAttemptObservationJSONKeyMax
 	switch endpoint {
 	case providerEndpointResponses:
-		names = []string{"status", "error", "usage"}
+		e.track("status", routeAttemptObservationJSONKeyMax)
+		e.track("error", routeAttemptObservationJSONFieldMax)
 	case providerEndpointMessages:
-		names = []string{"type", "error", "usage"}
+		e.track("type", routeAttemptObservationJSONKeyMax)
+		e.track("error", routeAttemptObservationJSONFieldMax)
 	case providerEndpointChatCompletions, providerEndpointSystemOne:
-		names = []string{"usage"}
 	default:
 		return nil
 	}
-	fields := make([]routeAttemptJSONField, 0, len(names))
-	for _, name := range names {
-		maxBytes := routeAttemptObservationJSONFieldMax
-		if name == "status" || name == "type" {
-			maxBytes = routeAttemptObservationJSONKeyMax
-		}
-		fields = append(fields, routeAttemptJSONField{name: name, maxBytes: maxBytes})
-	}
-	return &routeAttemptEnvelopeExtractor{
-		state:        routeAttemptJSONBeforeRoot,
-		fields:       fields,
-		currentField: -1,
-	}
+	e.track("usage", routeAttemptObservationJSONFieldMax)
+	return e
 }
 
-func (e *routeAttemptEnvelopeExtractor) observe(p []byte) {
-	if e == nil || len(p) == 0 {
-		return
-	}
-	e.validator.observe(p)
-	if e.state == routeAttemptJSONInvalid {
-		return
-	}
-	for _, c := range p {
-		e.observeByte(c)
-		if e.state == routeAttemptJSONInvalid {
-			return
-		}
-	}
+func (e *routeAttemptEnvelopeExtractor) track(name string, limit int) {
+	e.fields = append(e.fields, routeAttemptJSONField{name: name, maxBytes: limit})
 }
 
-func (e *routeAttemptEnvelopeExtractor) observeByte(c byte) {
-	switch e.state {
-	case routeAttemptJSONBeforeRoot:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c != '{' {
-			e.state = routeAttemptJSONInvalid
-			return
-		}
-		e.stack[0] = c
-		e.depth = 1
-		e.state = routeAttemptJSONExpectKeyOrEnd
-	case routeAttemptJSONExpectKeyOrEnd:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c == '}' {
-			e.depth = 0
-			e.state = routeAttemptJSONDone
-			return
-		}
-		e.startKey(c)
-	case routeAttemptJSONExpectKey:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		e.startKey(c)
-	case routeAttemptJSONReadKey:
-		e.readKeyByte(c)
-	case routeAttemptJSONExpectColon:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		if c != ':' {
-			e.state = routeAttemptJSONInvalid
-			return
-		}
-		e.state = routeAttemptJSONExpectValue
-	case routeAttemptJSONExpectValue:
-		if isRouteAttemptJSONSpace(c) {
-			return
-		}
-		e.startValue(c)
-	case routeAttemptJSONReadString:
-		e.captureByte(c)
-		if e.escaped {
-			e.escaped = false
-			return
-		}
-		if c == '\\' {
-			e.escaped = true
-			return
-		}
-		if c == '"' {
-			e.inString = false
-			e.finishValue()
-		}
-	case routeAttemptJSONReadComposite:
-		e.captureByte(c)
-		e.readCompositeByte(c)
-	case routeAttemptJSONReadScalar:
-		e.readScalarByte(c)
-	case routeAttemptJSONAfterValue:
-		e.readAfterValueByte(c)
-	case routeAttemptJSONDone:
-		if !isRouteAttemptJSONSpace(c) {
-			e.state = routeAttemptJSONInvalid
-		}
-	}
-}
-
-func (e *routeAttemptEnvelopeExtractor) startKey(c byte) {
-	if c != '"' {
-		e.state = routeAttemptJSONInvalid
-		return
-	}
-	e.keyRaw = append(e.keyRaw[:0], c)
-	e.keyOverflow = false
-	e.escaped = false
-	e.state = routeAttemptJSONReadKey
-}
-
-func (e *routeAttemptEnvelopeExtractor) readKeyByte(c byte) {
-	if !e.keyOverflow {
-		if len(e.keyRaw) < routeAttemptObservationJSONKeyMax {
-			e.keyRaw = append(e.keyRaw, c)
-		} else {
-			e.keyOverflow = true
-		}
-	}
-	if e.escaped {
-		e.escaped = false
-		return
-	}
-	if c == '\\' {
-		e.escaped = true
-		return
-	}
-	if c != '"' {
-		return
-	}
-	if e.keyOverflow {
-		e.currentKey = ""
-		e.state = routeAttemptJSONExpectColon
-		return
-	}
-	if json.Unmarshal(e.keyRaw, &e.currentKey) != nil {
-		e.state = routeAttemptJSONInvalid
-		return
-	}
-	e.state = routeAttemptJSONExpectColon
-}
-
-func (e *routeAttemptEnvelopeExtractor) startValue(c byte) {
-	e.currentField = e.fieldIndex(e.currentKey)
-	if e.currentField >= 0 {
-		field := &e.fields[e.currentField]
-		field.raw = field.raw[:0]
-		field.present = true
-		field.complete = false
-		field.overflow = false
-	}
-	e.currentKey = ""
-	e.captureByte(c)
-	switch c {
-	case '"':
-		e.inString = true
-		e.escaped = false
-		e.state = routeAttemptJSONReadString
-	case '{', '[':
-		if !e.push(c) {
-			return
-		}
-		e.inString = false
-		e.escaped = false
-		e.state = routeAttemptJSONReadComposite
-	case '}', ',':
-		e.state = routeAttemptJSONInvalid
-	default:
-		e.state = routeAttemptJSONReadScalar
-	}
-}
-
-func (e *routeAttemptEnvelopeExtractor) readCompositeByte(c byte) {
-	if e.inString {
-		if e.escaped {
-			e.escaped = false
-			return
-		}
-		if c == '\\' {
-			e.escaped = true
-			return
-		}
-		if c == '"' {
-			e.inString = false
-		}
-		return
-	}
-	if c == '"' {
-		e.inString = true
-		return
-	}
-	if c == '{' || c == '[' {
-		e.push(c)
-		return
-	}
-	if c != '}' && c != ']' {
-		return
-	}
-	if e.depth <= 1 || !routeAttemptJSONDelimitersMatch(e.stack[e.depth-1], c) {
-		e.state = routeAttemptJSONInvalid
-		return
-	}
-	e.depth--
-	if e.depth == 1 {
-		e.finishValue()
-	}
-}
-
-func (e *routeAttemptEnvelopeExtractor) readScalarByte(c byte) {
-	switch {
-	case isRouteAttemptJSONSpace(c):
-		e.finishValue()
-	case c == ',' || c == '}':
-		e.finishValue()
-		e.readAfterValueByte(c)
-	case c == '{' || c == '[' || c == ']' || c == '"' || c == ':':
-		e.state = routeAttemptJSONInvalid
-	default:
-		e.captureByte(c)
-	}
-}
-
-func (e *routeAttemptEnvelopeExtractor) readAfterValueByte(c byte) {
-	if isRouteAttemptJSONSpace(c) {
-		return
-	}
-	switch c {
-	case ',':
-		e.state = routeAttemptJSONExpectKey
-	case '}':
-		if e.depth != 1 || e.stack[0] != '{' {
-			e.state = routeAttemptJSONInvalid
-			return
-		}
-		e.depth = 0
-		e.state = routeAttemptJSONDone
-	default:
-		e.state = routeAttemptJSONInvalid
-	}
-}
-
-func (e *routeAttemptEnvelopeExtractor) finishValue() {
-	if e.currentField >= 0 && e.currentField < len(e.fields) {
-		e.fields[e.currentField].complete = true
-	}
-	e.currentField = -1
-	e.state = routeAttemptJSONAfterValue
-}
-
-func (e *routeAttemptEnvelopeExtractor) captureByte(c byte) {
-	if e.currentField < 0 || e.currentField >= len(e.fields) {
-		return
-	}
-	field := &e.fields[e.currentField]
-	if field.overflow {
-		return
-	}
-	if len(field.raw) >= field.maxBytes {
-		field.raw = field.raw[:0]
-		field.overflow = true
-		return
-	}
-	field.raw = append(field.raw, c)
-}
-
-func (e *routeAttemptEnvelopeExtractor) push(c byte) bool {
-	if e.depth >= len(e.stack) {
-		e.state = routeAttemptJSONInvalid
-		return false
-	}
-	e.stack[e.depth] = c
-	e.depth++
-	return true
-}
-
-func (e *routeAttemptEnvelopeExtractor) fieldIndex(name string) int {
+func (e *routeAttemptEnvelopeExtractor) lookup(name string) *routeAttemptJSONField {
 	for i := range e.fields {
 		if e.fields[i].name == name {
-			return i
+			return &e.fields[i]
 		}
 	}
-	return -1
+	return nil
 }
 
 func (e *routeAttemptEnvelopeExtractor) field(name string) ([]byte, bool) {
 	if e == nil {
 		return nil, false
 	}
-	idx := e.fieldIndex(name)
-	if idx < 0 {
+	f := e.lookup(name)
+	if f == nil || f.end == 0 || len(f.raw) > f.maxBytes || !json.Valid(f.raw) {
 		return nil, false
 	}
-	field := &e.fields[idx]
-	if !field.present || !field.complete || field.overflow || len(field.raw) == 0 || !json.Valid(field.raw) {
-		return nil, false
-	}
-	return field.raw, true
+	return f.raw, true
 }
 
 func (e *routeAttemptEnvelopeExtractor) complete() bool {
-	return e != nil && e.state == routeAttemptJSONDone && e.validator.complete()
+	return e != nil && e.state == envelopeDone && !e.malformed
 }
 
-func (e *routeAttemptEnvelopeExtractor) invalid() bool {
-	return e != nil && (e.state == routeAttemptJSONInvalid || e.validator.failed())
+func (e *routeAttemptEnvelopeExtractor) invalid() bool { return e != nil && e.malformed }
+
+func (e *routeAttemptEnvelopeExtractor) observe(p []byte) {
+	if e == nil {
+		return
+	}
+	for i, c := range p {
+		if e.state == envelopeInvalid {
+			e.offset += int64(len(p) - i)
+			return
+		}
+		if !e.consume(c) {
+			e.malformed = true
+			if !e.recoverFieldBoundary(c) {
+				e.state = envelopeInvalid
+			}
+		}
+		e.offset++
+	}
 }
 
-func isRouteAttemptJSONSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+func (e *routeAttemptEnvelopeExtractor) recoverFieldBoundary(c byte) bool {
+	if e.depth == 0 || e.depth == 1 && e.token == envelopeBetweenTokens {
+		return false
+	}
+	if e.token == envelopeString {
+		return true
+	}
+	if e.token == envelopeUnicode {
+		e.token = envelopeString
+		return e.consumeString(c) || c < 0x20
+	}
+	e.literal = ""
+	if e.depth == 1 {
+		return !strings.ContainsRune(`{}[],":`, rune(c))
+	}
+	e.token = envelopeBetweenTokens
+	switch c {
+	case '{', '[':
+		return e.open(c)
+	case '}', ']':
+		return e.close(c)
+	case '"':
+		e.token = envelopeString
+	}
+	return true
 }
 
-func routeAttemptJSONDelimitersMatch(open, close byte) bool {
-	return (open == '{' && close == '}') || (open == '[' && close == ']')
+func (e *routeAttemptEnvelopeExtractor) consume(c byte) bool {
+	space := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+	delimiter := space || c == ',' || c == '}' || c == ']' && e.depth > 1
+	if (e.token == envelopeNumber || e.token == envelopeLiteral) && delimiter {
+		if e.token == envelopeNumber && !e.number.complete() || e.literal != "" {
+			e.malformed = true
+			e.literal = ""
+		}
+		e.finishValue(e.offset)
+	}
+	if e.capture != nil {
+		e.capture.append(c)
+	}
+	switch e.token {
+	case envelopeBetweenTokens:
+		return space || e.consumeStructural(c)
+	case envelopeNumber:
+		e.number = e.number.next(c)
+		return e.number != numberInvalid
+	case envelopeLiteral:
+		if e.literal == "" || c != e.literal[0] {
+			return false
+		}
+		e.literal = e.literal[1:]
+	case envelopeString:
+		return e.consumeString(c)
+	case envelopeUnicode:
+		if !isRawJSONHex(c) {
+			return false
+		}
+		e.unicodeLeft--
+		if e.unicodeLeft == 0 {
+			e.token = envelopeString
+		}
+	case envelopeEscape:
+		if c == 'u' {
+			e.token = envelopeUnicode
+			e.unicodeLeft = 4
+		} else {
+			e.token = envelopeString
+			return isJSONSimpleEscape(c)
+		}
+	}
+	return true
+}
+
+func (e *routeAttemptEnvelopeExtractor) consumeStructural(c byte) bool {
+	switch e.state {
+	case envelopeRoot:
+		return c == '{' && e.open(c)
+	case envelopeFirstKey, envelopeKey:
+		if c == '}' && e.state == envelopeFirstKey {
+			return e.close(c)
+		}
+		if c != '"' {
+			return false
+		}
+		if e.depth == 1 {
+			e.capture = &e.key
+			e.key.start(c, e.offset)
+		}
+		e.token = envelopeString
+	case envelopeColon:
+		if c != ':' {
+			return false
+		}
+		e.state = envelopeValue
+	case envelopeFirstElement, envelopeValue:
+		if c == ']' && e.state == envelopeFirstElement {
+			return e.close(c)
+		}
+		return e.startValue(c)
+	case envelopeAfterValue:
+		if c != ',' {
+			return e.close(c)
+		}
+		e.state = envelopeValue
+		if e.closing[e.depth-1] == '}' {
+			e.state = envelopeKey
+		}
+	case envelopeInvalid, envelopeDone:
+		return false
+	}
+	return true
+}
+
+func (e *routeAttemptEnvelopeExtractor) open(c byte) bool {
+	if e.depth == len(e.closing) {
+		return false
+	}
+	if c == '{' {
+		e.state = envelopeFirstKey
+		e.closing[e.depth] = '}'
+	} else {
+		e.state = envelopeFirstElement
+		e.closing[e.depth] = ']'
+	}
+	e.depth++
+	return true
+}
+
+func (e *routeAttemptEnvelopeExtractor) close(c byte) bool {
+	if c != e.closing[e.depth-1] {
+		return false
+	}
+	e.depth--
+	if e.depth == 0 {
+		e.state = envelopeDone
+	} else {
+		e.finishValue(e.offset + 1)
+	}
+	return true
+}
+
+func (e *routeAttemptEnvelopeExtractor) startValue(c byte) bool {
+	if e.depth == 1 && len(e.key.raw) <= e.key.maxBytes {
+		var key string
+		if json.Unmarshal(e.key.raw, &key) != nil {
+			return false
+		}
+		if e.foldUsage && strings.EqualFold(key, "usage") {
+			key = "usage"
+		}
+		e.capture = e.lookup(key)
+		if e.capture != nil {
+			e.capture.start(c, e.offset)
+		}
+	}
+
+	switch c {
+	case '{', '[':
+		return e.open(c)
+	case '"':
+		e.token = envelopeString
+	case 'n':
+		e.token = envelopeLiteral
+		e.literal = "ull"
+	case 't':
+		e.token = envelopeLiteral
+		e.literal = "rue"
+	case 'f':
+		e.token = envelopeLiteral
+		e.literal = "alse"
+	default:
+		e.token = envelopeNumber
+		e.number = numberStart.next(c)
+		if e.number == numberInvalid && e.depth == 1 && c != '}' && c != ',' {
+			e.malformed = true
+			return true
+		}
+		return e.number != numberInvalid
+	}
+	return true
+}
+
+func (e *routeAttemptEnvelopeExtractor) finishValue(end int64) {
+	e.token = envelopeBetweenTokens
+	if e.depth == 1 && e.capture != nil {
+		e.capture.end = end
+		e.capture = nil
+	}
+	e.state = envelopeAfterValue
+}
+
+func (e *routeAttemptEnvelopeExtractor) consumeString(c byte) bool {
+	switch c {
+	case '\\':
+		e.token = envelopeEscape
+	case '"':
+		if e.state == envelopeFirstKey || e.state == envelopeKey {
+			if e.depth == 1 {
+				e.capture = nil
+			}
+			e.token = envelopeBetweenTokens
+			e.state = envelopeColon
+		} else {
+			e.finishValue(e.offset + 1)
+		}
+	default:
+		return c >= 0x20
+	}
+	return true
 }
 
 func statsTokenUsageFromOpenAI(usage *models.OpenAIUsage) (statsTokenUsage, bool) {
@@ -2134,6 +1658,9 @@ func newRouteAttemptResponseObserver(record *routeAttemptRecord, operation *rout
 		upstreamID: boundOperationalStatLabel(trace.UpstreamID),
 		envelope:   newRouteAttemptEnvelopeExtractor(endpoint),
 		sse:        sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer},
+	}
+	if !streaming && endpoint == providerEndpointChatCompletions {
+		observer.envelope.foldUsage = true
 	}
 	if operation != nil {
 		observer.inboundCtx = operation.inbound
@@ -2682,17 +2209,38 @@ func sniffOpenAIUsageFromBuffer(buf []byte, chatPassthrough bool) *models.OpenAI
 					if usage := report.update(object); usage != nil {
 						return usage
 					}
-				} else {
-					var usage models.OpenAIUsage
-					if json.Unmarshal(object, &usage) == nil {
-						return &usage
-					}
+				} else if usage := decodeOpenAIUsageObject(object); usage != nil {
+					return usage
 				}
 			}
 		}
 		search = search[:idx]
 	}
 	return nil
+}
+
+func (e *routeAttemptEnvelopeExtractor) chatUsage(tail []byte) *models.OpenAIUsage {
+	if e == nil {
+		return sniffOpenAIUsageFromBuffer(tail, false)
+	}
+	f := e.lookup("usage")
+	if f == nil || len(f.raw) == 0 {
+		if e.complete() {
+			return nil
+		}
+		return sniffOpenAIUsageFromBuffer(tail, false)
+	}
+	if f.end == 0 {
+		return nil
+	}
+	if len(f.raw) <= f.maxBytes {
+		return decodeOpenAIUsageObject(f.raw)
+	}
+	start := e.offset - int64(len(tail))
+	if f.begin < start || f.end > e.offset {
+		return nil
+	}
+	return decodeOpenAIUsageObject(tail[f.begin-start : f.end-start])
 }
 
 func (o *routeAttemptResponseObserver) classifyInvalidNonStreamingEnvelopeLocked() {
@@ -2862,17 +2410,7 @@ func (o *routeAttemptResponseObserver) inspectNonStreamingLocked() {
 			o.outcome = routeAttemptOutcomeFailed
 		}
 	default:
-		var usage *models.OpenAIUsage
-		if raw, ok := o.envelope.field("usage"); ok {
-			var extracted models.OpenAIUsage
-			if json.Unmarshal(raw, &extracted) == nil {
-				usage = &extracted
-			}
-		}
-		if usage == nil {
-			usage = sniffOpenAIUsageFromBuffer(tail, false)
-		}
-		if usage != nil {
+		if usage := o.envelope.chatUsage(tail); usage != nil {
 			o.usage, o.haveUsage = statsTokenUsageFromOpenAI(usage)
 		}
 		if o.statusCode >= http.StatusOK && o.statusCode < http.StatusMultipleChoices {

@@ -210,6 +210,37 @@ func TestRewriteAnthropicResponseModelJSONInPlaceFallsBackWithoutCapacity(t *tes
 	}
 }
 
+func TestChatResponseFallbackReplacesDuplicateUsage(t *testing.T) {
+	const common = `"object":"chat.completion","created":1,"model":"m","choices":[],`
+	const first = `"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"reasoning_tokens":7,"prompt_tokens_details":{"cached_tokens":8}},`
+	const counts = `"prompt_tokens":2,"completion_tokens":3,"total_tokens":5`
+	for _, tc := range []struct{ name, fields string }{
+		{"later count alias", `"id":"chat-1","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":1,"Total_Tokens":5}`},
+		{"null count alias", `"id":"chat-1","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":5,"Total_Tokens":null}`},
+		{"null detail aliases", `"id":"chat-1","usage":{` + counts + `,"prompt_tokens_details":{"cached_tokens":2},"Prompt_Tokens_Details":null,"completion_tokens_details":{"reasoning_tokens":1},"Completion_Tokens_Details":null}`},
+		{"escaped ID", `"id":"chat\u002d1",` + first + `"usage":{` + counts + `}`},
+		{"escaped usage key", `"id":"chat-1",` + first + `"us\u0061ge":{` + counts + `}`},
+		{"escaped detail keys", `"id":"chat-1","usage":{` + counts + `,"prompt_tokens_details":{"cached_tokens":2},"prompt_tokens_det\u0061ils":{},"completion_tokens_details":{"reasoning_tokens":3},"completion_tokens_det\u0061ils":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{` + common + tc.fields + `}`
+			ctx, summary := WithRequestSummary(t.Context())
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}
+			w := httptest.NewRecorder()
+			h := &ProxyHandler{}
+			if err := h.writeOpenAIChatCompletionResponse(ctx, w, resp, "m"); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || w.Body.String() != body {
+				t.Fatalf("response changed: status %d, body %s", w.Code, w.Body.String())
+			}
+			if summary.totalTokensValue != 5 || summary.reasoningTokensValue != 0 || summary.cachedTokensValue != 0 {
+				t.Fatalf("total/reasoning/cached = %d/%d/%d, want 5/0/0", summary.totalTokensValue, summary.reasoningTokensValue, summary.cachedTokensValue)
+			}
+		})
+	}
+}
+
 func TestWriteDirectAnthropicJSONResponseInPlaceRewriteRetainsUsage(t *testing.T) {
 	ctx, summary := WithRequestSummary(context.Background())
 	body := `{"id":"msg","type":"message","model":"claude-upstream-model","content":[],"usage":{"input_tokens":7,"output_tokens":3}}`

@@ -124,12 +124,12 @@ func inspectResponsesRequestFast(body []byte) (responsesRequestInspection, bool)
 			break
 		}
 		value := body[start:end]
-		switch {
-		case rawJSONKeyEqual(key, "model"):
+		switch string(key) {
+		case "model":
 			inspection.modelRaw = value
-		case rawJSONKeyEqual(key, "previous_response_id"):
+		case "previous_response_id":
 			inspection.previousResponseIDRaw = value
-		case rawJSONKeyEqual(key, "stream"):
+		case "stream":
 			streamRaw = value
 		default:
 			if rawJSONKeyEqualFold(key, "model") || rawJSONKeyEqualFold(key, "previous_response_id") || rawJSONKeyEqualFold(key, "stream") {
@@ -141,26 +141,10 @@ func inspectResponsesRequestFast(body []byte) (responsesRequestInspection, bool)
 	return inspection, true
 }
 
-func decodeResponsesRequestMetadataString(raw []byte) string {
-	raw = bytes.TrimSpace(raw)
-	contentStart, contentEnd, end, escaped, ok := scanRawJSONString(raw, 0)
-	if !ok || end != len(raw) {
-		return ""
-	}
-	if !escaped {
-		return strings.TrimSpace(string(raw[contentStart:contentEnd]))
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(value)
-}
-
 func responsesRequestMetadataFromInspection(inspection responsesRequestInspection) responsesRequestMetadata {
 	return responsesRequestMetadata{
-		Model:              decodeResponsesRequestMetadataString(inspection.modelRaw),
-		PreviousResponseID: decodeResponsesRequestMetadataString(inspection.previousResponseIDRaw),
+		Model:              decodeRequestString(inspection.modelRaw),
+		PreviousResponseID: decodeRequestString(inspection.previousResponseIDRaw),
 		Stream:             inspection.stream,
 	}
 }
@@ -168,7 +152,7 @@ func responsesRequestMetadataFromInspection(inspection responsesRequestInspectio
 func (h *ProxyHandler) internedResponsesRequestMetadataFromInspection(inspection responsesRequestInspection) responsesRequestMetadata {
 	return responsesRequestMetadata{
 		Model:              h.decodeInternedRequestModelRaw(inspection.modelRaw),
-		PreviousResponseID: decodeResponsesRequestMetadataString(inspection.previousResponseIDRaw),
+		PreviousResponseID: decodeRequestString(inspection.previousResponseIDRaw),
 		Stream:             inspection.stream,
 	}
 }
@@ -230,11 +214,7 @@ func (h *ProxyHandler) prepareResponsesRequestWithMetadata(ctx context.Context, 
 	}
 }
 
-func (h *ProxyHandler) postPreparedResponsesRequest(ctx context.Context, observeCtx context.Context, req preparedResponsesRequest) (*http.Response, error) {
-	return h.postPreparedResponsesRequestWithValidation(ctx, observeCtx, req, false)
-}
-
-func (h *ProxyHandler) postPreparedResponsesRequestWithValidation(ctx context.Context, observeCtx context.Context, req preparedResponsesRequest, bodyValidated bool) (*http.Response, error) {
+func (h *ProxyHandler) postPreparedResponsesRequest(ctx context.Context, observeCtx context.Context, req preparedResponsesRequest, bodyValidated bool) (*http.Response, error) {
 	resp, err := h.postResponsesWithHeadersForModelValidation(ctx, req.body, req.upstreamHeaders, req.model, bodyValidated)
 	if err != nil {
 		return nil, err
@@ -427,7 +407,7 @@ func (h *ProxyHandler) HandleResponses(w http.ResponseWriter, r *http.Request) {
 	if passthrough {
 		upstreamCtx = context.WithValue(upstreamCtx, directResponsesPassthroughKey{}, true)
 	}
-	resp, err := h.postPreparedResponsesRequestWithValidation(upstreamCtx, r.Context(), prepared, requestJSONValid)
+	resp, err := h.postPreparedResponsesRequest(upstreamCtx, r.Context(), prepared, requestJSONValid)
 	if err != nil {
 		h.writeResponsesUpstreamRequestFailure(w, r, upstreamCtx, "responses", err)
 		return

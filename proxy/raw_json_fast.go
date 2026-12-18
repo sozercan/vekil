@@ -10,267 +10,117 @@ import (
 	"github.com/sozercan/vekil/models"
 )
 
-type rawJSONObjectScanner struct {
-	data   []byte
-	pos    int
-	first  bool
-	done   bool
-	strict bool
+type rawJSONCursor struct {
+	data        []byte
+	pos         int
+	first, done bool
 }
 
-type rawJSONObjectCursor struct {
-	data   []byte
-	pos    int
-	first  bool
-	done   bool
-	strict bool
-}
-
-func newRawJSONObjectCursor(data []byte, pos int) (rawJSONObjectCursor, bool) {
+func newRawJSONCursor(data []byte, pos int, opening byte) (rawJSONCursor, bool) {
 	pos = skipRawJSONSpace(data, pos)
-	if pos >= len(data) || data[pos] != '{' {
-		return rawJSONObjectCursor{}, false
+	if pos >= len(data) || data[pos] != opening {
+		return rawJSONCursor{}, false
 	}
-	return rawJSONObjectCursor{data: data, pos: pos + 1, first: true}, true
+	return rawJSONCursor{data: data, pos: pos + 1, first: true}, true
 }
 
-func (s *rawJSONObjectCursor) next() (key []byte, valueStart int, done, ok bool) {
-	if s == nil || s.done {
-		return nil, 0, true, s != nil
-	}
-	pos := skipRawJSONSpace(s.data, s.pos)
-	if pos >= len(s.data) {
-		return nil, 0, false, false
-	}
-	if s.data[pos] == '}' {
-		s.done = true
-		s.pos = pos + 1
-		return nil, 0, true, true
-	}
-	if !s.first {
-		if s.data[pos] != ',' {
-			return nil, 0, false, false
-		}
-		pos = skipRawJSONSpace(s.data, pos+1)
-	}
-	var contentStart, contentEnd, afterKey int
-	var escaped, scanOK bool
-	if s.strict {
-		contentStart, contentEnd, afterKey, escaped, scanOK = scanStrictRawJSONString(s.data, pos)
-	} else {
-		contentStart, contentEnd, afterKey, escaped, scanOK = scanRawJSONString(s.data, pos)
-	}
-	if !scanOK || escaped {
-		return nil, 0, false, false
-	}
-	pos = skipRawJSONSpace(s.data, afterKey)
-	if pos >= len(s.data) || s.data[pos] != ':' {
-		return nil, 0, false, false
-	}
-	return s.data[contentStart:contentEnd], skipRawJSONSpace(s.data, pos+1), false, true
-}
-
-func (s *rawJSONObjectCursor) advance(valueEnd int) bool {
-	if s == nil || s.done || valueEnd <= s.pos || valueEnd > len(s.data) {
-		return false
-	}
-	s.pos = valueEnd
-	s.first = false
-	return true
-}
-
-type rawJSONArrayCursor struct {
-	data  []byte
-	pos   int
-	first bool
-	done  bool
-}
-
-func newRawJSONArrayCursor(data []byte, pos int) (rawJSONArrayCursor, bool) {
-	pos = skipRawJSONSpace(data, pos)
-	if pos >= len(data) || data[pos] != '[' {
-		return rawJSONArrayCursor{}, false
-	}
-	return rawJSONArrayCursor{data: data, pos: pos + 1, first: true}, true
-}
-
-func (s *rawJSONArrayCursor) next() (valueStart int, done, ok bool) {
-	if s == nil || s.done {
-		return 0, true, s != nil
-	}
-	pos := skipRawJSONSpace(s.data, s.pos)
-	if pos >= len(s.data) {
-		return 0, false, false
-	}
-	if s.data[pos] == ']' {
-		s.done = true
-		s.pos = pos + 1
+func (c *rawJSONCursor) nextStart(close byte) (start int, done, ok bool) {
+	if c.done {
 		return 0, true, true
 	}
-	if !s.first {
-		if s.data[pos] != ',' {
+	pos := skipRawJSONSpace(c.data, c.pos)
+	if pos >= len(c.data) {
+		return 0, false, false
+	}
+	if c.data[pos] == close {
+		c.done = true
+		c.pos = pos + 1
+		return 0, true, true
+	}
+	if !c.first {
+		if c.data[pos] != ',' {
 			return 0, false, false
 		}
-		pos = skipRawJSONSpace(s.data, pos+1)
+		pos = skipRawJSONSpace(c.data, pos+1)
 	}
+	c.first = false
 	return pos, false, true
 }
 
-func (s *rawJSONArrayCursor) advance(valueEnd int) bool {
-	if s == nil || s.done || valueEnd <= s.pos || valueEnd > len(s.data) {
-		return false
-	}
-	s.pos = valueEnd
-	s.first = false
-	return true
+func (c *rawJSONCursor) atEnd() bool {
+	return skipRawJSONSpace(c.data, c.pos) == len(c.data)
 }
 
-type rawJSONSingleWalkMode struct {
-	strict bool
-	depth  int
-}
-
-func (m rawJSONSingleWalkMode) object(data []byte, pos int) (rawJSONObjectCursor, bool) {
-	object, ok := newRawJSONObjectCursor(data, pos)
-	if ok {
-		object.strict = m.strict
-	}
-	return object, ok
-}
-
-func (m rawJSONSingleWalkMode) array(data []byte, pos int) (rawJSONArrayCursor, bool) {
-	return newRawJSONArrayCursor(data, pos)
-}
-
-func (m rawJSONSingleWalkMode) valueEnd(data []byte, pos int) (int, bool) {
-	if m.strict {
-		return scanStrictRawJSONValue(data, pos, m.depth)
-	}
-	return skipRawJSONValue(data, pos)
-}
-
-func (m rawJSONSingleWalkMode) child() (rawJSONSingleWalkMode, bool) {
-	if m.strict && m.depth >= maxFastRawJSONNestingDepth {
-		return rawJSONSingleWalkMode{}, false
-	}
-	m.depth++
-	return m, true
+type rawJSONObjectScanner struct {
+	rawJSONCursor
+	depth int
 }
 
 func newRawJSONObjectScanner(data []byte) (rawJSONObjectScanner, bool) {
-	pos := skipRawJSONSpace(data, 0)
-	if pos >= len(data) || data[pos] != '{' {
-		return rawJSONObjectScanner{}, false
-	}
-	return rawJSONObjectScanner{data: data, pos: pos + 1, first: true}, true
+	return rawJSONObjectAt(data, 0, 0)
 }
 
 func newStrictRawJSONObjectScanner(data []byte) (rawJSONObjectScanner, bool) {
-	scanner, ok := newRawJSONObjectScanner(data)
-	if !ok {
-		return rawJSONObjectScanner{}, false
-	}
-	scanner.strict = true
-	return scanner, true
+	return rawJSONObjectAt(data, 0, 1)
 }
 
-func (s *rawJSONObjectScanner) next() (key []byte, valueStart, valueEnd int, done, ok bool) {
-	if s == nil || s.done {
-		return nil, 0, 0, true, s != nil
+func rawJSONObjectAt(data []byte, pos, depth int) (rawJSONObjectScanner, bool) {
+	c, ok := newRawJSONCursor(data, pos, '{')
+	return rawJSONObjectScanner{rawJSONCursor: c, depth: depth}, ok
+}
+
+func (s *rawJSONObjectScanner) nextKey() (key []byte, start int, done, ok bool) {
+	pos, done, ok := s.nextStart('}')
+	if done || !ok {
+		return nil, 0, done, ok
 	}
-	pos := skipRawJSONSpace(s.data, s.pos)
-	if pos >= len(s.data) {
-		return nil, 0, 0, false, false
+	left, right, after, escaped, ok := scanRawJSONString(s.data, pos)
+	if !ok || escaped {
+		return nil, 0, false, false
 	}
-	if s.data[pos] == '}' {
-		pos = skipRawJSONSpace(s.data, pos+1)
-		if pos != len(s.data) {
-			return nil, 0, 0, false, false
-		}
-		s.done = true
-		s.pos = pos
-		return nil, 0, 0, true, true
-	}
-	if !s.first {
-		if s.data[pos] != ',' {
-			return nil, 0, 0, false, false
-		}
-		pos = skipRawJSONSpace(s.data, pos+1)
-	}
-	var contentStart, contentEnd, afterKey int
-	var escaped, scanOK bool
-	if s.strict {
-		contentStart, contentEnd, afterKey, escaped, scanOK = scanStrictRawJSONString(s.data, pos)
-	} else {
-		contentStart, contentEnd, afterKey, escaped, scanOK = scanRawJSONString(s.data, pos)
-	}
-	if !scanOK || escaped {
-		return nil, 0, 0, false, false
-	}
-	pos = skipRawJSONSpace(s.data, afterKey)
+	pos = skipRawJSONSpace(s.data, after)
 	if pos >= len(s.data) || s.data[pos] != ':' {
-		return nil, 0, 0, false, false
+		return nil, 0, false, false
 	}
-	valueStart = skipRawJSONSpace(s.data, pos+1)
-	if s.strict {
-		valueEnd, ok = scanStrictRawJSONValue(s.data, valueStart, 1)
-	} else {
-		valueEnd, ok = skipRawJSONValue(s.data, valueStart)
-	}
-	if !ok {
-		return nil, 0, 0, false, false
-	}
-	s.pos = valueEnd
-	s.first = false
-	return s.data[contentStart:contentEnd], valueStart, valueEnd, false, true
+	return s.data[left:right], skipRawJSONSpace(s.data, pos+1), false, true
 }
 
-type rawJSONArrayScanner struct {
-	data  []byte
-	pos   int
-	first bool
-	done  bool
+func (s *rawJSONObjectScanner) value(start int) ([]byte, bool) {
+	var ok bool
+	if s.depth == 0 {
+		s.pos, ok = skipRawJSONValue(s.data, start)
+	} else {
+		s.pos, ok = scanStrictRawJSONValue(s.data, start, s.depth)
+	}
+	if !ok {
+		return nil, false
+	}
+	return s.data[start:s.pos], true
 }
+
+func (s *rawJSONObjectScanner) next() (key []byte, start, end int, done, ok bool) {
+	key, start, done, ok = s.nextKey()
+	if done || !ok {
+		return nil, 0, 0, done, ok && s.atEnd()
+	}
+	_, ok = s.value(start)
+	return key, start, s.pos, false, ok
+}
+
+type rawJSONArrayScanner struct{ rawJSONCursor }
 
 func newRawJSONArrayScanner(data []byte) (rawJSONArrayScanner, bool) {
-	pos := skipRawJSONSpace(data, 0)
-	if pos >= len(data) || data[pos] != '[' {
-		return rawJSONArrayScanner{}, false
-	}
-	return rawJSONArrayScanner{data: data, pos: pos + 1, first: true}, true
+	c, ok := newRawJSONCursor(data, 0, '[')
+	return rawJSONArrayScanner{c}, ok
 }
 
-func (s *rawJSONArrayScanner) next() (valueStart, valueEnd int, done, ok bool) {
-	if s == nil || s.done {
-		return 0, 0, true, s != nil
+func (s *rawJSONArrayScanner) next() (start, end int, done, ok bool) {
+	start, done, ok = s.nextStart(']')
+	if done || !ok {
+		return 0, 0, done, ok && s.atEnd()
 	}
-	pos := skipRawJSONSpace(s.data, s.pos)
-	if pos >= len(s.data) {
-		return 0, 0, false, false
-	}
-	if s.data[pos] == ']' {
-		pos = skipRawJSONSpace(s.data, pos+1)
-		if pos != len(s.data) {
-			return 0, 0, false, false
-		}
-		s.done = true
-		s.pos = pos
-		return 0, 0, true, true
-	}
-	if !s.first {
-		if s.data[pos] != ',' {
-			return 0, 0, false, false
-		}
-		pos = skipRawJSONSpace(s.data, pos+1)
-	}
-	valueStart = pos
-	valueEnd, ok = skipRawJSONValue(s.data, valueStart)
-	if !ok {
-		return 0, 0, false, false
-	}
-	s.pos = valueEnd
-	s.first = false
-	return valueStart, valueEnd, false, true
+	s.pos, ok = skipRawJSONValue(s.data, start)
+	return start, s.pos, false, ok
 }
 
 func skipRawJSONSpace(data []byte, pos int) int {
@@ -284,6 +134,8 @@ func skipRawJSONSpace(data []byte, pos int) int {
 	}
 	return pos
 }
+
+const maxFastRawJSONNestingDepth = 64
 
 func scanRawJSONString(data []byte, pos int) (contentStart, contentEnd, end int, escaped, ok bool) {
 	if pos >= len(data) || data[pos] != '"' {
@@ -299,49 +151,12 @@ func scanRawJSONString(data []byte, pos int) (contentStart, contentEnd, end int,
 			if pos >= len(data) {
 				return 0, 0, 0, false, false
 			}
-			nonASCII = nonASCII || data[pos] >= utf8.RuneSelf
-		case '"':
-			if nonASCII && !utf8.Valid(data[contentStart:pos]) {
-				return 0, 0, 0, false, false
-			}
-			return contentStart, pos, pos + 1, escaped, true
-		default:
-			nonASCII = nonASCII || data[pos] >= utf8.RuneSelf
-		}
-	}
-	return 0, 0, 0, false, false
-}
-
-const maxFastRawJSONNestingDepth = 64
-
-func scanStrictRawJSONString(data []byte, pos int) (contentStart, contentEnd, end int, escaped, ok bool) {
-	if pos >= len(data) || data[pos] != '"' {
-		return 0, 0, 0, false, false
-	}
-	contentStart = pos + 1
-	nonASCII := false
-	for pos = contentStart; pos < len(data); pos++ {
-		switch data[pos] {
-		case '\\':
-			escaped = true
-			pos++
-			if pos >= len(data) {
-				return 0, 0, 0, false, false
-			}
-			nonASCII = nonASCII || data[pos] >= utf8.RuneSelf
-			switch data[pos] {
-			case 'b', 'f', 'n', 'r', 't', '\\', '/', '"':
-			case 'u':
-				if pos+4 >= len(data) {
+			if data[pos] == 'u' {
+				if !hasJSONHexQuad(data[pos+1:]) {
 					return 0, 0, 0, false, false
 				}
-				for i := 1; i <= 4; i++ {
-					if !isRawJSONHex(data[pos+i]) {
-						return 0, 0, 0, false, false
-					}
-				}
 				pos += 4
-			default:
+			} else if !isJSONSimpleEscape(data[pos]) {
 				return 0, 0, 0, false, false
 			}
 		case '"':
@@ -359,6 +174,19 @@ func scanStrictRawJSONString(data []byte, pos int) (contentStart, contentEnd, en
 	return 0, 0, 0, false, false
 }
 
+func isJSONSimpleEscape(c byte) bool {
+	switch c {
+	case 'b', 'f', 'n', 'r', 't', '\\', '/', '"':
+		return true
+	default:
+		return false
+	}
+}
+
+func hasJSONHexQuad(data []byte) bool {
+	return len(data) >= 4 && isRawJSONHex(data[0]) && isRawJSONHex(data[1]) && isRawJSONHex(data[2]) && isRawJSONHex(data[3])
+}
+
 func isRawJSONHex(value byte) bool {
 	return value >= '0' && value <= '9' || value >= 'a' && value <= 'f' || value >= 'A' && value <= 'F'
 }
@@ -370,18 +198,13 @@ func scanStrictRawJSONValue(data []byte, pos, depth int) (int, bool) {
 	}
 	switch data[pos] {
 	case '"':
-		_, _, end, _, ok := scanStrictRawJSONString(data, pos)
+		_, _, end, _, ok := scanRawJSONString(data, pos)
 		return end, ok
-	case '{':
+	case '{', '[':
 		if depth >= maxFastRawJSONNestingDepth {
 			return 0, false
 		}
-		return scanStrictRawJSONObject(data, pos, depth+1)
-	case '[':
-		if depth >= maxFastRawJSONNestingDepth {
-			return 0, false
-		}
-		return scanStrictRawJSONArray(data, pos, depth+1)
+		return scanStrictRawJSONContainer(data, pos, depth+1)
 	case 't':
 		return scanStrictRawJSONLiteral(data, pos, "true")
 	case 'f':
@@ -393,66 +216,30 @@ func scanStrictRawJSONValue(data []byte, pos, depth int) (int, bool) {
 	}
 }
 
-func scanStrictRawJSONObject(data []byte, pos, depth int) (int, bool) {
-	pos = skipRawJSONSpace(data, pos+1)
-	if pos >= len(data) {
-		return 0, false
+func scanStrictRawJSONContainer(data []byte, pos, depth int) (int, bool) {
+	closing := byte(']')
+	if data[pos] == '{' {
+		closing = '}'
 	}
-	if data[pos] == '}' {
-		return pos + 1, true
-	}
+	cursor := rawJSONCursor{data: data, pos: pos + 1, first: true}
 	for {
-		_, _, afterKey, _, ok := scanStrictRawJSONString(data, pos)
+		start, done, ok := cursor.nextStart(closing)
+		if !ok || done {
+			return cursor.pos, ok
+		}
+		if closing == '}' {
+			_, _, after, _, valid := scanRawJSONString(data, start)
+			if !valid {
+				return 0, false
+			}
+			colon := skipRawJSONSpace(data, after)
+			if colon >= len(data) || data[colon] != ':' {
+				return 0, false
+			}
+			start = colon + 1
+		}
+		cursor.pos, ok = scanStrictRawJSONValue(data, start, depth)
 		if !ok {
-			return 0, false
-		}
-		pos = skipRawJSONSpace(data, afterKey)
-		if pos >= len(data) || data[pos] != ':' {
-			return 0, false
-		}
-		pos, ok = scanStrictRawJSONValue(data, pos+1, depth)
-		if !ok {
-			return 0, false
-		}
-		pos = skipRawJSONSpace(data, pos)
-		if pos >= len(data) {
-			return 0, false
-		}
-		switch data[pos] {
-		case '}':
-			return pos + 1, true
-		case ',':
-			pos = skipRawJSONSpace(data, pos+1)
-		default:
-			return 0, false
-		}
-	}
-}
-
-func scanStrictRawJSONArray(data []byte, pos, depth int) (int, bool) {
-	pos = skipRawJSONSpace(data, pos+1)
-	if pos >= len(data) {
-		return 0, false
-	}
-	if data[pos] == ']' {
-		return pos + 1, true
-	}
-	for {
-		var ok bool
-		pos, ok = scanStrictRawJSONValue(data, pos, depth)
-		if !ok {
-			return 0, false
-		}
-		pos = skipRawJSONSpace(data, pos)
-		if pos >= len(data) {
-			return 0, false
-		}
-		switch data[pos] {
-		case ']':
-			return pos + 1, true
-		case ',':
-			pos = skipRawJSONSpace(data, pos+1)
-		default:
 			return 0, false
 		}
 	}
@@ -470,50 +257,66 @@ func scanStrictRawJSONLiteral(data []byte, pos int, literal string) (int, bool) 
 	return pos + len(literal), true
 }
 
-func scanStrictRawJSONNumber(data []byte, pos int) (int, bool) {
-	if pos >= len(data) {
-		return 0, false
-	}
-	if data[pos] == '-' {
-		pos++
-		if pos >= len(data) {
-			return 0, false
-		}
-	}
+type jsonNumberState uint8
+
+const (
+	numberInvalid jsonNumberState = iota
+	numberStart
+	numberMinus
+	numberZero
+	numberInteger
+	numberDot
+	numberFraction
+	numberExponent
+	numberExponentSign
+	numberExponentDigits
+)
+
+func (s jsonNumberState) complete() bool {
+	return s == numberInteger || s == numberZero || s == numberFraction || s == numberExponentDigits
+}
+
+func (s jsonNumberState) next(c byte) jsonNumberState {
 	switch {
-	case data[pos] == '0':
-		pos++
-	case data[pos] >= '1' && data[pos] <= '9':
-		for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
-			pos++
-		}
-	default:
-		return 0, false
-	}
-	if pos < len(data) && data[pos] == '.' {
-		pos++
-		start := pos
-		for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
-			pos++
-		}
-		if pos == start {
-			return 0, false
-		}
-	}
-	if pos < len(data) && (data[pos] == 'e' || data[pos] == 'E') {
-		pos++
-		if pos < len(data) && (data[pos] == '+' || data[pos] == '-') {
-			pos++
-		}
-		start := pos
-		for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
-			pos++
-		}
-		if pos == start {
-			return 0, false
+	case c == '-' && s == numberStart:
+		return numberMinus
+	case c == '.' && (s == numberZero || s == numberInteger):
+		return numberDot
+	case (c == 'e' || c == 'E') && (s == numberZero || s == numberInteger || s == numberFraction):
+		return numberExponent
+	case (c == '+' || c == '-') && s == numberExponent:
+		return numberExponentSign
+	case c >= '0' && c <= '9':
+		switch s {
+		case numberStart, numberMinus:
+			if c == '0' {
+				return numberZero
+			}
+			return numberInteger
+		case numberInteger:
+			return numberInteger
+		case numberInvalid, numberZero:
+			return numberInvalid
+		case numberDot, numberFraction:
+			return numberFraction
+		case numberExponent, numberExponentSign, numberExponentDigits:
+			return numberExponentDigits
 		}
 	}
-	return pos, true
+	return numberInvalid
+}
+
+func scanStrictRawJSONNumber(data []byte, pos int) (int, bool) {
+	state := numberStart
+	for pos < len(data) {
+		next := state.next(data[pos])
+		if next == numberInvalid {
+			break
+		}
+		state = next
+		pos++
+	}
+	return pos, state.complete()
 }
 
 func skipRawJSONValue(data []byte, pos int) (int, bool) {
@@ -556,42 +359,7 @@ func skipRawJSONValue(data []byte, pos int) (int, bool) {
 	}
 }
 
-func rawJSONKeyEqual(key []byte, want string) bool {
-	if len(key) != len(want) {
-		return false
-	}
-	for i := range key {
-		if key[i] != want[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func rawJSONKeyEqualFold(key []byte, want string) bool {
-	if len(key) == len(want) {
-		ascii := true
-		for i := range key {
-			left := key[i]
-			right := want[i]
-			if left >= 0x80 || right >= 0x80 {
-				ascii = false
-				break
-			}
-			if left >= 'A' && left <= 'Z' {
-				left += 'a' - 'A'
-			}
-			if right >= 'A' && right <= 'Z' {
-				right += 'a' - 'A'
-			}
-			if left != right {
-				return false
-			}
-		}
-		if ascii {
-			return true
-		}
-	}
 	return bytes.EqualFold(key, []byte(want))
 }
 
@@ -609,16 +377,13 @@ func rawJSONNonNull(raw []byte) bool {
 	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
 }
 
-func rawJSONHasNonEmptyArrayFast(raw []byte) (bool, bool) {
-	array, ok := newRawJSONArrayScanner(raw)
-	if !ok {
-		return false, false
+func nonEmptyJSONArray(validJSON []byte) bool {
+	raw := bytes.TrimSpace(validJSON)
+	if len(raw) < 3 || raw[0] != '[' {
+		return false
 	}
-	_, _, done, ok := array.next()
-	if !ok {
-		return false, false
-	}
-	return !done, true
+	first := skipRawJSONSpace(raw, 1)
+	return first < len(raw) && raw[first] != ']'
 }
 
 func rawJSONInt(raw []byte) (int, bool) {
@@ -660,7 +425,7 @@ func extractTopLevelJSONStringFastValidated(body []byte, field string, lastMatch
 		if done {
 			break
 		}
-		if !rawJSONKeyEqual(key, field) {
+		if string(key) != field {
 			continue
 		}
 		raw = body[start:end]
@@ -673,283 +438,178 @@ func extractTopLevelJSONStringFastValidated(body []byte, field string, lastMatch
 		return "", false, true
 	}
 
-	raw = bytes.TrimSpace(raw)
-	contentStart, contentEnd, end, escaped, stringOK := scanRawJSONString(raw, 0)
-	if !stringOK || end != len(raw) {
-		return "", true, true
-	}
-	if !escaped {
-		return strings.TrimSpace(string(raw[contentStart:contentEnd])), true, true
-	}
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", true, true
-	}
-	return strings.TrimSpace(value), true, true
+	return decodeRequestString(raw), true, true
 }
 
-func inspectCanonicalOpenAIChatCompletionResponseFast(body []byte, requestedModel string) (models.OpenAIUsage, bool) {
-	usage, end, ok := inspectCanonicalOpenAIChatCompletionObjectSingleWalk(body, 0, requestedModel, rawJSONSingleWalkMode{
-		strict: true,
-		depth:  1,
-	})
-	if !ok || skipRawJSONSpace(body, end) != len(body) {
-		return models.OpenAIUsage{}, false
-	}
-	return usage, true
-}
-
-func inspectCanonicalOpenAIChatCompletionResponseFastValidated(body []byte, requestedModel string) (models.OpenAIUsage, bool) {
-	usage, end, ok := inspectCanonicalOpenAIChatCompletionObjectSingleWalk(body, 0, requestedModel, rawJSONSingleWalkMode{depth: 1})
-	if !ok || skipRawJSONSpace(body, end) != len(body) {
-		return models.OpenAIUsage{}, false
-	}
-	return usage, true
-}
-
-func inspectCanonicalOpenAIChatCompletionObjectSingleWalk(data []byte, pos int, requestedModel string, walk rawJSONSingleWalkMode) (models.OpenAIUsage, int, bool) {
-	object, ok := walk.object(data, pos)
-	if !ok {
-		return models.OpenAIUsage{}, 0, false
-	}
-
-	idOK := false
-	objectOK := false
-	createdOK := false
-	modelOK := strings.TrimSpace(requestedModel) == ""
-	choicesOK := false
-	usageOK := false
+func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel string) (models.OpenAIUsage, bool) {
+	object, ok := newStrictRawJSONObjectScanner(data)
 	var usage models.OpenAIUsage
-
-	for {
-		key, valueStart, done, scanOK := object.next()
-		if !scanOK {
-			return models.OpenAIUsage{}, 0, false
-		}
-		if done {
+	var id, kind, created, choices, hasUsage bool
+	model := strings.TrimSpace(requestedModel) == ""
+	for ok {
+		key, start, done, valid := object.nextKey()
+		if !valid {
 			break
 		}
-
-		var valueEnd int
-		switch {
-		case rawJSONKeyEqual(key, "error"):
-			return models.OpenAIUsage{}, 0, false
-		case rawJSONKeyEqual(key, "id"):
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-			idOK = ok && rawJSONNonEmptyString(data[valueStart:valueEnd])
-			ok = idOK
-		case rawJSONKeyEqual(key, "object"):
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-			objectOK = ok && rawJSONNonEmptyString(data[valueStart:valueEnd])
-			ok = objectOK
-		case rawJSONKeyEqual(key, "created"):
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-			createdOK = ok && rawJSONCreatedUnchangedByNormalizer(data[valueStart:valueEnd])
-			ok = createdOK
-		case rawJSONKeyEqual(key, "model"):
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-			modelOK = ok && rawJSONNonEmptyString(data[valueStart:valueEnd])
-			ok = modelOK
-		case rawJSONKeyEqual(key, "choices"):
-			choicesWalk, childOK := walk.child()
-			if !childOK {
-				return models.OpenAIUsage{}, 0, false
-			}
-			valueEnd, choicesOK = inspectCanonicalOpenAIChatChoicesSingleWalk(data, valueStart, choicesWalk)
-			ok = choicesOK
-		case rawJSONKeyEqual(key, "usage"):
-			usageWalk, childOK := walk.child()
-			if !childOK {
-				return models.OpenAIUsage{}, 0, false
-			}
-			usage, valueEnd, usageOK = inspectCanonicalOpenAIUsageSingleWalk(data, valueStart, usageWalk)
-			ok = usageOK
-		case rawJSONKeyEqualFold(key, "usage"):
-			return models.OpenAIUsage{}, 0, false
+		if done {
+			return usage, object.atEnd() && id && kind && created && model && choices && hasUsage
+		}
+		switch string(key) {
+		case "error":
+			return models.OpenAIUsage{}, false
+		case "choices":
+			object.pos, choices = inspectCanonicalChatChoices(data, start)
+			ok = choices
+		case "usage":
+			usage, object.pos, hasUsage = inspectCanonicalChatUsage(data, start)
+			ok = hasUsage
 		default:
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-		}
-		if !ok || !object.advance(valueEnd) {
-			return models.OpenAIUsage{}, 0, false
+			raw, valid := object.value(start)
+			if !valid {
+				return models.OpenAIUsage{}, false
+			}
+			switch string(key) {
+			case "id":
+				id = rawJSONNonEmptyString(raw)
+				ok = id
+			case "object":
+				kind = rawJSONNonEmptyString(raw)
+				ok = kind
+			case "model":
+				model = rawJSONNonEmptyString(raw)
+				ok = model
+			case "created":
+				created = rawJSONCreatedUnchangedByNormalizer(raw)
+				ok = created
+			default:
+				ok = !rawJSONKeyEqualFold(key, "usage")
+			}
 		}
 	}
-
-	if !idOK || !objectOK || !createdOK || !modelOK || !choicesOK || !usageOK {
-		return models.OpenAIUsage{}, 0, false
-	}
-	return usage, object.pos, true
+	return models.OpenAIUsage{}, false
 }
 
-func inspectCanonicalOpenAIUsageSingleWalk(data []byte, pos int, walk rawJSONSingleWalkMode) (models.OpenAIUsage, int, bool) {
-	object, ok := walk.object(data, pos)
-	if !ok {
-		return models.OpenAIUsage{}, 0, false
-	}
-	usage := models.OpenAIUsage{}
-	promptOK := false
-	completionOK := false
-	totalOK := false
-
-	for {
-		key, valueStart, done, scanOK := object.next()
-		if !scanOK {
-			return models.OpenAIUsage{}, 0, false
-		}
-		if done {
+func inspectCanonicalChatUsage(data []byte, pos int) (models.OpenAIUsage, int, bool) {
+	object, ok := rawJSONObjectAt(data, pos, 2)
+	var usage models.OpenAIUsage
+	var prompt, completion, total bool
+	for ok {
+		key, start, done, valid := object.nextKey()
+		if !valid {
 			break
 		}
-
-		valueEnd, valueOK := walk.valueEnd(data, valueStart)
-		if !valueOK {
-			return models.OpenAIUsage{}, 0, false
-		}
-		switch {
-		case rawJSONKeyEqual(key, "prompt_tokens"):
-			usage.PromptTokens, promptOK = rawJSONInt(data[valueStart:valueEnd])
-			valueOK = promptOK
-		case rawJSONKeyEqual(key, "completion_tokens"):
-			usage.CompletionTokens, completionOK = rawJSONInt(data[valueStart:valueEnd])
-			valueOK = completionOK
-		case rawJSONKeyEqual(key, "total_tokens"):
-			usage.TotalTokens, totalOK = rawJSONInt(data[valueStart:valueEnd])
-			valueOK = totalOK
-		case rawJSONKeyEqual(key, "reasoning_tokens"):
-			usage.ReasoningTokens, valueOK = rawJSONInt(data[valueStart:valueEnd])
-		case rawJSONKeyEqualFold(key, "prompt_tokens"),
-			rawJSONKeyEqualFold(key, "completion_tokens"),
-			rawJSONKeyEqualFold(key, "total_tokens"),
-			rawJSONKeyEqualFold(key, "reasoning_tokens"),
-			rawJSONKeyEqualFold(key, "prompt_tokens_details"),
-			rawJSONKeyEqualFold(key, "completion_tokens_details"):
-			return models.OpenAIUsage{}, 0, false
-		}
-		if !valueOK || !object.advance(valueEnd) {
-			return models.OpenAIUsage{}, 0, false
-		}
-	}
-
-	if !promptOK || !completionOK || !totalOK || usage.TotalTokens == 0 && (usage.PromptTokens != 0 || usage.CompletionTokens != 0) {
-		return models.OpenAIUsage{}, 0, false
-	}
-	return usage, object.pos, true
-}
-
-func inspectCanonicalOpenAIChatChoicesSingleWalk(data []byte, pos int, walk rawJSONSingleWalkMode) (int, bool) {
-	array, ok := walk.array(data, pos)
-	if !ok {
-		return 0, false
-	}
-	for {
-		valueStart, done, scanOK := array.next()
-		if !scanOK {
-			return 0, false
-		}
 		if done {
-			return array.pos, true
+			return usage, object.pos, prompt && completion && total && (usage.TotalTokens != 0 || usage.PromptTokens == 0 && usage.CompletionTokens == 0)
 		}
-		choiceWalk, childOK := walk.child()
-		if !childOK {
-			return 0, false
-		}
-		valueEnd, valueOK := inspectCanonicalOpenAIChatChoiceSingleWalk(data, valueStart, choiceWalk)
-		if !valueOK || !array.advance(valueEnd) {
-			return 0, false
-		}
-	}
-}
-
-func inspectCanonicalOpenAIChatChoiceSingleWalk(data []byte, pos int, walk rawJSONSingleWalkMode) (int, bool) {
-	choice, ok := walk.object(data, pos)
-	if !ok {
-		return 0, false
-	}
-	indexOK := false
-	finishOK := false
-	messageOK := false
-
-	for {
-		key, valueStart, done, scanOK := choice.next()
-		if !scanOK {
-			return 0, false
-		}
-		if done {
+		raw, valid := object.value(start)
+		if !valid {
 			break
 		}
+		switch string(key) {
+		case "prompt_tokens":
+			usage.PromptTokens, prompt = rawJSONInt(raw)
+			ok = prompt
+		case "completion_tokens":
+			usage.CompletionTokens, completion = rawJSONInt(raw)
+			ok = completion
+		case "total_tokens":
+			usage.TotalTokens, total = rawJSONInt(raw)
+			ok = total
+		case "reasoning_tokens":
+			usage.ReasoningTokens, ok = rawJSONInt(raw)
+		case "prompt_tokens_details":
+			usage.PromptTokensDetails = nil
+			ok = json.Unmarshal(raw, &usage.PromptTokensDetails) == nil
+		case "completion_tokens_details":
+			usage.CompletionTokensDetails = nil
+			ok = json.Unmarshal(raw, &usage.CompletionTokensDetails) == nil
+		default:
+			for _, field := range chatUsageFields {
+				if rawJSONKeyEqualFold(key, field) {
+					return models.OpenAIUsage{}, 0, false
+				}
+			}
+		}
+	}
+	return models.OpenAIUsage{}, 0, false
+}
 
-		var valueEnd int
-		switch {
-		case rawJSONKeyEqual(key, "index"):
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-			indexOK = ok && rawJSONNonNull(data[valueStart:valueEnd])
-			ok = indexOK
-		case rawJSONKeyEqual(key, "finish_reason"):
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-			finishOK = ok && rawJSONNonEmptyString(data[valueStart:valueEnd])
-			ok = finishOK
-		case rawJSONKeyEqual(key, "message"):
-			messageWalk, childOK := walk.child()
-			if !childOK {
+func inspectCanonicalChatChoices(data []byte, pos int) (int, bool) {
+	array, ok := newRawJSONCursor(data, pos, '[')
+	for ok {
+		start, done, valid := array.nextStart(']')
+		if !valid || done {
+			return array.pos, valid
+		}
+		array.pos, ok = inspectCanonicalChatChoice(data, start)
+	}
+	return 0, false
+}
+
+func inspectCanonicalChatChoice(data []byte, pos int) (int, bool) {
+	object, ok := rawJSONObjectAt(data, pos, 3)
+	var index, finish, message bool
+	for ok {
+		key, start, done, valid := object.nextKey()
+		if !valid {
+			break
+		}
+		if done {
+			return object.pos, index && finish && message
+		}
+		switch string(key) {
+		case "tool_calls", "function_call":
+			return 0, false
+		case "message":
+			object.pos, message = inspectCanonicalChatMessage(data, start)
+			ok = message
+		default:
+			raw, valid := object.value(start)
+			if !valid {
 				return 0, false
 			}
-			valueEnd, messageOK = inspectCanonicalOpenAIChatMessageSingleWalk(data, valueStart, messageWalk)
-			ok = messageOK
-		case rawJSONKeyEqual(key, "tool_calls"), rawJSONKeyEqual(key, "function_call"):
-			return 0, false
-		default:
-			valueEnd, ok = walk.valueEnd(data, valueStart)
-		}
-		if !ok || !choice.advance(valueEnd) {
-			return 0, false
+			switch string(key) {
+			case "index":
+				index = rawJSONNonNull(raw)
+				ok = index
+			case "finish_reason":
+				finish = rawJSONNonEmptyString(raw)
+				ok = finish
+			}
 		}
 	}
-
-	if !indexOK || !finishOK || !messageOK {
-		return 0, false
-	}
-	return choice.pos, true
+	return 0, false
 }
 
-func inspectCanonicalOpenAIChatMessageSingleWalk(data []byte, pos int, walk rawJSONSingleWalkMode) (int, bool) {
-	message, ok := walk.object(data, pos)
-	if !ok {
-		return 0, false
-	}
-	roleOK := false
-	contentOK := false
-
-	for {
-		key, valueStart, done, scanOK := message.next()
-		if !scanOK {
-			return 0, false
-		}
-		if done {
+func inspectCanonicalChatMessage(data []byte, pos int) (int, bool) {
+	object, ok := rawJSONObjectAt(data, pos, 4)
+	var role, content bool
+	for ok {
+		key, start, done, valid := object.nextKey()
+		if !valid {
 			break
 		}
-
-		valueEnd, valueOK := walk.valueEnd(data, valueStart)
-		if !valueOK {
-			return 0, false
+		if done {
+			return object.pos, role && content
 		}
-		switch {
-		case rawJSONKeyEqual(key, "role"):
-			roleOK = rawJSONNonEmptyString(data[valueStart:valueEnd])
-			valueOK = roleOK
-		case rawJSONKeyEqual(key, "content"):
-			contentOK = rawJSONNonNull(data[valueStart:valueEnd])
-			valueOK = contentOK
+		raw, valid := object.value(start)
+		if !valid {
+			break
 		}
-		if !valueOK || !message.advance(valueEnd) {
-			return 0, false
+		switch string(key) {
+		case "role":
+			role = rawJSONNonEmptyString(raw)
+			ok = role
+		case "content":
+			content = rawJSONNonNull(raw)
+			ok = content
 		}
 	}
-
-	if !roleOK || !contentOK {
-		return 0, false
-	}
-	return message.pos, true
+	return 0, false
 }
 
 func replaceSingleTopLevelRawJSONField(body []byte, field string, replacement json.RawMessage) ([]byte, bool) {
-	if !json.Valid(body) || !json.Valid(replacement) {
+	if !json.Valid(body) {
 		return body, false
 	}
 	return replaceSingleTopLevelRawJSONFieldValidated(body, field, replacement)
@@ -973,7 +633,7 @@ func replaceSingleTopLevelRawJSONFieldValidated(body []byte, field string, repla
 		if done {
 			break
 		}
-		if rawJSONKeyEqual(key, field) {
+		if string(key) == field {
 			if matchStart >= 0 {
 				return body, false
 			}

@@ -611,9 +611,9 @@ func TestDrainingPublicationCancelsNewContextsBeforeLifecycleRoot(t *testing.T) 
 	}
 	catalogCtx, cancelCatalog := handler.newLifecycleUpstreamContext(modelsUpstreamTimeout)
 	contexts = append(contexts, contextCase{name: "catalog", ctx: catalogCtx, cancel: cancelCatalog})
-	for _, stage := range []string{toolOptimizerStageCommandRewrite, toolOptimizerStageOutputReduce} {
+	for _, stage := range []toolOptimizerStage{toolOptimizerStageCommandRewrite, toolOptimizerStageOutputReduce} {
 		ctx, cancel := handler.withToolOptimizerStageContext(context.Background(), manager, stage)
-		contexts = append(contexts, contextCase{name: "optimizer " + stage, ctx: ctx, cancel: cancel})
+		contexts = append(contexts, contextCase{name: "optimizer " + string(stage), ctx: ctx, cancel: cancel})
 	}
 
 	for _, item := range contexts {

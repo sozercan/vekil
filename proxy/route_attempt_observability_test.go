@@ -522,6 +522,147 @@ func TestRouteAttemptObserverOversizedNonStreamingEnvelopes(t *testing.T) {
 	}
 }
 
+func TestNonStreamingChatUsageAliasesFollowWireOrder(t *testing.T) {
+	const request = `{"model":"public-model","messages":[{"role":"user","content":"hi"}],"max_tokens":0}`
+	const lower = `"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}`
+	const upper = `"Usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}`
+	prefix := `"padding":"` + strings.Repeat("p", routeAttemptObservationTail) + `",` + lower + `,`
+	largeUsage := `{"extra":"` + strings.Repeat("x", routeAttemptObservationJSONFieldMax) + `","total_tokens":18}`
+	for _, tc := range []struct {
+		name, fields string
+		want         int64
+	}{
+		{"alias last", lower + `,` + upper, 18},
+		{"canonical last", upper + `,` + lower, 3},
+		{"alias only", upper, 18},
+		{"null total alias", `"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":18,"Total_Tokens":null}`, 18},
+		{"null component aliases", `"usage":{"prompt_tokens":11,"Prompt_Tokens":null,"completion_tokens":7,"Completion_Tokens":null}`, 18},
+		{"null repeated count", `"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":18,"total_tokens":null}`, 18},
+		{"later total alias", `"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"Total_Tokens":18}`, 18},
+		{"later canonical total", `"usage":{"prompt_tokens":2,"completion_tokens":3,"Total_Tokens":18,"total_tokens":5}`, 5},
+		{"aliased total only", lower + `,"Usage":{"Total_Tokens":18}`, 18},
+		{"aliased count last", `"usage":{"prompt_tokens":1,"Prompt_Tokens":11,"Completion_Tokens":7}`, 18},
+		{"canonical count last", `"usage":{"Prompt_Tokens":11,"prompt_tokens":1,"Completion_Tokens":7}`, 8},
+		{"oversized alias", prefix + `"Usage":` + largeUsage, 18},
+		{"oversized escaped alias", prefix + `"Us\u0061ge":` + largeUsage, 18},
+		{"partial alias", lower + `,"Usage":{"reasoning_tokens":2}`, 0},
+		{"partial canonical", upper + `,"usage":{"prompt_tokens":2}`, 2},
+		{"Unicode alias last", lower + `,` + strings.Replace(upper, "Usage", "uſage", 1), 18},
+		{"escaped alias last", lower + `,` + strings.Replace(upper, "Usage", `Us\u0061ge`, 1), 18},
+	} {
+		for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+			t.Run(tc.name+path, func(t *testing.T) {
+				body := `{"id":"c1","object":"chat.completion","model":"physical-primary","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],` + tc.fields + `}`
+				h := newExplicitRouteSurfaceHandler(t, providerTypeOpenAICompatible, providerEndpointChatCompletions, "http://primary.invalid", "http://secondary.invalid")
+				h.stats = newStatsCollector()
+				h.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return routeExecutorTestResponse(r, http.StatusOK, http.Header{"Content-Type": {"application/json"}}, body), nil
+				})}
+				ctx, summary := WithRequestSummary(t.Context())
+				w := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(request))
+				if path == "/v1/messages" {
+					h.HandleAnthropicMessages(w, req)
+				} else {
+					h.HandleOpenAIChatCompletions(w, req)
+				}
+				if w.Code != http.StatusOK {
+					t.Fatalf("status %d: %s", w.Code, w.Body.String())
+				}
+				if path == "/v1/chat/completions" {
+					var client struct {
+						Usage map[string]json.RawMessage `json:"usage"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &client); err != nil {
+						t.Fatal(err)
+					}
+					if total, ok := jsonRawNumberAsInt64(client.Usage["total_tokens"]); !ok || total != tc.want {
+						t.Fatalf("client total_tokens = %s, want %d", client.Usage["total_tokens"], tc.want)
+					}
+				}
+				snapshot := h.stats.snapshot()
+				usage := routeAttemptBySequence(t, snapshot.RecentAttempts, 1).ReportedUsage
+				task := snapshot.TaskUsage.Totals.Usage.TotalTokens
+				if usage == nil || usage.TotalTokens != tc.want || int64(summary.totalTokensValue) != tc.want || task != tc.want {
+					t.Fatalf("attempt=%+v summary=%d task=%d, want %d tokens each", usage, summary.totalTokensValue, task, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestRouteAttemptChatUsageTailBoundary(t *testing.T) {
+	const suffix = `","total_tokens":18,"meta":{"usage":{"total_tokens":99}}}}`
+	const start = `{"padding":"`
+	prefix := `{"Usage":` + start
+	for _, extra := range []int{0, 1} {
+		body := prefix + strings.Repeat("x", routeAttemptObservationTail-len(start)-len(suffix)+extra) + suffix
+		attempt := observeNonStreamingRouteAttempt(t, providerEndpointChatCompletions, body)
+		if extra == 0 && (attempt.ReportedUsage == nil || attempt.ReportedUsage.TotalTokens != 18) {
+			t.Fatalf("exact fit: usage=%+v, want 18", attempt.ReportedUsage)
+		}
+		if extra == 1 && attempt.ReportedUsage != nil {
+			t.Fatalf("truncated usage: recovered nested value %+v", attempt.ReportedUsage)
+		}
+	}
+}
+
+func TestRouteAttemptObserverReplacesDuplicateChatUsageDetails(t *testing.T) {
+	const counts = `"prompt_tokens":11,"completion_tokens":4,"total_tokens":15,` +
+		`"prompt_tokens_details":{"cached_tokens":8},"prompt_tokens_details":{},` +
+		`"completion_tokens_details":{"reasoning_tokens":3},"completion_tokens_details":{}`
+	padding := strings.Repeat("x", routeAttemptObservationTail)
+	for _, tc := range []struct{ name, body string }{
+		{"captured before tail", `{"usage":{` + counts + `},"padding":"` + padding + `"}`},
+		{"oversized usage recovered from tail", `{"padding":"` + padding + `","usage":{"extra":"` + padding[:routeAttemptObservationJSONFieldMax] + `",` + counts + `}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := observeNonStreamingRouteAttempt(t, providerEndpointChatCompletions, tc.body)
+			want := statsTokenUsage{PromptTokens: 11, CompletionTokens: 4, TotalTokens: 15}
+			if attempt.ReportedUsage == nil || *attempt.ReportedUsage != want {
+				t.Fatalf("reported usage = %+v, want %+v", attempt.ReportedUsage, want)
+			}
+		})
+	}
+}
+
+func TestRouteAttemptObserverDepthBoundary(t *testing.T) {
+	const limit = routeAttemptObservationJSONDepthMax
+	padding := strings.Repeat("x", routeAttemptObservationTail)
+	for _, tc := range []struct {
+		name, endpoint, padding string
+		depth                   int
+		want                    routeAttemptOutcome
+	}{
+		{"chat at limit", providerEndpointChatCompletions, "", limit, routeAttemptOutcomeSucceeded},
+		{"chat over limit", providerEndpointChatCompletions, "", limit + 1, routeAttemptOutcomeFailed},
+		{"responses whole body over limit", providerEndpointResponses, "", limit + 1, routeAttemptOutcomeSucceeded},
+		{"responses oversized at limit", providerEndpointResponses, padding, limit, routeAttemptOutcomeSucceeded},
+		{"responses oversized over limit", providerEndpointResponses, padding, limit + 1, routeAttemptOutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nested := strings.Repeat("[", tc.depth-1) + "0" + strings.Repeat("]", tc.depth-1)
+			body := `{"status":"completed","nested":` + nested + `,"padding":"` + tc.padding + `"}`
+			attempt := observeNonStreamingRouteAttempt(t, tc.endpoint, body)
+			if attempt.Outcome != tc.want {
+				t.Fatalf("depth %d: outcome = %s, want %s", tc.depth, attempt.Outcome, tc.want)
+			}
+		})
+	}
+}
+
+func TestRouteAttemptObserverMalformedOversizedKeyRetainsUsage(t *testing.T) {
+	key := strings.Repeat("k", routeAttemptObservationJSONKeyMax)
+	padding := strings.Repeat("x", routeAttemptObservationTail)
+	for _, broken := range []string{`\x` + key, key + `\u00zz`, key + "\n"} {
+		body := `{"` + broken + `":{"usage":{"input_tokens":99}},"usage":{"input_tokens":7},"padding":"` + padding + `"}`
+		attempt := observeNonStreamingRouteAttempt(t, providerEndpointResponses, body)
+		if attempt.Outcome != routeAttemptOutcomeFailed || attempt.ReportedUsage == nil || attempt.ReportedUsage.PromptTokens != 7 {
+			t.Errorf("malformed key %q: outcome = %s, usage = %+v, want failed with 7 input tokens", broken, attempt.Outcome, attempt.ReportedUsage)
+		}
+	}
+}
+
 func TestRouteAttemptObserverValidatesNonStreamingChatEnvelopes(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -2269,4 +2410,60 @@ func TestRouteAttemptObserverRejectsInvalidNonStreamingEnvelopes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRouteAttemptEnvelopeBoundedCapture(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"usage":1,"nested":{"usage":2},"us\u0061ge":[true, null, -2.50E+01]}`, `[true, null, -2.50E+01]`},
+		{`{"usage":1,"usage":"` + strings.Repeat("x", routeAttemptObservationJSONFieldMax) + `"}`, ""},
+		{`{"usage":"` + strings.Repeat("x", routeAttemptObservationJSONFieldMax) + `","usage":{"total_tokens":3}}`, `{"total_tokens":3}`},
+		{`{"usage":1,"` + strings.Repeat("x", routeAttemptObservationJSONKeyMax) + `":2}`, "1"},
+	} {
+		e := newRouteAttemptEnvelopeExtractor(providerEndpointResponses)
+		body := []byte(tc.body)
+		for i := range body {
+			e.observe(body[i : i+1])
+		}
+		raw, ok := e.field("usage")
+		if !e.complete() || ok != (tc.want != "") || string(raw) != tc.want {
+			t.Fatalf("complete=%t usage=%q, want %q", e.complete(), raw, tc.want)
+		}
+	}
+}
+
+func TestRouteAttemptEnvelopeRecoversUsageWithoutAcceptingMalformedOutput(t *testing.T) {
+	for _, broken := range []string{`[true,]`, `{"nested":01}`, `{"text":"\x"}`, `[false, {"usage":{"input_tokens":999}},]`, `truX`, `1e+`} {
+		body := `{"type":"message","content":` + broken + `,"usage":{"input_tokens":39}}`
+		attempt := observeNonStreamingRouteAttempt(t, providerEndpointMessages, body)
+		if attempt.Outcome != routeAttemptOutcomeFailed || attempt.ReportedUsage == nil || attempt.ReportedUsage.PromptTokens != 39 {
+			t.Fatalf("attempt for %s = %+v", body, attempt)
+		}
+	}
+}
+
+func FuzzRouteAttemptEnvelope(f *testing.F) {
+	for _, value := range []string{`null`, `false`, `true`, `-0.50e+30`, `1e-3`, `{"a":[{},1.1,"\u003c\"\\"]}`, `[1,]`, `01`, `1e+`, `"\u00zz"`, `{]`, `0} {"usage":1`} {
+		f.Add(value)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		if len(value) > routeAttemptObservationJSONDepthMax-1 {
+			return
+		}
+		body := []byte(`{"usage":` + value + `}`)
+		e := newRouteAttemptEnvelopeExtractor(providerEndpointResponses)
+		for i := range body {
+			e.observe(body[i : i+1])
+		}
+		var fields map[string]json.RawMessage
+		valid := json.Unmarshal(body, &fields) == nil
+		if valid != e.complete() {
+			t.Fatalf("complete=%t for %q", e.complete(), body)
+		}
+		if valid {
+			raw, ok := e.field("usage")
+			if !ok || !bytes.Equal(raw, fields["usage"]) {
+				t.Fatalf("usage=%q, want %q for %q", raw, fields["usage"], body)
+			}
+		}
+	})
 }

@@ -520,7 +520,7 @@ func uniqueRawJSONObjectField(body []byte, start, end int, key string) (valueSta
 		if done {
 			return valueStart, valueEnd, found, true
 		}
-		if rawJSONKeyEqual(name, key) {
+		if string(name) == key {
 			if found {
 				return 0, 0, false, false
 			}
@@ -1169,14 +1169,60 @@ func releaseUsageSniffBuffer(buffer *[]byte) {
 	}
 }
 
-func sniffOpenAIUsage(body []byte) *models.OpenAIUsage {
-	var parsed struct {
-		Usage *models.OpenAIUsage `json:"usage"`
+func readOpenAIChatCompletion(body io.Reader) (*models.OpenAIResponse, error) {
+	var wire struct {
+		models.OpenAIResponse
+		RawUsage json.RawMessage `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := json.NewDecoder(body).Decode(&wire); err != nil {
+		return nil, err
+	}
+	if !rawJSONIsNullOrEmpty(wire.RawUsage) {
+		wire.Usage = decodeOpenAIUsageObject(wire.RawUsage)
+		if wire.Usage == nil {
+			return nil, errors.New("invalid Chat completion usage")
+		}
+		if wire.Usage.TotalTokens == 0 {
+			wire.Usage.TotalTokens = wire.Usage.PromptTokens + wire.Usage.CompletionTokens
+		}
+	}
+	return &wire.OpenAIResponse, nil
+}
+
+func rawOpenAIUsage(body []byte) json.RawMessage {
+	var envelope struct {
+		Usage json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
 		return nil
 	}
-	return parsed.Usage
+	return envelope.Usage
+}
+
+func sniffOpenAIUsage(body []byte) *models.OpenAIUsage {
+	raw := rawOpenAIUsage(body)
+	if rawJSONIsNullOrEmpty(raw) {
+		return nil
+	}
+	return decodeOpenAIUsageObject(raw)
+}
+
+func decodeOpenAIUsageObject(raw []byte) *models.OpenAIUsage {
+	var usage struct {
+		models.OpenAIUsage
+		PromptDetails     json.RawMessage `json:"prompt_tokens_details"`
+		CompletionDetails json.RawMessage `json:"completion_tokens_details"`
+	}
+	if json.Unmarshal(raw, &usage) != nil {
+		return nil
+	}
+	if usage.PromptDetails != nil && json.Unmarshal(usage.PromptDetails, &usage.PromptTokensDetails) != nil {
+		return nil
+	}
+	if usage.CompletionDetails != nil && json.Unmarshal(usage.CompletionDetails, &usage.CompletionTokensDetails) != nil {
+		return nil
+	}
+	return &usage.OpenAIUsage
 }
 
 func writeDirectAnthropicJSONResponse(ctx, upstreamCtx context.Context, w http.ResponseWriter, resp *http.Response, publicModel, upstreamModel string) error {
@@ -1481,13 +1527,13 @@ func inspectAnthropicResponseJSONFast(body []byte) (anthropicResponseJSONInspect
 			break
 		}
 		switch {
-		case rawJSONKeyEqual(key, "model"):
+		case string(key) == "model":
 			if modelSeen {
 				return anthropicResponseJSONInspection{}, false
 			}
 			modelSeen = true
 			rawModel := bytes.TrimSpace(body[start:end])
-			contentStart, contentEnd, valueEnd, escaped, stringOK := scanStrictRawJSONString(rawModel, 0)
+			contentStart, contentEnd, valueEnd, escaped, stringOK := scanRawJSONString(rawModel, 0)
 			if !stringOK || escaped || valueEnd != len(rawModel) {
 				return anthropicResponseJSONInspection{}, false
 			}
@@ -1498,7 +1544,7 @@ func inspectAnthropicResponseJSONFast(body []byte) (anthropicResponseJSONInspect
 			}
 		case rawJSONKeyEqualFold(key, "model"):
 			return anthropicResponseJSONInspection{}, false
-		case rawJSONKeyEqual(key, "message"):
+		case string(key) == "message":
 			if messageSeen {
 				return anthropicResponseJSONInspection{}, false
 			}
@@ -1507,18 +1553,15 @@ func inspectAnthropicResponseJSONFast(body []byte) (anthropicResponseJSONInspect
 			if len(rawMessage) > 0 && rawMessage[0] == '{' {
 				return anthropicResponseJSONInspection{}, false
 			}
-		case rawJSONKeyEqual(key, "usage"):
+		case string(key) == "usage":
 			if usageSeen {
 				inspection.usageParsed = false
 				continue
 			}
 			usageSeen = true
-			usage, usageOK := parseAnthropicUsageFast(body[start:end])
-			if !usageOK {
+			if body[start] == '{' && json.Unmarshal(body[start:end], &inspection.usage) != nil {
 				inspection.usageParsed = false
-				continue
 			}
-			inspection.usage = usage
 		case rawJSONKeyEqualFold(key, "usage"):
 			inspection.usageParsed = false
 		case rawJSONKeyEqualFold(key, "copilot_usage"):
@@ -1526,80 +1569,6 @@ func inspectAnthropicResponseJSONFast(body []byte) (anthropicResponseJSONInspect
 		}
 	}
 	return inspection, true
-}
-
-func parseAnthropicUsageFast(raw []byte) (models.AnthropicUsage, bool) {
-	raw = bytes.TrimSpace(raw)
-	if bytes.Equal(raw, []byte("null")) {
-		return models.AnthropicUsage{}, true
-	}
-	if len(raw) == 0 || raw[0] != '{' {
-		return models.AnthropicUsage{}, true
-	}
-	object, ok := newStrictRawJSONObjectScanner(raw)
-	if !ok {
-		return models.AnthropicUsage{}, false
-	}
-
-	var usage models.AnthropicUsage
-	var seen uint8
-	const (
-		usageFieldInput uint8 = 1 << iota
-		usageFieldOutput
-		usageFieldCacheCreation
-		usageFieldCacheRead
-	)
-	for {
-		key, start, end, done, scanOK := object.next()
-		if !scanOK {
-			return models.AnthropicUsage{}, false
-		}
-		if done {
-			break
-		}
-		var field uint8
-		switch {
-		case rawJSONKeyEqual(key, "input_tokens"):
-			field = usageFieldInput
-		case rawJSONKeyEqual(key, "output_tokens"):
-			field = usageFieldOutput
-		case rawJSONKeyEqual(key, "cache_creation_input_tokens"):
-			field = usageFieldCacheCreation
-		case rawJSONKeyEqual(key, "cache_read_input_tokens"):
-			field = usageFieldCacheRead
-		case rawJSONKeyEqualFold(key, "input_tokens"),
-			rawJSONKeyEqualFold(key, "output_tokens"),
-			rawJSONKeyEqualFold(key, "cache_creation_input_tokens"),
-			rawJSONKeyEqualFold(key, "cache_read_input_tokens"):
-			return models.AnthropicUsage{}, false
-		default:
-			continue
-		}
-		if seen&field != 0 {
-			return models.AnthropicUsage{}, false
-		}
-		seen |= field
-		valueRaw := bytes.TrimSpace(raw[start:end])
-		value := 0
-		if !bytes.Equal(valueRaw, []byte("null")) {
-			var valueOK bool
-			value, valueOK = rawJSONInt(valueRaw)
-			if !valueOK {
-				return models.AnthropicUsage{}, false
-			}
-		}
-		switch field {
-		case usageFieldInput:
-			usage.InputTokens = value
-		case usageFieldOutput:
-			usage.OutputTokens = value
-		case usageFieldCacheCreation:
-			usage.CacheCreationInputTokens = value
-		case usageFieldCacheRead:
-			usage.CacheReadInputTokens = value
-		}
-	}
-	return usage, true
 }
 
 func replaceRawJSONRangeInPlace(body []byte, start, end int, replacement []byte) ([]byte, bool) {
