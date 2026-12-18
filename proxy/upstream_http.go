@@ -1170,13 +1170,27 @@ func releaseUsageSniffBuffer(buffer *[]byte) {
 }
 
 func sniffOpenAIUsage(body []byte) *models.OpenAIUsage {
-	var parsed struct {
-		Usage *models.OpenAIUsage `json:"usage"`
+	var envelope struct {
+		Usage json.RawMessage `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if json.Unmarshal(body, &envelope) != nil || rawJSONIsNullOrEmpty(envelope.Usage) {
 		return nil
 	}
-	return parsed.Usage
+	var usage struct {
+		models.OpenAIUsage
+		PromptDetails     json.RawMessage `json:"prompt_tokens_details"`
+		CompletionDetails json.RawMessage `json:"completion_tokens_details"`
+	}
+	if json.Unmarshal(envelope.Usage, &usage) != nil {
+		return nil
+	}
+	if usage.PromptDetails != nil && json.Unmarshal(usage.PromptDetails, &usage.PromptTokensDetails) != nil {
+		return nil
+	}
+	if usage.CompletionDetails != nil && json.Unmarshal(usage.CompletionDetails, &usage.CompletionTokensDetails) != nil {
+		return nil
+	}
+	return &usage.OpenAIUsage
 }
 
 func writeDirectAnthropicJSONResponse(ctx, upstreamCtx context.Context, w http.ResponseWriter, resp *http.Response, publicModel, upstreamModel string) error {
