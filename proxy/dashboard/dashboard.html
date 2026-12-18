@@ -59,13 +59,19 @@
   .card .card-sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; min-height: 14px; }
   .recent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .recent-toggle { color: var(--muted); font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-  .recent-table { display: flex; flex-direction: column; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .recent-table { overflow-x: auto; display: flex; flex-direction: column; font-size: 12.5px; font-variant-numeric: tabular-nums; }
   .recent-row {
     display: grid;
-    grid-template-columns: 58px 64px 1fr 110px 70px 70px 1fr;
+    min-width: 820px;
+    grid-template-columns: 54px 54px 1.4fr 1.2fr 1fr 78px 65px 1.2fr;
     gap: 10px; align-items: center;
     padding: 5px 8px; border-radius: 6px;
   }
+  .route-path { grid-column: 3 / -1; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
+  .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; }
+  .quota-grid .usage { overflow-wrap: anywhere; }
+  .quota-grid .uval small { font-size: 13px; font-weight: 400; color: var(--muted); }
+  .quota-grid progress { display: block; width: 100%; height: 7px; accent-color: var(--accent); margin: 8px 0; }
   .recent-row:nth-child(odd) { background: var(--panel-2); }
   .recent-row.head { color: var(--muted); text-transform: uppercase; font-size: 10.5px; letter-spacing: .04em; background: none; }
   .recent-row .ago { color: var(--muted); }
@@ -306,6 +312,24 @@
     </div>
   </div>
 
+  <section class="panel" id="upstreamUsage">
+    <h2>Upstream activity</h2>
+    <div class="desc">All inference sends since startup, including retries and background work. These totals overlap client usage.</div>
+    <div class="usage-grid">
+      <div class="usage"><div class="label">Upstream sends</div><div class="uval" id="taskSends">0</div><div class="usub" id="taskDetail"></div></div>
+      <div class="usage"><div class="label">Reported tokens</div><div class="uval" id="taskTokens">—</div><div class="usub" id="taskCoverage"></div></div>
+      <div class="usage"><div class="label">Target switches</div><div class="uval" id="switches">0</div><div class="usub">Explicit routes</div></div>
+      <div class="usage"><div class="label">Failovers with recorded status &lt; 400</div><div class="uval" id="recoveries">0</div><div class="usub" id="failoverRequests"></div></div>
+      <div class="usage"><div class="label">Route exhaustions</div><div class="uval" id="exhaustions">0</div><div class="usub">Explicit routes</div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="copilotQuota" hidden>
+    <h2>Copilot quota</h2>
+    <div class="desc">Latest reported balances by provider and category. Reset times use your local time zone.</div>
+    <div class="quota-grid" id="quotaRows"></div>
+  </section>
+
   <div class="controls">
     <span class="controls-label">Breakdowns:</span>
     <label>sort by
@@ -362,7 +386,7 @@
       <h2>Recent requests</h2>
       <label class="recent-toggle"><input type="checkbox" id="recentErrorsOnly"> errors only</label>
     </div>
-    <div class="desc">The last requests through the proxy (newest first). Filter and the breakdown search box both apply. Click a request ID to copy it for correlating with upstream logs.</div>
+    <div class="desc">Newest first. Failed or retried requests show available attempts in order. Search by model, route or target. Click a request ID to copy it.</div>
     <div id="recentTable" class="recent-table"></div>
   </div>
 
@@ -607,6 +631,42 @@
     document.getElementById("stateMessage").textContent = message;
   }
 
+  function renderUpstream(s) {
+    var task = s.task_usage || {};
+    var totals = task.totals || {};
+    document.getElementById("taskSends").textContent = fmt(totals.sends);
+    document.getElementById("taskDetail").textContent = fmt(task.inflight) + " in flight · " + fmt(totals.errors) + (totals.errors === 1 ? " error" : " errors");
+    document.getElementById("taskTokens").textContent = totals.reported_usage_sends ? fmt(totals.usage.total_tokens) : "—";
+    document.getElementById("taskCoverage").textContent = fmt(totals.reported_usage_sends) + (totals.reported_usage_sends === 1 ? " send reported usage" : " sends reported usage");
+    document.getElementById("switches").textContent = fmt(s.target_switches);
+    document.getElementById("recoveries").textContent = fmt(s.successful_failovers);
+    document.getElementById("failoverRequests").textContent = "Of " + fmt(s.requests_with_failover) + (s.requests_with_failover === 1 ? " HTTP request with failover" : " HTTP requests with failover");
+    document.getElementById("exhaustions").textContent = fmt(s.route_exhaustions);
+  }
+
+  function renderQuota(providers) {
+    var rows = "";
+    (providers || []).forEach(function (provider) {
+      (provider.snapshots || []).forEach(function (q) {
+        var unlimited = q.entitlement === -1;
+        var pct = q.percent_remaining;
+        var value = unlimited ? "Unlimited" : pct != null ? pct.toLocaleString() + "%" :
+          q.total_remaining != null ? q.total_remaining.toLocaleString() : "—";
+        var detail = [];
+        if (q.credits_used != null) detail.push(q.credits_used.toLocaleString() + " used");
+        if (!unlimited && q.total_remaining != null && pct != null) detail.push(q.total_remaining.toLocaleString() + " left");
+        if (q.resets_at) detail.push("Resets " + new Date(q.resets_at).toLocaleString());
+        rows += '<div class="usage"><div class="label">' + escapeHtml(provider.provider) + ' · ' +
+          escapeHtml(q.category.replace(/_/g, " ")) + '</div><div class="uval">' + escapeHtml(value) +
+          (unlimited || value === "—" ? "" : " <small>remaining</small>") + '</div>' +
+          (unlimited || pct == null ? "" : '<progress aria-label="Quota remaining" max="100" value="' + Math.max(0, Math.min(100, pct)) + '"></progress>') +
+          '<div class="usub">' + escapeHtml(detail.join(" · ")) + '</div></div>';
+      });
+    });
+    document.getElementById("quotaRows").innerHTML = rows;
+    document.getElementById("copilotQuota").hidden = !rows;
+  }
+
   function render(s) {
     var series = s.series || [];
     var reqps = recentRate(series, "req", 5);
@@ -623,7 +683,7 @@
     document.getElementById("retries").textContent = fmt(s.retries);
     var rbc = s.retries_by_code || [];
     document.getElementById("retriesSub").textContent =
-      s.retries ? "mostly " + rbc.slice(0, 2).map(function (x) { return x.label + "×" + fmt(x.count); }).join(", ") : "none — upstream stable";
+      s.retries ? "mostly " + rbc.slice(0, 2).map(function (x) { return x.label + "×" + fmt(x.count); }).join(", ") : "No legacy retries";
     document.getElementById("tottok").innerHTML = fmt(t.total_tokens) +
       ' <small>' + fmt(t.prompt_tokens) + " in / " + fmt(t.completion_tokens) + " out</small>";
     document.getElementById("uptime").textContent = "up " + fmtUptime(s.uptime_seconds);
@@ -643,6 +703,8 @@
 
     lastSnapshot = s;
     renderStateBindings(s.state_bindings);
+    renderUpstream(s);
+    renderQuota(s.copilot_quota);
     applyBreakdowns();
     renderStatus(s.status);
     renderErrorBars("statusCodes", s.status_codes, "No errors");
@@ -751,10 +813,25 @@
     var errorsOnly = document.getElementById("recentErrorsOnly").checked;
     var now = Math.floor(Date.now() / 1000);
 
+    var byOperation = new Map();
+    (lastSnapshot.recent_attempts || []).forEach(function (a) {
+      if (!a.operation_id) return;
+      if (!byOperation.has(a.operation_id)) byOperation.set(a.operation_id, []);
+      byOperation.get(a.operation_id).push(a);
+    });
+    byOperation.forEach(function (attempts) {
+      attempts.reverse();
+    });
+    function failedRequest(r) {
+      var attempts = byOperation.get(r.operation_id);
+      var last = attempts && attempts[attempts.length - 1];
+      return r.status >= 400 || !!(last && ["failed", "rejected", "incomplete", "transport_error"].includes(last.outcome));
+    }
+
     var list = rows.filter(function (r) {
-      if (errorsOnly && r.status < 400) return false;
+      if (errorsOnly && !failedRequest(r)) return false;
       if (!filter) return true;
-      return [r.model, r.agent, r.provider, r.endpoint].some(function (f) {
+      return [r.model, r.agent, r.provider, r.endpoint, r.route_id, r.final_target].some(function (f) {
         return (f || "").toLowerCase().indexOf(filter) !== -1;
       });
     }).slice(0, 40);
@@ -763,22 +840,34 @@
       el.innerHTML = '<div class="empty">' + (rows.length ? "No matching requests" : "No traffic yet") + '</div>';
       return;
     }
-    var html = '<div class="recent-row head"><span>age</span><span>status</span><span>model</span><span>agent</span><span>latency</span><span>tokens</span><span>request id</span></div>';
+    var html = '<div class="recent-row head"><span>age</span><span>status</span><span>model</span><span>target</span><span>agent</span><span>latency</span><span>tokens</span><span>request id</span></div>';
     for (var i = 0; i < list.length; i++) {
       var r = list[i];
       var ago = Math.max(0, now - r.t);
-      var sc = "s" + Math.floor(r.status / 100);
+      var sc = r.status < 400 && failedRequest(r) ? "s5" : "s" + Math.floor(r.status / 100);
       var rid = r.upstream_request_id
         ? '<span class="rid" data-rid="' + escapeHtml(r.upstream_request_id) + '" title="click to copy">' + escapeHtml(shortId(r.upstream_request_id)) + '</span>'
         : '<span class="ago">—</span>';
+      var path = "";
+      var attempts = byOperation.get(r.operation_id);
+      if (attempts && (r.upstream_sends > 1 || attempts.length > 1 || failedRequest(r))) {
+        path = attempts.map(function (a) {
+          var reason = a.retry_decision && a.retry_decision !== "accepted" ? a.retry_decision : a.attempt_kind;
+          var outcome = a.outcome && (a.outcome !== "succeeded" || !a.status_code) ? a.outcome.replace(/_/g, " ") : "";
+          return [a.target_id, a.status_code, outcome, reason && reason !== "normal" ? reason.replace(/_/g, " ") : ""].filter(Boolean).join(" · ");
+        }).join(" → ");
+      }
+      var target = escapeHtml(r.final_target || r.provider || "—");
       html += '<div class="recent-row">' +
         '<span class="ago">' + ago + 's</span>' +
         '<span class="st ' + sc + '">' + r.status + '</span>' +
         '<span class="cell-ellip">' + escapeHtml(r.model || "—") + '</span>' +
+        '<span class="cell-ellip" title="' + target + '">' + target + '</span>' +
         '<span class="cell-ellip">' + escapeHtml(r.agent || "—") + '</span>' +
         '<span>' + fmt(r.dur_ms) + ' ms</span>' +
         '<span>' + fmt(r.total_tokens) + '</span>' +
         rid +
+        (path ? '<span class="route-path">' + escapeHtml(path) + '</span>' : "") +
         '</div>';
     }
     el.innerHTML = html;

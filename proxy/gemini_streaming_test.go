@@ -365,6 +365,53 @@ func TestStreamOpenAIToGeminiWithFinalResponse_CapturesStreamedToolCalls(t *test
 	}
 }
 
+func TestStreamOpenAIToGeminiInterruptedToolCapture(t *testing.T) {
+	chunks := []models.OpenAIStreamChunk{{
+		Choices: []models.OpenAIStreamChoice{{
+			Delta: models.OpenAIMessage{ToolCalls: []models.OpenAIToolCall{
+				{ID: "complete", Index: new(0), Function: models.OpenAIFunctionCall{Name: "lookup", Arguments: `{"id":3}`}},
+				{ID: "partial", Index: new(2), Function: models.OpenAIFunctionCall{Name: "lookup", Arguments: `{"id":`}},
+				{ID: "empty", Index: new(3), Function: models.OpenAIFunctionCall{Name: "lookup"}},
+			}},
+			FinishReason: stringPtr("length"),
+		}},
+	}}
+	var finals []*models.OpenAIResponse
+	capture := func(resp *models.OpenAIResponse) { finals = append(finals, resp) }
+	StreamOpenAIToGeminiWithFinalResponse(httptest.NewRecorder(), buildOpenAIChatSSEBody(t, chunks), nil, capture)
+	writer, stream := newChatStreamEventPipe(t.Context())
+	done := produceSuccessfulChatStream(writer, chunks)
+	if err := streamChatEventsToGemini(httptest.NewRecorder(), stream, chatStreamEventCallbacks{OnFinal: capture}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(finals) != 2 {
+		t.Fatalf("got %d callbacks, want 2", len(finals))
+	}
+	for _, final := range finals {
+		calls := final.Choices[0].Message.ToolCalls
+		if len(calls) != 1 || calls[0].ID != "complete" || calls[0].Function.Arguments != `{"id":3}` {
+			t.Errorf("captured calls = %+v, want only the complete call", calls)
+		}
+	}
+}
+
+func TestStreamOpenAIToGeminiRejectsTrailingToolArgumentDelta(t *testing.T) {
+	body := buildSSEStream(
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+		"[DONE]",
+	)
+	w := httptest.NewRecorder()
+	StreamOpenAIToGemini(w, body)
+	got := w.Body.String()
+	if !strings.Contains(got, errGeminiToolCall.Error()) || strings.Contains(got, `"functionCall"`) || strings.Contains(got, `"STOP"`) {
+		t.Fatalf("expected a tool argument error without a function call, got %s", got)
+	}
+}
+
 func TestStreamOpenAIToGeminiToolCallWithoutArgumentsFlushesEmptyObject(t *testing.T) {
 	toolStop := "tool_calls"
 	idx := 0
@@ -591,7 +638,7 @@ func BenchmarkGeminiStreamSparseToolCall(b *testing.B) {
 					ID:   "call_sparse",
 					Name: "sparse_call",
 				}
-				if !state.flushToolCalls(true) {
+				if !state.flushToolCalls() {
 					b.Fatal("flushToolCalls returned false")
 				}
 			}

@@ -729,17 +729,14 @@ func mergeProviderModels(dst map[string]providerModel, models []providerModel) e
 }
 
 func (ps *providerSetup) modelsForProvider(providerID string) []providerModel {
-	if ps == nil {
+	snapshot := ps.routeRegistry().load()
+	if snapshot == nil {
 		return nil
 	}
-	ps.modelsMu.RLock()
-	defer ps.modelsMu.RUnlock()
-
-	models := make([]providerModel, 0)
-	for _, model := range ps.models {
-		if model.providerID == providerID {
-			models = append(models, model)
-		}
+	routes := snapshot.legacyByProvider[providerID]
+	models := make([]providerModel, 0, len(routes))
+	for _, route := range routes {
+		models = append(models, providerModelFromRouteTarget(route, route.targets[0]))
 	}
 	return models
 }

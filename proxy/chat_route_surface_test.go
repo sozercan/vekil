@@ -1834,3 +1834,110 @@ func TestExplicitRouteCountTokenRecoveryRespectsOneSendBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestChatStreamOptionsRetryEligibility(t *testing.T) {
+	for _, tt := range []struct {
+		name, detail string
+		sends        int32
+	}{
+		{"context length", `{"error":{"code":"context_length_exceeded","message":"too long"}}`, 1},
+		{"other field", `{"error":{"param":"messages[1].content","message":"bad content"}}`, 1},
+		{"stream option", `{"error":{"param":"stream_options.include_usage","message":"unsupported"}}`, 2},
+		{"unclassified", `{"error":{"message":"unexpected field"}}`, 2},
+	} {
+		for _, model := range []string{"gpt-public", "public-model"} {
+			t.Run(tt.name+"/"+model, func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					n := calls.Add(1)
+					body, _ := io.ReadAll(r.Body)
+					if strings.Contains(string(body), "stream_options") != (n == 1) {
+						t.Errorf("send %d: %s", n, body)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, tt.detail)
+				}))
+				defer upstream.Close()
+				var h *ProxyHandler
+				if model == "gpt-public" {
+					h = newChatExecutionTestHandler(t, upstream.URL, []string{providerEndpointChatCompletions})
+				} else {
+					h = newGeminiCountTokensRouteTestHandler(t,
+						[]ProviderConfig{{ID: "primary", Type: "openai-compatible", Default: true, BaseURL: upstream.URL, AuthType: "none"}},
+						[]ModelRouteTargetConfig{{ID: "target", Provider: "primary", UpstreamModel: "deployment"}},
+						ModelRouteRoutingConfig{Mode: "priority_failover", MaxTargetAttempts: 1, MaxUpstreamSends: 2})
+				}
+				w := httptest.NewRecorder()
+				h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`","stream":true,"messages":[{"role":"user","content":"hi"}]}`)))
+				if calls.Load() != tt.sends || w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != tt.detail {
+					t.Fatalf("got %d sends, status %d, body %s", calls.Load(), w.Code, w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func TestChatStreamOptionsInspectionBoundsAndPreservesBody(t *testing.T) {
+	const rejection = `{"error":{"param":"messages","message":"too long"}}`
+	stalled := newBlockingRetryBodyReadCloserWithBody(rejection)
+	defer func() { _ = stalled.Close() }()
+	resp := &http.Response{Body: stalled}
+	result := make(chan bool, 1)
+	go func() { result <- peekStreamOptionsRejection(resp) }()
+	select {
+	case retry := <-result:
+		if retry {
+			t.Fatal("unexpected retry for an unrelated error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("inspection waited for the stalled response")
+	}
+	select {
+	case <-stalled.closed:
+		t.Fatal("inspection closed the original response")
+	default:
+	}
+	_ = resp.Body.Close()
+
+	large := strings.Repeat("x", upstreamErrorDetailMaxBodyBytes+100)
+	resp = &http.Response{Body: io.NopCloser(strings.NewReader(large))}
+	if !peekStreamOptionsRejection(resp) {
+		t.Fatal("unclassified error should allow compatibility retry")
+	}
+	got, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || string(got) != large {
+		t.Fatalf("read %d of %d bytes, err = %v", len(got), len(large), err)
+	}
+}
+
+func TestChatStreamOptionsSlowRejectionPreservesBody(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+	resp := &http.Response{Body: reader}
+	const prefix = `{"error":{"message":"`
+	const suffix = `unknown field"}}`
+	result := make(chan bool, 1)
+	go func() { result <- peekStreamOptionsRejection(resp) }()
+	if _, err := io.WriteString(writer, prefix); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case retry := <-result:
+		if !retry {
+			t.Fatal("inconclusive rejection suppressed the compatibility retry")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("inspection blocked on a partial rejection")
+	}
+	go func() {
+		_, _ = io.WriteString(writer, suffix)
+		_ = writer.Close()
+	}()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || string(got) != prefix+suffix {
+		t.Fatalf("original rejection = %q, %v", got, err)
+	}
+}

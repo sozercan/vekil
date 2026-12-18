@@ -468,7 +468,6 @@ type agentLaunchServer interface {
 	serveLifecycleServer
 	dynamicProviderModelValidator
 	Addr() string
-	Done() <-chan error
 }
 
 type agentLaunchProxy struct {

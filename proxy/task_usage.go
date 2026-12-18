@@ -167,6 +167,7 @@ func (s *taskInferenceSend) finishResponse(resp *http.Response, sendErr error) {
 	state.observer = newRouteAttemptResponseObserver(nil, nil, routeAttemptTrace{StatusCode: resp.StatusCode}, nil,
 		endpoint, strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"), nil)
 	state.observer.usageOnly = true
+	state.observer.chatPassthrough, _ = req.Context().Value(directChatPassthroughKey{}).(bool)
 	state.observer.captureCopilotUsage = true
 	state.observer.acceptIncompleteResponses = true
 	state.observer.requireResponsesTerminal = true

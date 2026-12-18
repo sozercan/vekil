@@ -347,6 +347,84 @@ func TestStreamOpenAIPassthrough_PreservesOversizedSSELine(t *testing.T) {
 	}
 }
 
+func TestStreamOpenAIPassthroughUsageOnUnrecognizedEvent(t *testing.T) {
+	const event = `data: {"id":42,"choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"total_tokens":18,"prompt_tokens_details":[]},"copilot_usage":{"compute_units":2}}`
+	const metadata = `data: {"usage":{"provider_units":42}}`
+	const zero = `data: {"usage":{"total_tokens":0},"copilot_usage":{"total_nano_aiu":31}}`
+	const partial = `data: {"usage":{"prompt_tokens":11,"prompt_tokens_details":{"cached_tokens":5}}}`
+	const stream = zero + "\n\n" + event + "\n\nevent: usage\n" + partial + "\n\nevent: metadata\n" + metadata + "\n\ndata: [DONE]\n\n"
+	w := httptest.NewRecorder()
+	var final *models.OpenAIResponse
+	var tokens []int
+	var credits int64
+	hooks := streamLifecycleHooks{onCopilotUsage: func(raw json.RawMessage) {
+		u, _ := parseCopilotUsage(raw)
+		credits += u.ComputeUnits
+	}}
+	streamOpenAIPassthrough(w, io.NopCloser(strings.NewReader(stream)), false, nil, func(resp *models.OpenAIResponse) {
+		final = resp
+	}, nil, false, hooks, func(u *models.OpenAIUsage) {
+		tokens = append(tokens, u.TotalTokens)
+	})
+	if w.Body.String() != stream || len(tokens) != 3 || tokens[0] != 0 || tokens[1] != 18 || tokens[2] != 18 || credits != 2 {
+		t.Errorf("stream = %q, reported totals = %v, compute units = %d", w.Body.String(), tokens, credits)
+	}
+	if final == nil {
+		t.Fatal("missing final response")
+	}
+	copilot, ok := parseCopilotUsage(final.CopilotUsage)
+	if !ok || copilot != (copilotUsageTotals{TotalNanoAIU: 31, ComputeUnits: 2}) {
+		t.Errorf("final Copilot usage = %s, want both counters", final.CopilotUsage)
+	}
+	if final.Usage == nil || final.Usage.PromptTokens != 11 || final.Usage.TotalTokens != 18 || final.Usage.PromptTokensDetails == nil ||
+		final.Usage.PromptTokensDetails.CachedTokens != 5 || len(final.Choices) != 0 {
+		t.Fatalf("expected recovered usage without undecodable choices, got %+v", final)
+	}
+}
+
+func TestStreamOpenAIPassthroughUpdatedTokenCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   models.OpenAIUsage
+	}{
+		{"updated counts", []string{
+			`{"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			`{"usage":{"prompt_tokens":10,"completion_tokens":5}}`,
+		}, models.OpenAIUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}},
+		{"revised counts", []string{
+			`{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+			`{"usage":{"prompt_tokens":10,"completion_tokens":3}}`,
+		}, models.OpenAIUsage{PromptTokens: 10, CompletionTokens: 3, TotalTokens: 13}},
+		{"split breakdown", []string{
+			`{"id":42,"usage":{"total_tokens":30}}`,
+			`{"usage":{"prompt_tokens":11}}`,
+			`{"usage":{"completion_tokens":7}}`,
+		}, models.OpenAIUsage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 30}},
+		{"provider correction", []string{
+			`{"usage":{"prompt_tokens":11,"completion_tokens":9,"total_tokens":20}}`,
+			`{"usage":{"total_tokens":18}}`,
+			`{"usage":{"prompt_tokens":11}}`,
+		}, models.OpenAIUsage{PromptTokens: 11, CompletionTokens: 9, TotalTokens: 18}},
+		{"independent provider total", []string{
+			`{"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":130}}`,
+			`{"id":42,"usage":{"completion_tokens":11}}`,
+		}, models.OpenAIUsage{PromptTokens: 100, CompletionTokens: 11, TotalTokens: 130}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := buildSSEStream(append(tc.frames, "[DONE]")...)
+			var final *models.OpenAIResponse
+			StreamOpenAIPassthroughWithFinalResponse(httptest.NewRecorder(), body, func(r *models.OpenAIResponse) { final = r })
+			if final == nil || final.Usage == nil {
+				t.Fatal("missing final usage")
+			}
+			if *final.Usage != tc.want {
+				t.Errorf("updated usage = %+v, want %+v", *final.Usage, tc.want)
+			}
+		})
+	}
+}
+
 func TestStreamOpenAIPassthroughDroppingInjectedUsage(t *testing.T) {
 	content := models.OpenAIStreamChunk{
 		ID:      "chatcmpl-drop",
@@ -699,7 +777,7 @@ func TestConsumeOpenAIStreamChunks_MultiLineDataEvent(t *testing.T) {
 func TestConsumeOpenAIStreamChunksStrictBoundsMultilineEvent(t *testing.T) {
 	padding := "data: " + strings.Repeat(" ", openAIStreamScannerMaxBuffer/2) + "\n"
 	input := io.MultiReader(strings.NewReader("data: {\n"), strings.NewReader(padding), strings.NewReader(padding), strings.NewReader("data: }\n\ndata: [DONE]\n\n"))
-	done, err := consumeOpenAIStreamChunksStrict(input, func(models.OpenAIStreamChunk) bool {
+	done, err := consumeOpenAIStreamChunks(input, func(models.OpenAIStreamChunk) bool {
 		t.Fatal("oversized SSE event reached the chunk consumer")
 		return false
 	})
@@ -2149,27 +2227,27 @@ func TestAggregateStreamToResponse_ErrorsWithoutDone(t *testing.T) {
 	}
 }
 
-func TestAggregateStreamToResponse_ErrorsOnScannerFailure(t *testing.T) {
+func TestAggregateStreamToResponse_RejectsLargeMalformedEvent(t *testing.T) {
 	body := buildSSEStream(
 		`{"id":"c1","created":1000,"model":"gpt-4","choices":[{"index":0,"delta":{"content":"Hello"}}]}`,
 		oversizedSSEPayload(),
 		"[DONE]",
 	)
 
-	if _, err := aggregateStreamToResponse(body); err != nil {
-		t.Fatalf("unexpected error after oversized non-JSON SSE data: %v", err)
+	if resp, progress, err := aggregateStreamToResponseWithProgress(body); err == nil || resp != nil || progress != upstreamProgressUnknown {
+		t.Fatalf("malformed event returned resp=%v progress=%s err=%v", resp, progress, err)
 	}
 }
 
-func TestStreamOpenAIToAnthropic_ContinuesAfterOversizedNonJSONData(t *testing.T) {
+func TestStreamOpenAIToAnthropic_ContinuesAfterLargeVendorEvent(t *testing.T) {
 	body := buildSSEStream(
 		`{"id":"c1","created":1000,"model":"gpt-4","choices":[{"index":0,"delta":{"content":"Hello"}}]}`,
-		oversizedSSEPayload(),
+		`{"vendor_data":"`+oversizedSSEPayload()+`"}`,
 		"[DONE]",
 	)
 
 	w := httptest.NewRecorder()
-	StreamOpenAIToAnthropic(w, body, "claude-sonnet-4", "req-scan-fail")
+	StreamOpenAIToAnthropic(w, body, "claude-sonnet-4", "req-vendor")
 
 	events := parseSSEEvents(w.Body.String())
 	foundStop := false
@@ -2179,7 +2257,7 @@ func TestStreamOpenAIToAnthropic_ContinuesAfterOversizedNonJSONData(t *testing.T
 		}
 	}
 	if !foundStop {
-		t.Fatalf("expected stream to continue to message_stop after oversized non-JSON data\nraw:\n%s", w.Body.String())
+		t.Fatalf("expected stream to continue to message_stop after large vendor event\nraw:\n%s", w.Body.String())
 	}
 }
 
@@ -2250,14 +2328,12 @@ func TestAggregatePolicyStreamRejectsMalformedTextDelta(t *testing.T) {
 		"",
 	}, "\n\n")
 
-	if response, _, err := aggregateStreamToResponseWithProgress(io.NopCloser(strings.NewReader(stream))); err != nil {
-		t.Fatalf("generic aggregation error = %v", err)
-	} else if got := response.Choices[0].Message.Content; string(got) != `"safe"` {
-		t.Fatalf("generic content = %s, want safe prefix", got)
-	}
-
-	if _, _, err := aggregatePolicyStreamToResponseWithProgress(io.NopCloser(strings.NewReader(stream))); err == nil || !strings.Contains(err.Error(), "malformed content delta") {
-		t.Fatalf("policy aggregation error = %v, want malformed content rejection", err)
+	for _, aggregate := range []func(io.ReadCloser) (*models.OpenAIResponse, upstreamSemanticProgress, error){
+		aggregateStreamToResponseWithProgress, aggregatePolicyStreamToResponseWithProgress, aggregateGeminiStreamToResponseWithProgress,
+	} {
+		if response, _, err := aggregate(io.NopCloser(strings.NewReader(stream))); err == nil || response != nil || !strings.Contains(err.Error(), errOpenAIStreamMalformedChunk.Error()) {
+			t.Fatalf("expected a malformed stream error without partial text, got response=%v err=%v", response, err)
+		}
 	}
 }
 
@@ -2273,5 +2349,69 @@ func TestAggregatePolicyStreamEnforcesCumulativeResponseLimit(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "128-byte response limit") {
 		t.Fatalf("aggregation error = %v, want cumulative response limit", err)
+	}
+}
+
+func TestMalformedChatEventAfterText(t *testing.T) {
+	const first = `{"choices":[{"index":0,"delta":{"content":"Order "}}]}`
+	const last = `{"choices":[{"index":0,"delta":{"content":"confirmed."},"finish_reason":"stop"}]}`
+	for _, invalid := range []string{
+		`{"choices":[{"index":0,"delta":{"content":"not "}}]`,
+		`{"choices":"invalid"}`,
+		`{"choices":[null]}`,
+		`{"choices":[{"index":0,"delta":{}},null],"usage":{"total_tokens":1}}`,
+		`{"choices":[{"index":null,"delta":{"content":"not "}}]}`,
+		`{"choices":[{"index":-1,"delta":{"content":"not "}}]}`,
+		`{"choices":[{"delta":{"content":"not "}},{"index":1,"delta":{}}]}`,
+		`{"choices":[{"index":0,"delta":{"content":42}}]}`,
+		`{"choices":[{"index":0,"delta":{"refusal":false}}]}`,
+		`{"choices":[{"index":0,"delta":{"reasoning_content":{}}}]}`,
+		`{"choices":[{"index":0,"delta":{"reasoning_text":[]}}]}`,
+		"null",
+	} {
+		stream := func() io.ReadCloser { return buildSSEStream(first, invalid, last, "[DONE]") }
+		for _, translate := range []func(http.ResponseWriter, io.ReadCloser){
+			func(w http.ResponseWriter, body io.ReadCloser) { StreamOpenAIToAnthropic(w, body, "test", "id") },
+			StreamOpenAIToGemini,
+		} {
+			w := httptest.NewRecorder()
+			translate(w, stream())
+			data := w.Body.String()
+			if !strings.Contains(data, "Order ") || !strings.Contains(data, "malformed Chat stream chunk") || strings.Contains(data, "confirmed.") || strings.Contains(data, "message_stop") || strings.Contains(data, "STOP") {
+				t.Fatalf("translated malformed event %q: %s", invalid, data)
+			}
+		}
+		resp, progress, err := aggregateStreamToResponseWithProgress(stream())
+		if err == nil || resp != nil || progress != upstreamProgressUnknown {
+			t.Fatalf("aggregated malformed event %q: %v %v %v", invalid, resp, progress, err)
+		}
+	}
+}
+
+func TestConsumeOpenAIStreamChunksAcceptsUsageWithoutChoices(t *testing.T) {
+	const usage = `{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`
+	stream := func() io.ReadCloser { return buildSSEStream(usage, "[DONE]") }
+	var tokens int
+	done, err := consumeOpenAIStreamChunks(stream(), func(chunk models.OpenAIStreamChunk) bool {
+		if len(chunk.Choices) != 0 || chunk.Usage == nil {
+			t.Fatalf("unexpected usage chunk: %+v", chunk)
+		}
+		tokens = chunk.Usage.TotalTokens
+		return true
+	})
+	if err != nil || !done || tokens != 3 {
+		t.Fatalf("done=%v tokens=%d err=%v", done, tokens, err)
+	}
+	resp, _, err := aggregateStreamToResponseWithProgress(stream())
+	if err != nil || resp == nil || resp.Usage == nil || resp.Usage.TotalTokens != 3 {
+		t.Fatalf("aggregate=%+v err=%v", resp, err)
+	}
+}
+
+func TestConsumeOpenAIStreamChunksAcceptsImplicitSingleChoiceIndex(t *testing.T) {
+	const chunk = `{"choices":[{"delta":{"content":"hi","refusal":null},"finish_reason":null}]}`
+	response, _, err := aggregateStreamToResponseWithProgress(buildSSEStream(chunk, "[DONE]"))
+	if err != nil || response == nil || len(response.Choices) != 1 || response.Choices[0].Index != 0 || string(response.Choices[0].Message.Content) != `"hi"` {
+		t.Fatalf("implicit choice index: response=%+v err=%v", response, err)
 	}
 }

@@ -342,3 +342,85 @@ func TestAddChatStreamChunkForToolCaptureDropsReasoningFields(t *testing.T) {
 		t.Fatalf("ToolCalls = %#v, want lookup", msg.ToolCalls)
 	}
 }
+
+const geminiLookupRequest = `{"contents":[{"role":"user","parts":[{"text":"lookup"}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}}}}]}]}`
+
+func TestGeminiInterruptedToolCalls(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{"length", "MAX_TOKENS"},
+		{"content_filter", "SAFETY"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.Copy(w, buildSSEStream(
+					`{"choices":[{"index":0,"delta":{"content":"prefix"}}]}`,
+					`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"complete","type":"function","function":{"name":"lookup","arguments":"{\"id\":3}"}}]}}]}`,
+					`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"partial","type":"function","function":{"name":"lookup","arguments":"{\"id\":"}},{"index":2,"id":"empty","type":"function","function":{"name":"lookup","arguments":""}}]}}]}`,
+					`{"choices":[{"index":0,"delta":{},"finish_reason":"`+tc.reason+`"}]}`,
+					`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":6,"total_tokens":8}}`,
+					"[DONE]",
+				))
+			}))
+			defer upstream.Close()
+			h := newChatExecutionTestHandler(t, upstream.URL, []string{providerEndpointChatCompletions})
+			for _, action := range []string{"generateContent", "streamGenerateContent"} {
+				w := httptest.NewRecorder()
+				h.HandleGeminiModels(w, httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-public:"+action, strings.NewReader(geminiLookupRequest)))
+				got := w.Body.String()
+				if w.Code != http.StatusOK || strings.Contains(got, `"error"`) || !strings.Contains(got, `"finishReason":"`+tc.want+`"`) || !strings.Contains(got, `"totalTokenCount":8`) {
+					t.Errorf("%s lost finish or usage: %d %s", action, w.Code, got)
+				}
+				if !strings.Contains(got, `"text":"prefix"`) || strings.Count(got, `"functionCall"`) != 1 || !strings.Contains(got, `"id":"complete"`) || !strings.Contains(got, `"args":{"id":3}`) {
+					t.Errorf("%s should keep only the text and complete call: %s", action, got)
+				}
+			}
+		})
+	}
+}
+
+func TestGeminiToolArgumentIntegrity(t *testing.T) {
+	const exact = `{"id":9007199254740993}`
+	if args, err := normalizeGeminiArguments(json.RawMessage(exact)); err != nil || args != exact {
+		t.Fatalf("translated request arguments = %q, %v", args, err)
+	}
+	for _, tc := range []struct{ name, args, reason string }{
+		{"lookup", exact, "tool_calls"}, {"lookup", `{"id":`, "tool_calls"}, {"lookup", `{}{}`, "tool_calls"},
+		{"lookup", `[]`, "tool_calls"}, {"lookup", "null", "tool_calls"}, {"lookup", ` [1,`, "length"},
+		{"lookup", "{}\u00a0", "tool_calls"}, {"lookup", "\u00a0{}", "content_filter"},
+		{"lookup", `{"id":`, "stop"}, {"", `{"id":`, "tool_calls"}, {" ", `{}`, "tool_calls"},
+	} {
+		t.Run(tc.reason+"/"+tc.name+"/"+tc.args, func(t *testing.T) {
+			args := tc.args
+			encoded, _ := json.Marshal(args)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"`+tc.name+`","arguments":`+string(encoded)+`}}]},"finish_reason":"`+tc.reason+`"}]}
+
+data: [DONE]
+
+`)
+			}))
+			defer upstream.Close()
+			h := newChatExecutionTestHandler(t, upstream.URL, []string{providerEndpointChatCompletions})
+			for _, action := range []string{"generateContent", "streamGenerateContent"} {
+				w := httptest.NewRecorder()
+				h.HandleGeminiModels(w, httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-public:"+action, strings.NewReader(geminiLookupRequest)))
+				got := w.Body.String()
+				if args == exact {
+					if w.Code != http.StatusOK || !strings.Contains(got, exact) {
+						t.Errorf("%s lost precision: %d %s", action, w.Code, got)
+					}
+					continue
+				}
+				want := http.StatusBadGateway
+				if action == "streamGenerateContent" {
+					want = http.StatusOK
+				}
+				if w.Code != want || !strings.Contains(got, `"code":502`) || strings.Contains(got, `"functionCall"`) || strings.Contains(got, `"STOP"`) {
+					t.Errorf("%s invalid arguments: %d %s", action, w.Code, got)
+				}
+			}
+		})
+	}
+}

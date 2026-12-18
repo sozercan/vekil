@@ -64,6 +64,8 @@ This endpoint is a compatibility probe rather than a local tokenizer. It can mak
 
 The proxy builds a merged logical catalog across legacy provider models and explicit routes. It preserves OpenAI-style `data` and also adds a Codex-compatible top-level `models` array.
 
+Vekil revalidates the default catalog with each dynamic provider's own ETag. When a multi-provider catalog includes upstream ETags, the response ETag identifies the merged representation. Query variants refresh independently of those validators.
+
 ```bash
 curl http://localhost:1337/v1/models
 ```
@@ -147,6 +149,10 @@ A native Chat request remains near-zero-copy. Successful non-streaming responses
 A Responses-backed request is not passthrough. Vekil validates the supported Chat request shape, converts it to Responses input, converts the result to one canonical Chat choice, and rejects unsupported fields rather than silently dropping them. Direct `/v1/responses` behavior is separate; the adapter does not invoke the public Responses handler, compaction shims, or websocket bridge.
 
 Streamed traffic records terminal usage when the selected backend provides it. On native Chat, Vekil may inject `stream_options.include_usage` when the client omitted it; that proxy-injected usage chunk is consumed internally and not forwarded to a client that did not request it. Responses streams use their terminal usage data directly. A client-supplied `stream_options.include_usage` is honored.
+
+If an upstream rejects a request with HTTP 400 after Vekil added `stream_options`, Vekil can retry once without the injected field. It skips this retry when a structured error identifies a prompt limit or another recognized parameter. An ambiguous rejection still allows the compatibility retry.
+
+When Vekil translates or aggregates a native Chat stream, a malformed Chat data chunk fails the response. Choice indices must be non-negative integers. A single choice can omit its index and defaults to zero. Text, refusal and reasoning deltas accept strings or null. Usage-only chunks can carry an empty choices array. A committed translation reports the error in the stream. Blank keepalives and valid JSON objects with extra fields remain supported. Each decoded SSE event is limited to 8 MiB.
 
 Native Chat preserves reasoning-token details and `copilot_usage` through
 forced-stream aggregation.

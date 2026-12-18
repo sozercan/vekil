@@ -495,6 +495,7 @@ func (f serveFlags) responsesWebSocketConfig() proxy.ResponsesWebSocketConfig {
 
 type serveLifecycleServer interface {
 	Start() error
+	Done() <-chan error
 	Stop(context.Context) error
 	InitializePolicyRouting(context.Context) error
 }
@@ -622,18 +623,35 @@ func serveUsesCopilot(srv serveLifecycleServer, fallback bool) bool {
 	return fallback
 }
 
-func serveUntilContextDone(ctx context.Context, srv serveLifecycleServer, authenticator serveStartupAuthenticator, usesCopilot bool, log *logger.Logger) error {
+func serveUntilContextDone(parent context.Context, srv serveLifecycleServer, authenticator serveStartupAuthenticator, usesCopilot bool, log *logger.Logger) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	done := srv.Done()
+	go func() {
+		select {
+		case <-ctx.Done():
+		case err := <-done:
+			cancel(err)
+		}
+	}()
+	shutdownResult := func(stopErr error) error {
+		if parent.Err() == nil && context.Cause(ctx) != context.Canceled {
+			return errors.Join(context.Cause(ctx), stopErr)
+		}
+		return stopErr
+	}
+
 	if err := startServeServer(ctx, srv, authenticator, usesCopilot, log); err != nil {
 		var canceled *serveStartupCancellation
 		if errors.As(err, &canceled) {
-			return canceled.stopErr
+			return shutdownResult(canceled.stopErr)
 		}
 		return err
 	}
 
 	if err := srv.InitializePolicyRouting(ctx); err != nil {
 		if ctx.Err() != nil {
-			return stopServeServer(srv, log)
+			return shutdownResult(stopServeServer(srv, log))
 		}
 		initializationErr := fmt.Errorf("policy routing initialization failed: %w", err)
 		if stopErr := stopServeServer(srv, log); stopErr != nil {
@@ -643,7 +661,7 @@ func serveUntilContextDone(ctx context.Context, srv serveLifecycleServer, authen
 	}
 
 	<-ctx.Done()
-	return stopServeServer(srv, log)
+	return shutdownResult(stopServeServer(srv, log))
 }
 
 func stopServeServer(srv serveLifecycleServer, log *logger.Logger) error {

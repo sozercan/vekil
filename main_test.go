@@ -565,6 +565,39 @@ func TestServeStartupCancellationUnwrapOmitsNilErrors(t *testing.T) {
 	}
 }
 
+func TestServeUntilContextDoneReportsListenerFailure(t *testing.T) {
+	for _, phase := range []string{"auth", "policy", "serving"} {
+		t.Run(phase, func(t *testing.T) {
+			listenErr := errors.New("listener failed")
+			stopErr := errors.New("shutdown failed")
+			done := make(chan error, 1)
+			srv := &fakeServeLifecycleServer{
+				done:   done,
+				stopFn: func(context.Context) error { return stopErr },
+				initializePolicyFn: func(ctx context.Context) error {
+					done <- listenErr
+					if phase == "policy" {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				},
+			}
+			authenticator := &fakeServeStartupAuthenticator{getTokenFn: func(ctx context.Context) (string, error) {
+				done <- listenErr
+				<-ctx.Done()
+				return "", ctx.Err()
+			}}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			err := serveUntilContextDone(ctx, srv, authenticator, phase == "auth", nil)
+			if !errors.Is(err, listenErr) || !errors.Is(err, stopErr) || srv.stopCalls != 1 {
+				t.Fatalf("serve error = %v, stops = %d", err, srv.stopCalls)
+			}
+		})
+	}
+}
+
 func TestServeUntilContextDoneStartsServerBeforeCopilotAuthCompletes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

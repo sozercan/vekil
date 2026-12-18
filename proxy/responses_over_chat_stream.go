@@ -672,7 +672,7 @@ func (h *ProxyHandler) streamResponsesOverChat(w http.ResponseWriter, r *http.Re
 		consumeErr = err
 	}
 	if consumeErr == nil {
-		_, readErr := consumeOpenAIStreamChunksStrict(lifecycleBody, func(chunk models.OpenAIStreamChunk) bool {
+		_, readErr := consumeOpenAIStreamChunks(lifecycleBody, func(chunk models.OpenAIStreamChunk) bool {
 			if aggregator != nil {
 				addChatStreamChunkForToolCapture(aggregator, chunk)
 			}
