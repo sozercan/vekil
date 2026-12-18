@@ -1248,6 +1248,7 @@ func (f *routeAttemptJSONField) append(c byte) {
 type routeAttemptEnvelopeExtractor struct {
 	state       routeAttemptJSONState
 	malformed   bool
+	foldUsage   bool
 	closing     [routeAttemptObservationJSONDepthMax]byte
 	depth       int
 	token       envelopeToken
@@ -1469,6 +1470,9 @@ func (e *routeAttemptEnvelopeExtractor) startValue(c byte) bool {
 		if json.Unmarshal(e.key.raw, &key) != nil {
 			return false
 		}
+		if e.foldUsage && strings.EqualFold(key, "usage") {
+			key = "usage"
+		}
 		e.capture = e.lookup(key)
 		if e.capture != nil {
 			e.capture.start(c)
@@ -1649,6 +1653,9 @@ func newRouteAttemptResponseObserver(record *routeAttemptRecord, operation *rout
 		upstreamID: boundOperationalStatLabel(trace.UpstreamID),
 		envelope:   newRouteAttemptEnvelopeExtractor(endpoint),
 		sse:        sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer},
+	}
+	if !streaming && endpoint == providerEndpointChatCompletions {
+		observer.envelope.foldUsage = true
 	}
 	if operation != nil {
 		observer.inboundCtx = operation.inbound

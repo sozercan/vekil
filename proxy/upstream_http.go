@@ -1169,14 +1169,42 @@ func releaseUsageSniffBuffer(buffer *[]byte) {
 	}
 }
 
-func sniffOpenAIUsage(body []byte) *models.OpenAIUsage {
+func readOpenAIChatCompletion(body io.Reader) (*models.OpenAIResponse, error) {
+	var wire struct {
+		models.OpenAIResponse
+		RawUsage json.RawMessage `json:"usage"`
+	}
+	if err := json.NewDecoder(body).Decode(&wire); err != nil {
+		return nil, err
+	}
+	if !rawJSONIsNullOrEmpty(wire.RawUsage) {
+		wire.Usage = decodeOpenAIUsageObject(wire.RawUsage)
+		if wire.Usage == nil {
+			return nil, errors.New("invalid Chat completion usage")
+		}
+		if wire.Usage.TotalTokens == 0 {
+			wire.Usage.TotalTokens = wire.Usage.PromptTokens + wire.Usage.CompletionTokens
+		}
+	}
+	return &wire.OpenAIResponse, nil
+}
+
+func rawOpenAIUsage(body []byte) json.RawMessage {
 	var envelope struct {
 		Usage json.RawMessage `json:"usage"`
 	}
-	if json.Unmarshal(body, &envelope) != nil || rawJSONIsNullOrEmpty(envelope.Usage) {
+	if json.Unmarshal(body, &envelope) != nil {
 		return nil
 	}
-	return decodeOpenAIUsageObject(envelope.Usage)
+	return envelope.Usage
+}
+
+func sniffOpenAIUsage(body []byte) *models.OpenAIUsage {
+	raw := rawOpenAIUsage(body)
+	if rawJSONIsNullOrEmpty(raw) {
+		return nil
+	}
+	return decodeOpenAIUsageObject(raw)
 }
 
 func decodeOpenAIUsageObject(raw []byte) *models.OpenAIUsage {

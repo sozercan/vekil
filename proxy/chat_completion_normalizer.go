@@ -275,6 +275,19 @@ func firstProviderChoiceStringField(choice map[string]json.RawMessage, key strin
 	return nil, false
 }
 
+func canonicalizeChatUsageKey(body []byte, payload map[string]json.RawMessage) {
+	alias := false
+	for key := range payload {
+		if key != "usage" && strings.EqualFold(key, "usage") {
+			delete(payload, key)
+			alias = true
+		}
+	}
+	if alias {
+		payload["usage"] = rawOpenAIUsage(body)
+	}
+}
+
 func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, now time.Time) ([]byte, bool, error) {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -287,7 +300,9 @@ func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, n
 		return body, false, nil
 	}
 
-	changed := false
+	_, hasUsage := payload["usage"]
+	canonicalizeChatUsageKey(body, payload)
+	changed := !hasUsage
 	if !hasNonEmptyStringJSONField(payload, "object") {
 		payload["object"] = mustMarshalRaw(openAIChatCompletionObject)
 		changed = true

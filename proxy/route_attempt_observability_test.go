@@ -522,6 +522,52 @@ func TestRouteAttemptObserverOversizedNonStreamingEnvelopes(t *testing.T) {
 	}
 }
 
+func TestNonStreamingChatUsageAliasesFollowWireOrder(t *testing.T) {
+	const request = `{"model":"public-model","messages":[{"role":"user","content":"hi"}],"max_tokens":0}`
+	const lower = `"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}`
+	const upper = `"Usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}`
+	for _, tc := range []struct {
+		name, fields string
+		want         int64
+	}{
+		{"alias last", lower + `,` + upper, 18},
+		{"canonical last", upper + `,` + lower, 3},
+		{"alias only", upper, 18},
+		{"partial alias", lower + `,"Usage":{"reasoning_tokens":2}`, 0},
+		{"partial canonical", upper + `,"usage":{"prompt_tokens":2}`, 2},
+		{"Unicode alias last", lower + `,` + strings.Replace(upper, "Usage", "uſage", 1), 18},
+		{"escaped alias last", lower + `,` + strings.Replace(upper, "Usage", `Us\u0061ge`, 1), 18},
+	} {
+		for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+			t.Run(tc.name+path, func(t *testing.T) {
+				body := `{"id":"c1","object":"chat.completion","model":"physical-primary","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],` + tc.fields + `}`
+				h := newExplicitRouteSurfaceHandler(t, providerTypeOpenAICompatible, providerEndpointChatCompletions, "http://primary.invalid", "http://secondary.invalid")
+				h.stats = newStatsCollector()
+				h.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return routeExecutorTestResponse(r, http.StatusOK, http.Header{"Content-Type": {"application/json"}}, body), nil
+				})}
+				ctx, summary := WithRequestSummary(t.Context())
+				w := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(request))
+				if path == "/v1/messages" {
+					h.HandleAnthropicMessages(w, req)
+				} else {
+					h.HandleOpenAIChatCompletions(w, req)
+				}
+				if w.Code != http.StatusOK {
+					t.Fatalf("status %d: %s", w.Code, w.Body.String())
+				}
+				snapshot := h.stats.snapshot()
+				usage := routeAttemptBySequence(t, snapshot.RecentAttempts, 1).ReportedUsage
+				task := snapshot.TaskUsage.Totals.Usage.TotalTokens
+				if usage == nil || usage.TotalTokens != tc.want || int64(summary.totalTokensValue) != tc.want || task != tc.want {
+					t.Fatalf("attempt=%+v summary=%d task=%d, want %d tokens each", usage, summary.totalTokensValue, task, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestRouteAttemptObserverReplacesDuplicateChatUsageDetails(t *testing.T) {
 	const counts = `"prompt_tokens":11,"completion_tokens":4,"total_tokens":15,` +
 		`"prompt_tokens_details":{"cached_tokens":8},"prompt_tokens_details":{},` +

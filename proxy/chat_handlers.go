@@ -969,6 +969,7 @@ func normalizeExplicitOpenAIChatResponseModel(resp *http.Response, publicModel s
 	}
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(prefix, &payload) == nil && payload != nil && !hasNonNullJSONField(payload, "error") {
+		canonicalizeChatUsageKey(prefix, payload)
 		rewriteOpenAIChatCompletionModelIdentity(payload, publicModel)
 		if rewritten, marshalErr := json.Marshal(payload); marshalErr == nil {
 			prefix = rewritten
@@ -2630,20 +2631,20 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 		passthrough: func(resp *http.Response) error {
 			body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
 			defer func() { _ = body.Close() }()
-			var oaiResp models.OpenAIResponse
-			if err := json.NewDecoder(body).Decode(&oaiResp); err != nil {
+			oaiResp, err := readOpenAIChatCompletion(body)
+			if err != nil {
 				if body.canceledAtFailure() {
 					return context.Canceled
 				}
 				return err
 			}
 			observeOpenAIUsage(r.Context(), oaiResp.Usage)
-			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), &oaiResp, h.toolContexts, scope, false)
+			h.maybeRewriteOrCaptureOpenAIChatToolCommands(r.Context(), oaiResp, h.toolContexts, scope, false)
 			observeCopilotUsage(r.Context(), oaiResp.CopilotUsage)
 			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentSemantic)
 			w.Header().Set("Content-Type", "application/json")
 			return json.NewEncoder(w).Encode(prependCarriedReasoning(
-				translateOpenAIToAnthropicForRequest(&oaiResp, &responseReq), result.carrier()))
+				translateOpenAIToAnthropicForRequest(oaiResp, &responseReq), result.carrier()))
 		},
 	})
 	if err != nil {
@@ -3000,12 +3001,12 @@ func (h *ProxyHandler) decodeAnthropicCountTokensProbeResponse(resp *http.Respon
 		}
 	}
 
-	var oaiResp models.OpenAIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&oaiResp); err != nil {
+	oaiResp, err := readOpenAIChatCompletion(resp.Body)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse upstream count_tokens probe response: %w", err)
 	}
 
-	return &oaiResp, nil
+	return oaiResp, nil
 }
 
 func ensurePolicyLocalRequestIdentity(w http.ResponseWriter, r *http.Request, publicModel string) {

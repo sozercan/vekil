@@ -505,8 +505,8 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 	}
 	body := newLifecycleAwareReadCloser(result.Response.Body, upstreamCtx)
 	defer func() { _ = body.Close() }()
-	var parsed models.OpenAIResponse
-	if err := json.NewDecoder(body).Decode(&parsed); err != nil {
+	parsed, err := readOpenAIChatCompletion(body)
+	if err != nil {
 		if body.canceledAtFailure() {
 			return geminiGoogleSearchRoundOutcome{headers: headers, operation: routeOp, err: context.Canceled}
 		}
@@ -517,7 +517,7 @@ func (h *ProxyHandler) executeGeminiGoogleSearchRound(
 			err:        errors.New("failed to parse upstream response"),
 		}
 	}
-	return geminiGoogleSearchRoundOutcome{response: &parsed, headers: headers, operation: routeOp}
+	return geminiGoogleSearchRoundOutcome{response: parsed, headers: headers, operation: routeOp}
 }
 
 func (h *ProxyHandler) consumeGeminiGoogleSearchClientStreamRound(
