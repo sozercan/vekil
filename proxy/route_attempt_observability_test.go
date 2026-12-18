@@ -728,6 +728,8 @@ func TestChatAttemptAfterUnrecognizedDelta(t *testing.T) {
 	}{
 		{"done", "data: [DONE]\n\n", false, routeAttemptOutcomeSucceeded, http.StatusOK},
 		{"rate limit", `data: {"error":{"message":"quota","type":"rate_limit_error","code":"rate_limit_exceeded"}}` + "\n\n", false, routeAttemptOutcomeFailed, http.StatusTooManyRequests},
+		{"large rate limit", "event: error\ndata: {\n" + `data: "message":"` + strings.Repeat("x", routeAttemptObservationMaxLine) + `",` + "\n" +
+			`data: "code":"rate_limit_exceeded"}` + "\n\n", false, routeAttemptOutcomeFailed, http.StatusTooManyRequests},
 		{"Anthropic translation", "data: [DONE]\n\n", true, routeAttemptOutcomeFailed, http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -750,12 +752,70 @@ func TestChatAttemptAfterUnrecognizedDelta(t *testing.T) {
 			} else {
 				h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(request)).WithContext(ctx))
 				if w.Code != http.StatusOK || w.Body.String() != stream {
-					t.Fatalf("passthrough = %d %q, want 200 %q", w.Code, w.Body.String(), stream)
+					t.Fatalf("passthrough changed the stream, status %d", w.Code)
 				}
 			}
-			attempts := h.stats.snapshot().RecentAttempts
+			snapshot := h.stats.snapshot()
+			attempts := snapshot.RecentAttempts
 			if len(attempts) != 1 || attempts[0].Outcome != tc.outcome || attempts[0].StatusCode != tc.status {
 				t.Fatalf("attempts = %+v, want one %s/%d", attempts, tc.outcome, tc.status)
+			}
+			if tc.status == http.StatusTooManyRequests && snapshot.TaskUsage.Totals.Throttled != 1 {
+				t.Errorf("expected one throttled send, got %+v", snapshot.TaskUsage.Totals)
+			}
+		})
+	}
+}
+
+func TestChatPassthroughUsageStrictFallback(t *testing.T) {
+	buf := []byte("data: " + `{"usage":{"prompt_tokens":11,"prompt_tokens_details":[]}}` + "\n\n")
+	if got := sniffOpenAIUsageFromBuffer(buf, false); got != nil {
+		t.Fatalf("strict fallback recovered malformed usage: %+v", got)
+	}
+	if got := sniffOpenAIUsageFromBuffer(buf, true); got == nil || got.PromptTokens != 11 {
+		t.Fatalf("passthrough fallback lost reported prompt tokens: %+v", got)
+	}
+}
+
+func TestChatPassthroughUsageOnUnrecognizedEvent(t *testing.T) {
+	const request = `{"model":"public-model","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`
+	const prefix = `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"public-model",`
+	const delta = `"choices":[{"index":0,"delta":{"content":[{"type":"text","text":"mid"}]}}],`
+	const usage = `"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":3}},`
+	const copilot = `"copilot_usage":{"total_nano_aiu":31,"compute_units":2}`
+	for _, tc := range []struct{ name, start string }{
+		{"array content", prefix + delta},
+		{"custom event", "event: usage\n" + prefix + `"choices":[],`},
+		{"large event after partial usage", "event: usage\n" + prefix + `"choices":[],"usage":{"prompt_tokens":11}}` + "\n\n" +
+			prefix + `"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", routeAttemptObservationMaxLine) + `"}}],`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := tc.start + usage + copilot + "}\n\n" +
+				"event: usage\n" + prefix + `"choices":[],"usage":{"prompt_tokens_details":{"cached_tokens":5}}}` + "\n\n" +
+				"event: metadata\n" + prefix + `"choices":[],"usage":{"provider_units":42}}` + "\n\n" +
+				prefix + `"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", routeAttemptObservationTail) + `"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, stream)
+			}))
+			defer upstream.Close()
+			h := newExplicitRouteSurfaceHandler(t, providerTypeOpenAICompatible, providerEndpointChatCompletions, upstream.URL, upstream.URL)
+			h.stats = newStatsCollector()
+			ctx, _ := WithRequestSummary(t.Context())
+			w := httptest.NewRecorder()
+			h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(request)).WithContext(ctx))
+			if w.Code != http.StatusOK || w.Body.String() != stream {
+				t.Fatalf("passthrough changed the stream, status %d", w.Code)
+			}
+			snapshot := h.stats.snapshot()
+			want := statsTokenUsage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18, CachedTokens: 5}
+			attempt := routeAttemptBySequence(t, snapshot.RecentAttempts, 1)
+			if attempt.Outcome != routeAttemptOutcomeSucceeded || attempt.ReportedUsage == nil || *attempt.ReportedUsage != want {
+				t.Errorf("attempt = %+v, want success with usage %+v", attempt, want)
+			}
+			totals := snapshot.TaskUsage.Totals
+			if totals.Errors != 0 || totals.ReportedUsageSends != 1 || totals.Usage != want || totals.CopilotUsage != (copilotUsageTotals{TotalNanoAIU: 31, ComputeUnits: 2}) {
+				t.Errorf("task totals = %+v, want one send with standard and Copilot usage", totals)
 			}
 		})
 	}

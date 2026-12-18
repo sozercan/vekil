@@ -347,6 +347,84 @@ func TestStreamOpenAIPassthrough_PreservesOversizedSSELine(t *testing.T) {
 	}
 }
 
+func TestStreamOpenAIPassthroughUsageOnUnrecognizedEvent(t *testing.T) {
+	const event = `data: {"id":42,"choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"total_tokens":18,"prompt_tokens_details":[]},"copilot_usage":{"compute_units":2}}`
+	const metadata = `data: {"usage":{"provider_units":42}}`
+	const zero = `data: {"usage":{"total_tokens":0},"copilot_usage":{"total_nano_aiu":31}}`
+	const partial = `data: {"usage":{"prompt_tokens":11,"prompt_tokens_details":{"cached_tokens":5}}}`
+	const stream = zero + "\n\n" + event + "\n\nevent: usage\n" + partial + "\n\nevent: metadata\n" + metadata + "\n\ndata: [DONE]\n\n"
+	w := httptest.NewRecorder()
+	var final *models.OpenAIResponse
+	var tokens []int
+	var credits int64
+	hooks := streamLifecycleHooks{onCopilotUsage: func(raw json.RawMessage) {
+		u, _ := parseCopilotUsage(raw)
+		credits += u.ComputeUnits
+	}}
+	streamOpenAIPassthrough(w, io.NopCloser(strings.NewReader(stream)), false, nil, func(resp *models.OpenAIResponse) {
+		final = resp
+	}, nil, false, hooks, func(u *models.OpenAIUsage) {
+		tokens = append(tokens, u.TotalTokens)
+	})
+	if w.Body.String() != stream || len(tokens) != 3 || tokens[0] != 0 || tokens[1] != 18 || tokens[2] != 18 || credits != 2 {
+		t.Errorf("stream = %q, reported totals = %v, compute units = %d", w.Body.String(), tokens, credits)
+	}
+	if final == nil {
+		t.Fatal("missing final response")
+	}
+	copilot, ok := parseCopilotUsage(final.CopilotUsage)
+	if !ok || copilot != (copilotUsageTotals{TotalNanoAIU: 31, ComputeUnits: 2}) {
+		t.Errorf("final Copilot usage = %s, want both counters", final.CopilotUsage)
+	}
+	if final.Usage == nil || final.Usage.PromptTokens != 11 || final.Usage.TotalTokens != 18 || final.Usage.PromptTokensDetails == nil ||
+		final.Usage.PromptTokensDetails.CachedTokens != 5 || len(final.Choices) != 0 {
+		t.Fatalf("expected recovered usage without undecodable choices, got %+v", final)
+	}
+}
+
+func TestStreamOpenAIPassthroughUpdatedTokenCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   models.OpenAIUsage
+	}{
+		{"updated counts", []string{
+			`{"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			`{"usage":{"prompt_tokens":10,"completion_tokens":5}}`,
+		}, models.OpenAIUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}},
+		{"revised counts", []string{
+			`{"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+			`{"usage":{"prompt_tokens":10,"completion_tokens":3}}`,
+		}, models.OpenAIUsage{PromptTokens: 10, CompletionTokens: 3, TotalTokens: 13}},
+		{"split breakdown", []string{
+			`{"id":42,"usage":{"total_tokens":30}}`,
+			`{"usage":{"prompt_tokens":11}}`,
+			`{"usage":{"completion_tokens":7}}`,
+		}, models.OpenAIUsage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 30}},
+		{"provider correction", []string{
+			`{"usage":{"prompt_tokens":11,"completion_tokens":9,"total_tokens":20}}`,
+			`{"usage":{"total_tokens":18}}`,
+			`{"usage":{"prompt_tokens":11}}`,
+		}, models.OpenAIUsage{PromptTokens: 11, CompletionTokens: 9, TotalTokens: 18}},
+		{"independent provider total", []string{
+			`{"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":130}}`,
+			`{"id":42,"usage":{"completion_tokens":11}}`,
+		}, models.OpenAIUsage{PromptTokens: 100, CompletionTokens: 11, TotalTokens: 130}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := buildSSEStream(append(tc.frames, "[DONE]")...)
+			var final *models.OpenAIResponse
+			StreamOpenAIPassthroughWithFinalResponse(httptest.NewRecorder(), body, func(r *models.OpenAIResponse) { final = r })
+			if final == nil || final.Usage == nil {
+				t.Fatal("missing final usage")
+			}
+			if *final.Usage != tc.want {
+				t.Errorf("updated usage = %+v, want %+v", *final.Usage, tc.want)
+			}
+		})
+	}
+}
+
 func TestStreamOpenAIPassthroughDroppingInjectedUsage(t *testing.T) {
 	content := models.OpenAIStreamChunk{
 		ID:      "chatcmpl-drop",

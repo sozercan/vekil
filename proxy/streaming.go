@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -941,6 +942,124 @@ func streamExplicitRouteOpenAIChatPassthroughWithLifecycle(
 
 type openAIStreamDataTransformer func(eventType, data string) (string, bool)
 
+type chatPassthroughUsage struct {
+	latest           models.OpenAIUsage
+	havePrompt       bool
+	haveCompletion   bool
+	independentTotal bool
+}
+
+func (u *chatPassthroughUsage) observe(data string, chunk *models.OpenAIStreamChunk) *models.OpenAIStreamChunk {
+	if chunk != nil && chunk.Usage == nil {
+		return chunk
+	}
+	var fields struct {
+		Usage        json.RawMessage `json:"usage"`
+		CopilotUsage json.RawMessage `json:"copilot_usage"`
+	}
+	if json.Unmarshal([]byte(data), &fields) != nil {
+		return nil
+	}
+	return u.report(fields.Usage, fields.CopilotUsage)
+}
+
+func (u *chatPassthroughUsage) report(raw, copilot json.RawMessage) *models.OpenAIStreamChunk {
+	return &models.OpenAIStreamChunk{Usage: u.update(raw), CopilotUsage: copilot}
+}
+
+func (u *chatPassthroughUsage) update(raw json.RawMessage) *models.OpenAIUsage {
+	var counts struct {
+		Prompt            json.RawMessage `json:"prompt_tokens"`
+		Completion        json.RawMessage `json:"completion_tokens"`
+		Total             json.RawMessage `json:"total_tokens"`
+		Reasoning         json.RawMessage `json:"reasoning_tokens"`
+		PromptDetails     json.RawMessage `json:"prompt_tokens_details"`
+		CompletionDetails json.RawMessage `json:"completion_tokens_details"`
+	}
+	if rawJSONIsNullOrEmpty(raw) || json.Unmarshal(raw, &counts) != nil {
+		return nil
+	}
+	usage := u.latest
+	reported := false
+	set := func(dest *int, field json.RawMessage) bool {
+		n, ok := rawJSONInt(field)
+		if !ok || n < 0 {
+			return false
+		}
+		*dest = n
+		reported = true
+		return true
+	}
+	promptReported := set(&usage.PromptTokens, counts.Prompt)
+	completionReported := set(&usage.CompletionTokens, counts.Completion)
+	u.havePrompt = u.havePrompt || promptReported
+	u.haveCompletion = u.haveCompletion || completionReported
+	haveBreakdown := u.havePrompt && u.haveCompletion
+	sum := usage.PromptTokens + min(usage.CompletionTokens, math.MaxInt-usage.PromptTokens)
+	if set(&usage.TotalTokens, counts.Total) {
+		u.independentTotal = !haveBreakdown || usage.TotalTokens != sum
+	} else if haveBreakdown && !u.independentTotal {
+		usage.TotalTokens = sum
+	}
+	reasoningReported := set(&usage.ReasoningTokens, counts.Reasoning)
+	if reasoningReported {
+		usage.CompletionTokensDetails = nil
+	}
+	var prompt struct {
+		Cached json.RawMessage `json:"cached_tokens"`
+	}
+	var cached int
+	if len(counts.PromptDetails) > 0 && json.Unmarshal(counts.PromptDetails, &prompt) == nil && set(&cached, prompt.Cached) {
+		usage.PromptTokensDetails = &models.OpenAIPromptTokensDetails{CachedTokens: cached}
+	}
+	var completion struct {
+		Reasoning json.RawMessage `json:"reasoning_tokens"`
+	}
+	var reasoning int
+	if len(counts.CompletionDetails) > 0 && json.Unmarshal(counts.CompletionDetails, &completion) == nil && set(&reasoning, completion.Reasoning) {
+		if !reasoningReported {
+			usage.ReasoningTokens = 0
+		}
+		usage.CompletionTokensDetails = &models.OpenAICompletionTokensDetails{ReasoningTokens: reasoning}
+	}
+	if !reported {
+		return nil
+	}
+	u.latest = usage
+	return &usage
+}
+
+func mergeChatCopilotUsage(previous, current json.RawMessage) json.RawMessage {
+	prior, ok := parseCopilotUsage(previous)
+	if !ok {
+		return current
+	}
+	next, ok := parseCopilotUsage(current)
+	if !ok {
+		return previous
+	}
+	merged := next
+	merged.merge(prior)
+	if merged == next {
+		return current
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(current, &fields) != nil {
+		return previous
+	}
+	if merged.TotalNanoAIU != next.TotalNanoAIU {
+		fields["total_nano_aiu"], _ = json.Marshal(merged.TotalNanoAIU)
+	}
+	if merged.ComputeUnits != next.ComputeUnits {
+		fields["compute_units"], _ = json.Marshal(merged.ComputeUnits)
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil || len(encoded) > 64<<10 {
+		encoded, _ = json.Marshal(merged)
+	}
+	return encoded
+}
+
 func streamOpenAIPassthrough(
 	w http.ResponseWriter,
 	body io.ReadCloser,
@@ -982,6 +1101,7 @@ func streamOpenAIPassthrough(
 	var accumulator sseDataAccumulator
 	pending := make([]string, 0, 4)
 	var transformedCurrentData *string
+	var usage chatPassthroughUsage
 	processData := func(eventType string, data string) bool {
 		if data == "[DONE]" {
 			sawDone = true
@@ -1014,31 +1134,45 @@ func streamOpenAIPassthrough(
 		}
 
 		var chunk models.OpenAIStreamChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		decoded := &chunk
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			decoded = nil
+		}
+		report := usage.observe(data, decoded)
+		if report == nil {
 			return true
 		}
-		if lifecycle.onCopilotUsage != nil && !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
-			lifecycle.onCopilotUsage(chunk.CopilotUsage)
+		if lifecycle.onCopilotUsage != nil && !rawJSONIsNullOrEmpty(report.CopilotUsage) {
+			lifecycle.onCopilotUsage(report.CopilotUsage)
 		}
-		if chunk.Usage != nil {
-			if onUsage != nil {
-				onUsage(chunk.Usage)
+		if onUsage != nil && report.Usage != nil {
+			onUsage(report.Usage)
+		}
+		if aggregator != nil && !rawJSONIsNullOrEmpty(report.CopilotUsage) {
+			report.CopilotUsage = mergeChatCopilotUsage(aggregator.response.CopilotUsage, report.CopilotUsage)
+		}
+		if decoded == nil {
+			if aggregator != nil {
+				aggregator.addUsage(report.Usage, report.CopilotUsage)
 			}
-			if dropInjectedUsage && len(chunk.Choices) == 0 {
-				if rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
-					dropCurrent = true
-				} else {
-					var payload map[string]json.RawMessage
-					if json.Unmarshal([]byte(data), &payload) == nil {
-						delete(payload, "usage")
-						encoded, _ := json.Marshal(payload)
-						transformed := string(encoded)
-						transformedCurrentData = &transformed
-					}
+			return true
+		}
+		if chunk.Usage != nil && dropInjectedUsage && len(chunk.Choices) == 0 {
+			if rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
+				dropCurrent = true
+			} else {
+				var payload map[string]json.RawMessage
+				if json.Unmarshal([]byte(data), &payload) == nil {
+					delete(payload, "usage")
+					encoded, _ := json.Marshal(payload)
+					transformed := string(encoded)
+					transformedCurrentData = &transformed
 				}
 			}
 		}
 		if aggregator != nil {
+			chunk.Usage = report.Usage
+			chunk.CopilotUsage = report.CopilotUsage
 			aggregator.addChunk(chunk)
 		}
 		return true
@@ -2031,15 +2165,19 @@ func (a *openAIResponseAggregator) addChunk(chunk models.OpenAIStreamChunk) {
 	if a.response.SystemFingerprint == "" && chunk.SystemFingerprint != "" {
 		a.response.SystemFingerprint = chunk.SystemFingerprint
 	}
-	if chunk.Usage != nil {
-		a.response.Usage = chunk.Usage
-	}
-	if !rawJSONIsNullOrEmpty(chunk.CopilotUsage) {
-		a.response.CopilotUsage = bytes.Clone(chunk.CopilotUsage)
-	}
+	a.addUsage(chunk.Usage, chunk.CopilotUsage)
 
 	for _, choice := range chunk.Choices {
 		a.addChoice(choice)
+	}
+}
+
+func (a *openAIResponseAggregator) addUsage(usage *models.OpenAIUsage, copilot json.RawMessage) {
+	if usage != nil {
+		a.response.Usage = usage
+	}
+	if !rawJSONIsNullOrEmpty(copilot) {
+		a.response.CopilotUsage = bytes.Clone(copilot)
 	}
 }
 

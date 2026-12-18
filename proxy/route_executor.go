@@ -2103,6 +2103,9 @@ type routeAttemptResponseObserver struct {
 	requireResponsesTerminal  bool
 	requireMessageStop        bool
 	chatPassthrough           bool
+	chatUsage                 chatPassthroughUsage
+	largeChatEvent            *routeAttemptEnvelopeExtractor
+	largeChatDataLine         bool
 	terminal                  bool
 	cleanupTimedOut           bool
 	line                      []byte
@@ -2193,8 +2196,15 @@ func (o *routeAttemptResponseObserver) observe(p []byte) {
 		if end < 0 {
 			end = len(p)
 		}
-		if !o.lineOverflow {
+		if o.lineOverflow {
+			if o.largeChatDataLine {
+				o.largeChatEvent.observe(p[:end])
+			}
+		} else {
 			if end > routeAttemptObservationMaxLine-len(o.line) {
+				if o.chatPassthrough && o.endpoint == providerEndpointChatCompletions {
+					o.startLargeChatLine(p[:end])
+				}
 				o.line = nil
 				o.lineOverflow = true
 			} else {
@@ -2221,6 +2231,42 @@ func (o *routeAttemptResponseObserver) observe(p []byte) {
 	}
 }
 
+func (o *routeAttemptResponseObserver) startLargeChatLine(fragment []byte) {
+	const prefix = "data:"
+	if needed := len(prefix) - len(o.line); needed > 0 {
+		o.line = append(o.line, fragment[:needed]...)
+		fragment = fragment[needed:]
+	}
+	data, ok := bytes.CutPrefix(o.line, []byte(prefix))
+	if !ok || o.sse.overflow {
+		return
+	}
+	if o.largeChatEvent == nil {
+		o.largeChatEvent = newRouteAttemptEnvelopeExtractor(providerEndpointChatCompletions)
+		if o.captureCopilotUsage {
+			o.largeChatEvent.fields = append(o.largeChatEvent.fields, routeAttemptJSONField{name: "copilot_usage", maxBytes: 64 << 10})
+		}
+		for _, prior := range o.sse.dataLines {
+			o.largeChatEvent.observe([]byte(prior))
+			o.largeChatEvent.observe([]byte{'\n'})
+		}
+	}
+	o.largeChatDataLine = true
+	o.largeChatEvent.observe(data)
+	o.largeChatEvent.observe(fragment)
+}
+
+func (o *routeAttemptResponseObserver) finishLargeChatEvent() {
+	event := o.largeChatEvent
+	o.largeChatEvent = nil
+	if !event.complete() {
+		return
+	}
+	usage, _ := event.field("usage")
+	copilot, _ := event.field("copilot_usage")
+	o.observeChatUsage(o.chatUsage.report(usage, copilot))
+}
+
 func (o *routeAttemptResponseObserver) consumeSSELineLocked() bool {
 	if o == nil {
 		return false
@@ -2228,6 +2274,10 @@ func (o *routeAttemptResponseObserver) consumeSSELineLocked() bool {
 	if o.lineOverflow {
 		o.lineOverflow = false
 		o.line = nil
+		if o.largeChatDataLine {
+			o.largeChatDataLine = false
+			o.largeChatEvent.observe([]byte{'\n'})
+		}
 		if o.observeOverflowedSSEEvent() {
 			return true
 		}
@@ -2236,6 +2286,14 @@ func (o *routeAttemptResponseObserver) consumeSSELineLocked() bool {
 	}
 	line := string(o.line)
 	o.line = o.line[:0]
+	if o.largeChatEvent != nil {
+		if line == "" {
+			o.finishLargeChatEvent()
+		} else if data, ok := parseSSELine(line); ok {
+			o.largeChatEvent.observe([]byte(data))
+			o.largeChatEvent.observe([]byte{'\n'})
+		}
+	}
 	publish := false
 	if !o.sse.consumeLine(line, func(eventType, data string) bool {
 		if o.observeSSEEvent(eventType, data) {
@@ -2354,17 +2412,10 @@ func (o *routeAttemptResponseObserver) observeSSEEvent(eventType, data string) b
 		if inspection.decodeErr != nil && !o.chatPassthrough {
 			inspection.failure = &explicitRouteStreamFailure{statusCode: http.StatusBadGateway, message: inspection.decodeErr.Error()}
 		}
-		if o.captureCopilotUsage && inspection.chunk != nil {
-			if usage, ok := parseCopilotUsage(inspection.chunk.CopilotUsage); ok {
-				o.copilotUsage.merge(usage)
-			}
+		if o.chatPassthrough && (inspection.chunk != nil || inspection.progress == upstreamProgressUnknown) {
+			inspection.chunk = o.chatUsage.observe(data, inspection.chunk)
 		}
-		if inspection.chunk != nil && inspection.chunk.Usage != nil {
-			if usage, ok := statsTokenUsageFromOpenAI(inspection.chunk.Usage); ok {
-				o.usage = usage
-				o.haveUsage = true
-			}
-		}
+		o.observeChatUsage(inspection.chunk)
 		if inspection.failure != nil {
 			if !o.applyStreamingTerminal(routeAttemptOutcomeFailed, upstreamProgressTerminalFailure) {
 				return false
@@ -2379,6 +2430,21 @@ func (o *routeAttemptResponseObserver) observeSSEEvent(eventType, data string) b
 			o.mergeStreamingEventProgress(inspection.progress)
 		}
 		return false
+	}
+}
+
+func (o *routeAttemptResponseObserver) observeChatUsage(chunk *models.OpenAIStreamChunk) {
+	if chunk == nil {
+		return
+	}
+	if o.captureCopilotUsage {
+		if usage, ok := parseCopilotUsage(chunk.CopilotUsage); ok {
+			o.copilotUsage.merge(usage)
+		}
+	}
+	if usage, ok := statsTokenUsageFromOpenAI(chunk.Usage); ok {
+		o.usage = usage
+		o.haveUsage = true
 	}
 }
 
@@ -2508,6 +2574,9 @@ func (o *routeAttemptResponseObserver) finish(cleanupComplete bool, readErr erro
 		if len(o.line) > 0 || o.lineOverflow {
 			o.consumeSSELineLocked()
 		}
+		if o.largeChatEvent != nil {
+			o.finishLargeChatEvent()
+		}
 		_ = o.sse.dispatch(func(eventType, data string) bool {
 			o.observeSSEEvent(eventType, data)
 			return true
@@ -2584,7 +2653,7 @@ func (o *routeAttemptResponseObserver) finishStreamingUsageLocked() {
 		}
 		return
 	}
-	if usage := sniffOpenAIUsageFromBuffer(o.tail.bytes()); usage != nil {
+	if usage := sniffOpenAIUsageFromBuffer(o.tail.bytes(), o.chatPassthrough); usage != nil {
 		if normalized, ok := statsTokenUsageFromOpenAI(usage); ok {
 			o.usage = normalized
 			o.haveUsage = true
@@ -2592,7 +2661,7 @@ func (o *routeAttemptResponseObserver) finishStreamingUsageLocked() {
 	}
 }
 
-func sniffOpenAIUsageFromBuffer(buf []byte) *models.OpenAIUsage {
+func sniffOpenAIUsageFromBuffer(buf []byte, chatPassthrough bool) *models.OpenAIUsage {
 	if usage := sniffOpenAIUsage(buf); usage != nil {
 		return usage
 	}
@@ -2608,9 +2677,16 @@ func sniffOpenAIUsageFromBuffer(buf []byte) *models.OpenAIUsage {
 		}
 		if j < len(search) && search[j] == '{' {
 			if object, end := balancedJSONObject(search[j:]); end > 0 {
-				var usage models.OpenAIUsage
-				if json.Unmarshal(object, &usage) == nil {
-					return &usage
+				if chatPassthrough {
+					var report chatPassthroughUsage
+					if usage := report.update(object); usage != nil {
+						return usage
+					}
+				} else {
+					var usage models.OpenAIUsage
+					if json.Unmarshal(object, &usage) == nil {
+						return &usage
+					}
 				}
 			}
 		}
@@ -2794,7 +2870,7 @@ func (o *routeAttemptResponseObserver) inspectNonStreamingLocked() {
 			}
 		}
 		if usage == nil {
-			usage = sniffOpenAIUsageFromBuffer(tail)
+			usage = sniffOpenAIUsageFromBuffer(tail, false)
 		}
 		if usage != nil {
 			o.usage, o.haveUsage = statsTokenUsageFromOpenAI(usage)
