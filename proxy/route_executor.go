@@ -1323,7 +1323,7 @@ func (e *routeAttemptEnvelopeExtractor) observe(p []byte) {
 }
 
 func (e *routeAttemptEnvelopeExtractor) recoverFieldBoundary(c byte) bool {
-	if e.depth == 0 || e.depth == 1 && e.state != envelopeValue {
+	if e.depth == 0 || e.depth == 1 && e.token == envelopeBetweenTokens {
 		return false
 	}
 	if e.token == envelopeString {

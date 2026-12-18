@@ -541,6 +541,43 @@ func TestRouteAttemptObserverReplacesDuplicateChatUsageDetails(t *testing.T) {
 	}
 }
 
+func TestRouteAttemptObserverDepthBoundary(t *testing.T) {
+	const limit = routeAttemptObservationJSONDepthMax
+	padding := strings.Repeat("x", routeAttemptObservationTail)
+	for _, tc := range []struct {
+		name, endpoint, padding string
+		depth                   int
+		want                    routeAttemptOutcome
+	}{
+		{"chat at limit", providerEndpointChatCompletions, "", limit, routeAttemptOutcomeSucceeded},
+		{"chat over limit", providerEndpointChatCompletions, "", limit + 1, routeAttemptOutcomeFailed},
+		{"responses whole body over limit", providerEndpointResponses, "", limit + 1, routeAttemptOutcomeSucceeded},
+		{"responses oversized at limit", providerEndpointResponses, padding, limit, routeAttemptOutcomeSucceeded},
+		{"responses oversized over limit", providerEndpointResponses, padding, limit + 1, routeAttemptOutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nested := strings.Repeat("[", tc.depth-1) + "0" + strings.Repeat("]", tc.depth-1)
+			body := `{"status":"completed","nested":` + nested + `,"padding":"` + tc.padding + `"}`
+			attempt := observeNonStreamingRouteAttempt(t, tc.endpoint, body)
+			if attempt.Outcome != tc.want {
+				t.Fatalf("depth %d: outcome = %s, want %s", tc.depth, attempt.Outcome, tc.want)
+			}
+		})
+	}
+}
+
+func TestRouteAttemptObserverMalformedOversizedKeyRetainsUsage(t *testing.T) {
+	key := strings.Repeat("k", routeAttemptObservationJSONKeyMax)
+	padding := strings.Repeat("x", routeAttemptObservationTail)
+	for _, broken := range []string{`\x` + key, key + `\u00zz`, key + "\n"} {
+		body := `{"` + broken + `":{"usage":{"input_tokens":99}},"usage":{"input_tokens":7},"padding":"` + padding + `"}`
+		attempt := observeNonStreamingRouteAttempt(t, providerEndpointResponses, body)
+		if attempt.Outcome != routeAttemptOutcomeFailed || attempt.ReportedUsage == nil || attempt.ReportedUsage.PromptTokens != 7 {
+			t.Errorf("malformed key %q: outcome = %s, usage = %+v, want failed with 7 input tokens", broken, attempt.Outcome, attempt.ReportedUsage)
+		}
+	}
+}
+
 func TestRouteAttemptObserverValidatesNonStreamingChatEnvelopes(t *testing.T) {
 	tests := []struct {
 		name     string
