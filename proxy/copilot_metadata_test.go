@@ -140,8 +140,10 @@ func TestDirectAnthropicBillingSummary(t *testing.T) {
 			name, body string
 			stream     bool
 			chunked    bool
+			noTokens   bool
 		}{
 			{name: "JSON known length", body: jsonBody},
+			{name: "JSON non-object usage", body: `{"type":"message","model":"native-billing","usage":[],` + billing + `}`, noTokens: true},
 			{name: "JSON unknown length", body: jsonBody, chunked: true},
 			{name: "SSE", body: streamBody, stream: true},
 		} {
@@ -166,7 +168,11 @@ func TestDirectAnthropicBillingSummary(t *testing.T) {
 				if summary.copilotUsage != (copilotUsageTotals{TotalNanoAIU: 31, ComputeUnits: 2}) {
 					t.Fatalf("request billing = %+v, want 31 nano-AIU and 2 compute units", summary.copilotUsage)
 				}
-				if summary.totalTokens == nil || *summary.totalTokens != 10 {
+				if tc.noTokens {
+					if summary.totalTokens != nil {
+						t.Fatalf("unexpected token count: %d", *summary.totalTokens)
+					}
+				} else if summary.totalTokens == nil || *summary.totalTokens != 10 {
 					t.Fatalf("request tokens = %v, want 10", summary.totalTokens)
 				}
 				if !strings.Contains(w.Body.String(), `"model":"`+publicModel+`"`) || !strings.Contains(w.Body.String(), billing) {

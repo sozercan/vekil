@@ -461,9 +461,6 @@ func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel st
 			object.pos, choices = inspectCanonicalChatChoices(data, start)
 			ok = choices
 		case "usage":
-			if hasUsage {
-				return models.OpenAIUsage{}, false
-			}
 			usage, object.pos, hasUsage = inspectCanonicalChatUsage(data, start)
 			ok = hasUsage
 		default:
@@ -521,8 +518,10 @@ func inspectCanonicalChatUsage(data []byte, pos int) (models.OpenAIUsage, int, b
 		case "reasoning_tokens":
 			usage.ReasoningTokens, ok = rawJSONInt(raw)
 		case "prompt_tokens_details":
+			usage.PromptTokensDetails = nil
 			ok = json.Unmarshal(raw, &usage.PromptTokensDetails) == nil
 		case "completion_tokens_details":
+			usage.CompletionTokensDetails = nil
 			ok = json.Unmarshal(raw, &usage.CompletionTokensDetails) == nil
 		default:
 			for _, field := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "prompt_tokens_details", "completion_tokens_details"} {

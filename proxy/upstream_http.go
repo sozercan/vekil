@@ -1513,7 +1513,7 @@ func inspectAnthropicResponseJSONFast(body []byte) (anthropicResponseJSONInspect
 				continue
 			}
 			usageSeen = true
-			if json.Unmarshal(body[start:end], &inspection.usage) != nil {
+			if body[start] == '{' && json.Unmarshal(body[start:end], &inspection.usage) != nil {
 				inspection.usageParsed = false
 			}
 		case rawJSONKeyEqualFold(key, "usage"):

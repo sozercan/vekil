@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sozercan/vekil/models"
 )
 
 func TestInspectOpenAIChatRequestFastStrictJSON(t *testing.T) {
@@ -213,6 +215,22 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 			body:           `{"id":"chat-1","object":"chat.completion","created":1,"model":"upstream-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":1}}}`,
 		},
 		{
+			name:           "last usage replaces earlier reasoning tokens",
+			body:           `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":8,"total_tokens":9,"reasoning_tokens":7},"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`,
+			wantOK:         true,
+			wantPrompt:     2,
+			wantCompletion: 3,
+			wantTotal:      5,
+		},
+		{
+			name:           "empty final details replace cached and reasoning tokens",
+			body:           `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":8},"prompt_tokens_details":{},"completion_tokens_details":{"reasoning_tokens":4},"completion_tokens_details":{}}}`,
+			wantOK:         true,
+			wantPrompt:     10,
+			wantCompletion: 5,
+			wantTotal:      15,
+		},
+		{
 			name:           "case-folded usage details fall back",
 			requestedModel: "public-model",
 			body:           `{"id":"chat-1","object":"chat.completion","created":1,"model":"upstream-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"Prompt_Tokens_Details":{"cached_tokens":1},"Completion_Tokens_Details":{"reasoning_tokens":2}}}`,
@@ -282,13 +300,7 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 			if !ok {
 				return
 			}
-			if !json.Valid([]byte(tt.body)) {
-				t.Fatal("strict response inspection accepted invalid JSON")
-			}
-			typedUsage := sniffOpenAIUsage([]byte(tt.body))
-			if !reflect.DeepEqual(typedUsage, &usage) {
-				t.Fatalf("strict usage = %+v, typed usage = %+v", usage, typedUsage)
-			}
+			assertLastChatUsage(t, []byte(tt.body), usage)
 			if usage.PromptTokens != tt.wantPrompt || usage.CompletionTokens != tt.wantCompletion || usage.TotalTokens != tt.wantTotal {
 				t.Fatalf("usage = %+v, want prompt=%d completion=%d total=%d", usage, tt.wantPrompt, tt.wantCompletion, tt.wantTotal)
 			}
@@ -366,12 +378,25 @@ func FuzzInspectCanonicalOpenAIChatCompletionResponseFastStrictJSON(f *testing.F
 		if !ok {
 			return
 		}
-		if !json.Valid(body) {
-			t.Fatalf("strict response inspection accepted invalid JSON: %q", body)
-		}
-		typedUsage := sniffOpenAIUsage(body)
-		if !reflect.DeepEqual(typedUsage, &usage) {
-			t.Fatalf("strict usage = %+v, typed usage = %+v for %q", usage, typedUsage, body)
-		}
+		assertLastChatUsage(t, body, usage)
 	})
+}
+
+func assertLastChatUsage(t *testing.T, body []byte, got models.OpenAIUsage) {
+	t.Helper()
+	response, err := decodeRawJSONObject(body)
+	if err != nil {
+		t.Fatalf("strict inspection accepted invalid JSON %q: %v", body, err)
+	}
+	fields, err := decodeRawJSONObject(response["usage"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want models.OpenAIUsage
+	if err := json.Unmarshal(mustJSON(t, fields), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("usage = %s, want %s for %q", mustJSON(t, got), mustJSON(t, want), body)
+	}
 }
