@@ -215,6 +215,9 @@ func TestChatResponseFallbackReplacesDuplicateUsage(t *testing.T) {
 	const first = `"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"reasoning_tokens":7,"prompt_tokens_details":{"cached_tokens":8}},`
 	const counts = `"prompt_tokens":2,"completion_tokens":3,"total_tokens":5`
 	for _, tc := range []struct{ name, fields string }{
+		{"later count alias", `"id":"chat-1","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":1,"Total_Tokens":5}`},
+		{"null count alias", `"id":"chat-1","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":5,"Total_Tokens":null}`},
+		{"null detail aliases", `"id":"chat-1","usage":{` + counts + `,"prompt_tokens_details":{"cached_tokens":2},"Prompt_Tokens_Details":null,"completion_tokens_details":{"reasoning_tokens":1},"Completion_Tokens_Details":null}`},
 		{"escaped ID", `"id":"chat\u002d1",` + first + `"usage":{` + counts + `}`},
 		{"escaped usage key", `"id":"chat-1",` + first + `"us\u0061ge":{` + counts + `}`},
 		{"escaped detail keys", `"id":"chat-1","usage":{` + counts + `,"prompt_tokens_details":{"cached_tokens":2},"prompt_tokens_det\u0061ils":{},"completion_tokens_details":{"reasoning_tokens":3},"completion_tokens_det\u0061ils":{}}`},

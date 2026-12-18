@@ -970,6 +970,9 @@ func normalizeExplicitOpenAIChatResponseModel(resp *http.Response, publicModel s
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(prefix, &payload) == nil && payload != nil && !hasNonNullJSONField(payload, "error") {
 		canonicalizeChatUsageKey(prefix, payload)
+		if raw, ok := payload["usage"]; ok {
+			payload["usage"], _ = normalizeOpenAIChatCompletionUsage(raw, true)
+		}
 		rewriteOpenAIChatCompletionModelIdentity(payload, publicModel)
 		if rewritten, marshalErr := json.Marshal(payload); marshalErr == nil {
 			prefix = rewritten

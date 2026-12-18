@@ -327,7 +327,7 @@ func normalizeOpenAIChatCompletionResponse(body []byte, requestedModel string, n
 		}
 	}
 
-	usage, usageChanged := normalizeOpenAIChatCompletionUsage(payload["usage"])
+	usage, usageChanged := normalizeOpenAIChatCompletionUsage(payload["usage"], false)
 	if usageChanged {
 		payload["usage"] = usage
 		changed = true
@@ -584,7 +584,37 @@ var chatUsageFields = [...]string{
 	"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "prompt_tokens_details", "completion_tokens_details",
 }
 
-func normalizeOpenAIChatCompletionUsage(raw json.RawMessage) (json.RawMessage, bool) {
+func chatUsageNeedsResolution(usage map[string]json.RawMessage) bool {
+	for _, name := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens"} {
+		if raw, ok := usage[name]; ok && rawJSONIsNullOrEmpty(raw) {
+			return true
+		}
+	}
+	return hasCaseFoldedJSONFieldAlias(usage, chatUsageFields[:]...)
+}
+
+func resolveChatUsageFields(raw json.RawMessage, usage map[string]json.RawMessage) {
+	members, ok := decodeOrderedRawJSONObject(raw)
+	if !ok {
+		return
+	}
+	for _, member := range members {
+		for _, name := range chatUsageFields {
+			if !strings.EqualFold(member.name, name) {
+				continue
+			}
+			if member.name != name {
+				delete(usage, member.name)
+			}
+			if name == "prompt_tokens_details" || name == "completion_tokens_details" || !rawJSONIsNullOrEmpty(member.value) {
+				usage[name] = member.value
+			}
+			break
+		}
+	}
+}
+
+func normalizeOpenAIChatCompletionUsage(raw json.RawMessage, rewriteAliases bool) (json.RawMessage, bool) {
 	if rawJSONIsNullOrEmpty(raw) {
 		return json.RawMessage(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), true
 	}
@@ -593,28 +623,20 @@ func normalizeOpenAIChatCompletionUsage(raw json.RawMessage) (json.RawMessage, b
 	if err := json.Unmarshal(raw, &usage); err != nil || usage == nil {
 		return raw, false
 	}
+	needsResolution := chatUsageNeedsResolution(usage)
+	if rewriteAliases && !needsResolution {
+		return raw, false
+	}
 	canonical := usage["prompt_tokens"] != nil && usage["completion_tokens"] != nil && usage["total_tokens"] != nil
-	if hasCaseFoldedJSONFieldAlias(usage, chatUsageFields[:]...) {
-		members, ok := decodeOrderedRawJSONObject(raw)
-		if !ok {
-			return raw, false
-		}
-		for _, member := range members {
-			for _, name := range chatUsageFields {
-				if strings.EqualFold(member.name, name) {
-					delete(usage, member.name)
-					usage[name] = member.value
-					break
-				}
-			}
-		}
+	if needsResolution {
+		resolveChatUsageFields(raw, usage)
 	}
 
 	prompt, hasPrompt := jsonRawNumberAsInt64(usage["prompt_tokens"])
 	completion, hasCompletion := jsonRawNumberAsInt64(usage["completion_tokens"])
 	total, hasTotal := jsonRawNumberAsInt64(usage["total_tokens"])
 	inferTotal := !hasTotal || total == 0 && (prompt != 0 || completion != 0)
-	if canonical && hasPrompt && hasCompletion && !inferTotal {
+	if !rewriteAliases && canonical && hasPrompt && hasCompletion && !inferTotal {
 		return raw, false
 	}
 	if !hasPrompt {
