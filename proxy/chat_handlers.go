@@ -3628,7 +3628,7 @@ func responseFormatMissingJSONSchema(raw json.RawMessage) bool {
 }
 
 func injectParallelToolCalls(body []byte) []byte {
-	if fields, ok := scanUniqueRawJSONFields(body); ok {
+	if fields, ok := scanUniqueRawJSONFields(body, "parallel_tool_calls"); ok {
 		tools, _ := fields.raw("tools")
 		if !nonEmptyJSONArray(tools) {
 			return body
@@ -3664,7 +3664,7 @@ func injectParallelToolCalls(body []byte) []byte {
 }
 
 func enforceParallelToolCallsFalse(body []byte) []byte {
-	if fields, ok := scanUniqueRawJSONFields(body); ok {
+	if fields, ok := scanUniqueRawJSONFields(body, "parallel_tool_calls"); ok {
 		current, exists := fields.raw("parallel_tool_calls")
 		tools, _ := fields.raw("tools")
 		if !exists && !nonEmptyJSONArray(tools) || string(current) == "false" {
@@ -3723,7 +3723,7 @@ func openAIToolChoiceIsNone(raw json.RawMessage) bool {
 }
 
 func injectForceStream(body []byte) []byte {
-	if fields, ok := scanUniqueRawJSONFields(body); ok {
+	if fields, ok := scanUniqueRawJSONFields(body, "stream", "stream_options"); ok {
 		return fields.with(
 			rawJSONFieldValue{"stream", "true"},
 			rawJSONFieldValue{"stream_options", `{"include_usage":true}`},
@@ -3743,7 +3743,7 @@ func injectForceStream(body []byte) []byte {
 }
 
 func ensureStreamUsage(body []byte) ([]byte, bool) {
-	if fields, ok := scanUniqueRawJSONFields(body); ok {
+	if fields, ok := scanUniqueRawJSONFields(body, "stream_options"); ok {
 		if _, exists := fields.raw("stream_options"); exists {
 			return body, false
 		}

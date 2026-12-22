@@ -107,6 +107,40 @@ func TestChatBodyFieldInjectionMatchesJSONRewrite(t *testing.T) {
 	}
 }
 
+func TestChatBodyFieldInjectionWinsOverCaseVariants(t *testing.T) {
+	type decoded struct {
+		Stream            bool `json:"stream"`
+		ParallelToolCalls bool `json:"parallel_tool_calls"`
+		StreamOptions     struct {
+			IncludeUsage bool `json:"include_usage"`
+		} `json:"stream_options"`
+	}
+	decode := func(body []byte) decoded {
+		t.Helper()
+		var got decoded
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		return got
+	}
+	forced := injectForceStream([]byte(`{"stream":false,"STREAM":false,"stream_options":{},"Stream_Options":{"include_usage":false},"tools":[{}]}`))
+	if got := decode(forced); !got.Stream || !got.StreamOptions.IncludeUsage {
+		t.Errorf("forced stream decodes as %+v from %s", got, forced)
+	}
+	disabled := enforceParallelToolCallsFalse([]byte(`{"parallel_tool_calls":true,"PARALLEL_TOOL_CALLS":true,"tools":[{}]}`))
+	if got := decode(disabled); got.ParallelToolCalls {
+		t.Errorf("disabled parallel calls decode as enabled from %s", disabled)
+	}
+	enabled := injectParallelToolCalls([]byte(`{"PARALLEL_TOOL_CALLS":false,"tools":[{}]}`))
+	if got := decode(enabled); !got.ParallelToolCalls {
+		t.Errorf("injected parallel calls decode as disabled from %s", enabled)
+	}
+	usage, injected := ensureStreamUsage([]byte(`{"STREAM_OPTIONS":{"include_usage":false},"stream":true}`))
+	if got := decode(usage); !injected || !got.StreamOptions.IncludeUsage {
+		t.Errorf("injected stream usage decodes as disabled from %s", usage)
+	}
+}
+
 func FuzzAnthropicToolResultTextPreservesDecodedValue(f *testing.F) {
 	for _, seed := range []string{
 		`"plain"`, `""`, `"a\n\t\"b\\"`, `"<b>&amp;</b>"`, `"\u003cb\u003e"`, `"\/slash"`, `"\ud83d\ude00"`, `"\ud800"`,

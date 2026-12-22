@@ -118,7 +118,7 @@ type rawJSONUniqueFields struct {
 	closing int
 }
 
-func scanUniqueRawJSONFields(body []byte) (rawJSONUniqueFields, bool) {
+func scanUniqueRawJSONFields(body []byte, rewritten ...string) (rawJSONUniqueFields, bool) {
 	object, ok := newStrictRawJSONObjectScanner(body)
 	if !ok {
 		return rawJSONUniqueFields{}, false
@@ -135,6 +135,11 @@ func scanUniqueRawJSONFields(body []byte) (rawJSONUniqueFields, bool) {
 		}
 		if _, duplicate := scanned.fields[string(key)]; duplicate {
 			return rawJSONUniqueFields{}, false
+		}
+		for _, name := range rewritten {
+			if string(key) != name && strings.EqualFold(string(key), name) {
+				return rawJSONUniqueFields{}, false
+			}
 		}
 		scanned.fields[string(key)] = rawJSONFieldRange{start: start, end: end}
 	}
