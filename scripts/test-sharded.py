@@ -42,7 +42,7 @@ def list_tests(binary, cwd, env):
 def run_chunk(binary, cwd, env, names, timeout):
     pattern = "^(" + "|".join(map(re.escape, names)) + ")$"
     result = subprocess.run(
-        [binary, "-test.run", pattern, "-test.v", f"-test.timeout={timeout}"],
+        [binary, "-test.paniconexit0", "-test.run", pattern, "-test.v", f"-test.timeout={timeout}"],
         cwd=cwd,
         env=env,
         stdout=subprocess.PIPE,
