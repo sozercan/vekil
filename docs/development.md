@@ -15,7 +15,9 @@ make docker-rtk-e2e     # verifies bundled RTK reduces tool output through Vekil
 ## Test
 
 ```bash
-go test ./... -count=1
+make test              # full suite; ./proxy runs across processes
+make test-race         # full suite with the race detector
+go test ./... -count=1  # same tests in one process per package
 make compaction-lab    # fast in-process compaction regression harness
 make test-app          # macOS only; builds and verifies Vekil.app
 scripts/macos-app-smoke.sh  # macOS only; build + launch smoke for Vekil.app
@@ -29,6 +31,8 @@ scripts/tests/live-policy-routing-copilot-smoke-test.sh  # deterministic Copilot
 scripts/tests/live-policy-routing-smoke-test.sh omitted  # repeat without tier effort, plus the classifier's extra-tool-call deviation
 scripts/tests/live-policy-routing-responses-effort-smoke-test.sh  # deterministic Responses low/high routing gate
 ```
+
+`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. Pass `--workers` or `--chunk-size` to the script to tune it.
 
 `cmd/compaction-lab` starts an in-process proxy and fake `/responses` upstream, then exercises the compact-response shape, opaque compaction replay, remote compaction v2 trigger handling, and websocket `response.processed` control frames. It is intended as a quick deterministic check for compaction regressions before running live Copilot smoke tests.
 
@@ -47,7 +51,7 @@ The production-phase gate is:
 make test
 make vet
 make build
-go test -race ./... -count=1
+make test-race
 ```
 
 For a fast route-focused pass before the full suite:
@@ -215,6 +219,7 @@ go test ./proxy/ -run '^$' -bench 'BenchmarkResponsesWebSocketRequestBuild' -ben
 go test ./proxy/ -run '^$' -bench 'BenchmarkResponsesTransport' -benchmem -count=1
 go test ./proxy/ -run '^$' -bench 'BenchmarkResponsesSession' -benchmem -count=1
 go test ./proxy/ -run '^$' -bench 'BenchmarkChatOverResponses' -benchmem -count=3
+go test ./proxy/ -run '^$' -bench 'BenchmarkLargeToolHistoryRequest|BenchmarkProviderRequestCompression' -benchmem -count=3
 ```
 
 The Chat-over-Responses benchmark regex includes permanent text-stream, fragmented function-argument, and interleaved parallel-tool cases. It also keeps the Phase 0 transport comparison available for regression work; review `ns/op`, `B/op`, and `allocs/op`, and do not introduce buffering proportional to the completed stream size.

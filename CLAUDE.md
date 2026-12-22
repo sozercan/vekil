@@ -8,7 +8,7 @@ Go reverse proxy that exposes Anthropic, Gemini, and OpenAI-compatible APIs behi
 
 ```bash
 make build   # build binary
-make test    # go test ./... -count=1
+make test    # full suite, with ./proxy split across processes
 make vet     # go vet ./...
 make lint    # vet + prose-comment ban (see docs/development.md)
 ```
