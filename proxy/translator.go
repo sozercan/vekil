@@ -370,7 +370,7 @@ func projectAnthropicChatMessages(messages []models.AnthropicMessage, preserveCa
 	}
 	for index, message := range messages {
 		var text string
-		if json.Unmarshal(message.Content, &text) == nil {
+		if !rawJSONStartsArray(message.Content) && json.Unmarshal(message.Content, &text) == nil {
 			position++
 			content, _ := json.Marshal(text)
 			appendParts([]anthropicChatMessage{{
@@ -513,14 +513,20 @@ func projectAnthropicChatBlocks(role string, blocks []models.ContentBlock, sourc
 			})
 		case "tool_result":
 			*resultIndex++
-			content, images, err := extractToolResultContent(block.Content, *resultIndex)
-			if err != nil {
-				return nil, fmt.Errorf("extracting tool_result content: %w", err)
+			contentJSON, reused := reusableRawJSONString(block.Content)
+			var images []models.OpenAIContentPart
+			if !reused {
+				var content string
+				var err error
+				content, images, err = extractToolResultContent(block.Content, *resultIndex)
+				if err != nil {
+					return nil, fmt.Errorf("extracting tool_result content: %w", err)
+				}
+				if len(images) > 0 && role != "user" {
+					return nil, fmt.Errorf("image-bearing tool_result requires a user message")
+				}
+				contentJSON, _ = json.Marshal(content)
 			}
-			if len(images) > 0 && role != "user" {
-				return nil, fmt.Errorf("image-bearing tool_result requires a user message")
-			}
-			contentJSON, _ := json.Marshal(content)
 			result := anthropicChatMessage{
 				value:   models.OpenAIMessage{Role: "tool", ToolCallID: block.ToolUseID, Content: contentJSON},
 				origins: []anthropicChatOrigin{{message: source, block: offset + i, kind: anthropicToolTextOrigin}},
@@ -623,7 +629,7 @@ func extractToolResultContent(raw json.RawMessage, result int) (string, []models
 		return "", nil, nil
 	}
 	var text string
-	if json.Unmarshal(raw, &text) == nil {
+	if !rawJSONStartsArray(raw) && json.Unmarshal(raw, &text) == nil {
 		return text, nil, nil
 	}
 	var blocks []models.ContentBlock
@@ -696,6 +702,11 @@ func extractToolResultContent(raw json.RawMessage, result int) (string, []models
 	return output.String(), images, nil
 }
 
+func rawJSONStartsArray(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && raw[0] == '['
+}
+
 func validBase64ImageData(data string) bool {
 	if padding := strings.IndexByte(data, '='); padding >= 0 && strings.Trim(data[padding:], "=\r\n") != "" {
 		return false
@@ -741,7 +752,7 @@ func withAnthropicChatCacheControl(ctx context.Context, req *models.AnthropicReq
 
 func hasAnthropicChatCacheControl(raw json.RawMessage) bool {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '[' {
+	if len(raw) == 0 || raw[0] != '[' || !rawJSONMayContainCacheControl(raw) {
 		return false
 	}
 	var blocks []struct {

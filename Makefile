@@ -17,7 +17,7 @@ SPARKLE_PUBLIC_ED_KEY ?=
 PYTHON ?= python3
 COMMENT_BASE ?=
 
-.PHONY: build build-app build-tray-linux test-app test compaction-lab vet lint lint-comments clean docker-build docker-build-rtk docker-rtk-e2e
+.PHONY: build build-app build-tray-linux test-app test test-race compaction-lab vet lint lint-comments clean docker-build docker-build-rtk docker-rtk-e2e
 
 build:
 	go build -ldflags="$(LDFLAGS)" -o $(BINARY) .
@@ -99,7 +99,10 @@ build-tray-linux:
 		go build -ldflags="$(LDFLAGS) -X main.buildVersion=$(APP_VERSION)" -o $(TRAY_LINUX_BINARY) ./cmd/menubar/
 
 test:
-	go test ./... -count=1
+	"$(PYTHON)" scripts/test-sharded.py --ram-tmp
+
+test-race:
+	"$(PYTHON)" scripts/test-sharded.py --race
 
 compaction-lab:
 	go run ./cmd/compaction-lab
