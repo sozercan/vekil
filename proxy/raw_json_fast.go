@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -105,6 +106,127 @@ func (s *rawJSONObjectScanner) next() (key []byte, start, end int, done, ok bool
 	}
 	_, ok = s.value(start)
 	return key, start, s.pos, false, ok
+}
+
+type rawJSONFieldRange struct{ start, end int }
+
+type rawJSONFieldValue struct{ name, value string }
+
+type rawJSONUniqueFields struct {
+	body    []byte
+	fields  map[string]rawJSONFieldRange
+	closing int
+}
+
+func scanUniqueRawJSONFields(body []byte) (rawJSONUniqueFields, bool) {
+	object, ok := newStrictRawJSONObjectScanner(body)
+	if !ok {
+		return rawJSONUniqueFields{}, false
+	}
+	scanned := rawJSONUniqueFields{body: body, fields: make(map[string]rawJSONFieldRange, 16)}
+	for {
+		key, start, end, done, ok := object.next()
+		if !ok {
+			return rawJSONUniqueFields{}, false
+		}
+		if done {
+			scanned.closing = object.pos - 1
+			return scanned, true
+		}
+		if _, duplicate := scanned.fields[string(key)]; duplicate {
+			return rawJSONUniqueFields{}, false
+		}
+		scanned.fields[string(key)] = rawJSONFieldRange{start: start, end: end}
+	}
+}
+
+func (f rawJSONUniqueFields) raw(name string) (json.RawMessage, bool) {
+	field, ok := f.fields[name]
+	return f.body[field.start:field.end:field.end], ok
+}
+
+func (f rawJSONUniqueFields) with(values ...rawJSONFieldValue) []byte {
+	type edit struct {
+		start, end int
+		text       string
+	}
+	size := len(f.body)
+	edits := make([]edit, 0, len(values))
+	members := len(f.fields)
+	for _, value := range values {
+		if field, exists := f.fields[value.name]; exists {
+			edits = append(edits, edit{start: field.start, end: field.end, text: value.value})
+		} else {
+			text := strconv.Quote(value.name) + ":" + value.value
+			if members > 0 {
+				text = "," + text
+			}
+			members++
+			edits = append(edits, edit{start: f.closing, end: f.closing, text: text})
+		}
+		size += len(edits[len(edits)-1].text)
+	}
+	slices.SortStableFunc(edits, func(a, b edit) int { return a.start - b.start })
+	out := make([]byte, 0, size)
+	next := 0
+	for _, edit := range edits {
+		out = append(out, f.body[next:edit.start]...)
+		out = append(out, edit.text...)
+		next = edit.end
+	}
+	return append(out, f.body[next:]...)
+}
+
+func rawJSONMayContain(raw []byte, token string) bool {
+	return bytes.Contains(raw, []byte(token)) || rawJSONEscapesASCIIWord(raw)
+}
+
+func rawJSONMayContainCacheControl(raw []byte) bool {
+	const token = "cache_control"
+	anchor := strings.IndexByte(token, '_')
+	for pos := 0; pos < len(raw); pos++ {
+		next := bytes.IndexByte(raw[pos:], '_')
+		if next < 0 {
+			break
+		}
+		pos += next
+		start := pos - anchor
+		if start >= 0 && start+len(token) <= len(raw) && strings.EqualFold(string(raw[start:start+len(token)]), token) {
+			return true
+		}
+	}
+	return rawJSONEscapesASCIIWord(raw)
+}
+
+func rawJSONEscapesASCIIWord(raw []byte) bool {
+	prefix := []byte(`\u00`)
+	for {
+		index := bytes.Index(raw, prefix)
+		if index < 0 {
+			return false
+		}
+		raw = raw[index+len(prefix):]
+		if len(raw) < 2 {
+			return false
+		}
+		value, err := strconv.ParseUint(string(raw[:2]), 16, 8)
+		if err != nil {
+			continue
+		}
+		char := byte(value)
+		if char == '_' || char == '-' || char >= '0' && char <= '9' || char|0x20 >= 'a' && char|0x20 <= 'z' {
+			return true
+		}
+	}
+}
+
+func reusableRawJSONString(validJSON json.RawMessage) (json.RawMessage, bool) {
+	raw := bytes.TrimSpace(validJSON)
+	if len(raw) < 2 || raw[0] != '"' || !utf8.Valid(raw) ||
+		bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\/`)) {
+		return nil, false
+	}
+	return raw[:len(raw):len(raw)], true
 }
 
 type rawJSONArrayScanner struct{ rawJSONCursor }

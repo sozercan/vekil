@@ -3628,6 +3628,19 @@ func responseFormatMissingJSONSchema(raw json.RawMessage) bool {
 }
 
 func injectParallelToolCalls(body []byte) []byte {
+	if fields, ok := scanUniqueRawJSONFields(body); ok {
+		tools, _ := fields.raw("tools")
+		if !nonEmptyJSONArray(tools) {
+			return body
+		}
+		if choice, exists := fields.raw("tool_choice"); exists && openAIToolChoiceIsNone(choice) {
+			return body
+		}
+		if _, exists := fields.raw("parallel_tool_calls"); exists {
+			return body
+		}
+		return fields.with(rawJSONFieldValue{"parallel_tool_calls", "true"})
+	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
 		return body
@@ -3651,6 +3664,14 @@ func injectParallelToolCalls(body []byte) []byte {
 }
 
 func enforceParallelToolCallsFalse(body []byte) []byte {
+	if fields, ok := scanUniqueRawJSONFields(body); ok {
+		current, exists := fields.raw("parallel_tool_calls")
+		tools, _ := fields.raw("tools")
+		if !exists && !nonEmptyJSONArray(tools) || string(current) == "false" {
+			return body
+		}
+		return fields.with(rawJSONFieldValue{"parallel_tool_calls", "false"})
+	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
 		return body
@@ -3702,6 +3723,12 @@ func openAIToolChoiceIsNone(raw json.RawMessage) bool {
 }
 
 func injectForceStream(body []byte) []byte {
+	if fields, ok := scanUniqueRawJSONFields(body); ok {
+		return fields.with(
+			rawJSONFieldValue{"stream", "true"},
+			rawJSONFieldValue{"stream_options", `{"include_usage":true}`},
+		)
+	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
 		return body
@@ -3716,6 +3743,12 @@ func injectForceStream(body []byte) []byte {
 }
 
 func ensureStreamUsage(body []byte) ([]byte, bool) {
+	if fields, ok := scanUniqueRawJSONFields(body); ok {
+		if _, exists := fields.raw("stream_options"); exists {
+			return body, false
+		}
+		return fields.with(rawJSONFieldValue{"stream_options", `{"include_usage":true}`}), true
+	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
 		return body, false

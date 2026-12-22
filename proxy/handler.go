@@ -27,6 +27,7 @@ import (
 
 const (
 	maxRequestBodySize                = 10 << 20
+	maxRequestBodyPreallocation       = 8 << 20
 	maxLargeRequestBodySize           = 64 << 20
 	upstreamTimeout                   = 5 * time.Minute
 	streamingUpstreamTimeout          = 60 * time.Minute
@@ -2268,9 +2269,11 @@ func releaseSmallRequestBodyBuffer(buffer *[]byte) {
 
 func readBodyWithLimit(r *http.Request, limit int64) ([]byte, error) {
 	var reader io.Reader = r.Body
+	compressed := false
 
 	switch strings.ToLower(r.Header.Get("Content-Encoding")) {
 	case "gzip":
+		compressed = true
 		gr, err := gzip.NewReader(r.Body)
 		if err != nil {
 			return nil, &requestBodyError{
@@ -2281,6 +2284,7 @@ func readBodyWithLimit(r *http.Request, limit int64) ([]byte, error) {
 		defer func() { _ = gr.Close() }()
 		reader = gr
 	case "zstd":
+		compressed = true
 		zr, err := zstd.NewReader(r.Body)
 		if err != nil {
 			return nil, &requestBodyError{
@@ -2292,20 +2296,24 @@ func readBodyWithLimit(r *http.Request, limit int64) ([]byte, error) {
 		reader = zr
 	}
 
-	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	var buffer bytes.Buffer
+	if !compressed && r.ContentLength > 0 && r.ContentLength <= limit {
+		buffer.Grow(int(min(r.ContentLength+bytes.MinRead, maxRequestBodyPreallocation)))
+	}
+	_, err := buffer.ReadFrom(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return nil, &requestBodyError{
 			statusCode: http.StatusBadRequest,
 			err:        err,
 		}
 	}
-	if int64(len(body)) > limit {
+	if int64(buffer.Len()) > limit {
 		return nil, &requestBodyError{
 			statusCode: http.StatusRequestEntityTooLarge,
 			err:        fmt.Errorf("request body too large (max %d bytes)", limit),
 		}
 	}
-	return body, nil
+	return buffer.Bytes(), nil
 }
 
 func readBodyStatusCode(err error) int {

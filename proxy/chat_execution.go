@@ -143,7 +143,7 @@ func rawJSONFieldsExactOrFold(object map[string]json.RawMessage, name string) []
 }
 
 func chatRequestContainsResponsesReplayID(body []byte) bool {
-	if !bytes.Contains(body, []byte(responsesChatReplayCallIDPrefix)) && !bytes.Contains(body, []byte(`\u`)) {
+	if !rawJSONMayContain(body, responsesChatReplayCallIDPrefix) {
 		return false
 	}
 
