@@ -660,6 +660,9 @@ func validateProviderShellWithoutSecrets(cfg ProviderConfig, kind providerType, 
 	if kind != providerTypeTypeSafeCompatible && strings.TrimSpace(cfg.SystemOnePath) != "" {
 		return configPathError(path+".systemone_path", "is only supported for typesafe-compatible providers")
 	}
+	if _, err := configuredProviderRequestCompression(kind, cfg.RequestCompression); err != nil {
+		return configPathError(path+".request_compression", "%v", err)
+	}
 	if kind == providerTypeTypeSafeCompatible {
 		if cfg.Default {
 			return configPathError(path+".default", "typesafe-compatible providers are internal classifiers and cannot be the default provider")
@@ -1314,7 +1317,7 @@ var providerConfigFields = configFieldSet(
 	"id", "type", "default", "include_models", "exclude_models", "base_url", "auth_mode",
 	"api_key", "api_key_env", "api_version", "token_scope", "auth_type", "auth_header",
 	"auth_prefix", "extra_headers", "chat_completions_path", "responses_path", "messages_path",
-	"models_path", "systemone_path", "model_discovery", "trust_domain", "classifier_no_store_supported", "hosted_tools", "headers", "models",
+	"models_path", "systemone_path", "model_discovery", "trust_domain", "classifier_no_store_supported", "hosted_tools", "request_compression", "headers", "models",
 )
 
 var providerModelConfigFields = configFieldSet(

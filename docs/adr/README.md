@@ -22,3 +22,4 @@ Use ADRs for non-obvious reasons, rejected alternatives, and consequences. Keep 
 | [0016](0016-desktop-and-server-lifecycle.md) | Give blocking platform interactions explicit lifetimes |
 | [0017](0017-reproducible-smoke-gates.md) | Separate deterministic CI from credentialed provider smokes |
 | [0018](0018-bounded-diagnostics-and-optimizers.md) | Bound diagnostic and optimizer access to request data |
+| [0019](0019-opt-in-request-compression.md) | Compress upstream requests only where configured |

@@ -105,6 +105,7 @@ type ProviderConfig struct {
 	TrustDomain                string                      `json:"trust_domain,omitempty" yaml:"trust_domain,omitempty"`
 	ClassifierNoStoreSupported *bool                       `json:"classifier_no_store_supported,omitempty" yaml:"classifier_no_store_supported,omitempty"`
 	HostedTools                []string                    `json:"hosted_tools,omitempty" yaml:"hosted_tools,omitempty"`
+	RequestCompression         string                      `json:"request_compression,omitempty" yaml:"request_compression,omitempty"`
 	Headers                    CopilotHeaderProfilesConfig `json:"headers,omitempty" yaml:"headers,omitempty"`
 	Models                     []ProviderModelConfig       `json:"models,omitempty" yaml:"models,omitempty"`
 
@@ -149,6 +150,7 @@ type providerRuntime struct {
 	trustDomain                string
 	classifierNoStoreSupported *bool
 	hostedTools                map[string]bool
+	requestCompression         providerRequestCompression
 	includeModels              map[string]struct{}
 	excludeModels              map[string]struct{}
 	hiddenModels               map[string]struct{}
@@ -1309,6 +1311,11 @@ func buildProviderRuntimeForProvidersConfig(cfg ProviderConfig, defaultCopilotUR
 		return nil, fmt.Errorf("provider %q: systemone_path is only supported for typesafe-compatible providers", id)
 	}
 
+	requestCompression, err := configuredProviderRequestCompression(kind, cfg.RequestCompression)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q: %w", id, err)
+	}
+
 	runtime := &providerRuntime{
 		id:                         id,
 		kind:                       kind,
@@ -1318,6 +1325,7 @@ func buildProviderRuntimeForProvidersConfig(cfg ProviderConfig, defaultCopilotUR
 		trustDomain:                strings.TrimSpace(cfg.TrustDomain),
 		classifierNoStoreSupported: cloneBoolPtr(cfg.ClassifierNoStoreSupported),
 		hostedTools:                providerHostedToolSet(cfg.HostedTools),
+		requestCompression:         requestCompression,
 		includeModels:              make(map[string]struct{}, len(cfg.IncludeModels)),
 		excludeModels:              make(map[string]struct{}, len(cfg.ExcludeModels)),
 		hiddenModels:               make(map[string]struct{}),
@@ -2841,9 +2849,17 @@ func (h *ProxyHandler) newProviderJSONInferenceRequest(ctx context.Context, prov
 			logger.F("moved", moved),
 		)
 	}
-	req, err := h.newProviderJSONRequestWithTemplateHeaders(ctx, provider, method, path, body, extraHeaders, extraQuery, true, owners...)
+	wireBody, compressed, err := provider.requestCompression.compress(body)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q compress request: %w", provider.id, err)
+	}
+	req, err := h.newProviderJSONRequestWithTemplateHeaders(ctx, provider, method, path, wireBody, extraHeaders, extraQuery, true, owners...)
 	if err == nil && req != nil {
 		req.GetBody = nil
+		if compressed {
+			req.Header = shallowCloneHeader(req.Header)
+			req.Header.Set("Content-Encoding", string(provider.requestCompression))
+		}
 		client := h.client
 		if client == nil {
 			client = http.DefaultClient
