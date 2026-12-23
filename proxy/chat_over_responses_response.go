@@ -449,10 +449,10 @@ func responsesChatFailedExecutionError(failure *struct {
 }
 
 func responsesChatErrorTypeForCode(code string) string {
+	if status, errType, ok := classifyResponsesErrorCode(code); ok && status == http.StatusTooManyRequests {
+		return errType
+	}
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "too_many_requests", "rate_limit_exceeded", "rate_limit_error",
-		"user_model_rate_limited", "user_global_rate_limited", "user_weekly_rate_limited", "integration_rate_limited":
-		return "rate_limit_error"
 	case "invalid_prompt", "bio_policy", "invalid_image", "invalid_image_format", "invalid_base64_image", "invalid_image_url",
 		"image_too_large", "image_too_small", "image_parse_error", "image_content_policy_violation", "invalid_image_mode",
 		"image_file_too_large", "unsupported_image_media_type", "empty_image_file", "failed_to_download_image", "image_file_not_found":
@@ -463,16 +463,12 @@ func responsesChatErrorTypeForCode(code string) string {
 }
 
 func responsesChatFailureStatus(errorType, code string) int {
+	if status, _, ok := classifyResponsesErrorCode(code); ok {
+		return status
+	}
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "too_many_requests", "rate_limit_exceeded", "rate_limit_error",
-		"user_model_rate_limited", "user_global_rate_limited", "user_weekly_rate_limited", "integration_rate_limited":
-		return http.StatusTooManyRequests
-	case "model_overloaded", "engine_overloaded", "overloaded_error", "service_unavailable":
-		return http.StatusServiceUnavailable
-	case "timeout", "gateway_timeout", "vector_store_timeout":
+	case "vector_store_timeout":
 		return http.StatusGatewayTimeout
-	case "bad_gateway":
-		return http.StatusBadGateway
 	case "invalid_prompt", "bio_policy", "invalid_image", "invalid_image_format", "invalid_base64_image", "invalid_image_url",
 		"image_too_large", "image_too_small", "image_parse_error", "image_content_policy_violation", "invalid_image_mode",
 		"image_file_too_large", "unsupported_image_media_type", "empty_image_file", "failed_to_download_image", "image_file_not_found":

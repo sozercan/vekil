@@ -204,6 +204,7 @@ func consumeChatStreamEvents(stream *chatStreamEventStream, onChunk func(models.
 
 type chatStreamEventCallbacks struct {
 	DropUsage        bool
+	SanitizeErrors   bool
 	OnUsage          func(*models.OpenAIUsage)
 	OnCopilotUsage   func(json.RawMessage)
 	OnFinal          func(*models.OpenAIResponse)
@@ -215,6 +216,15 @@ func selectChatStreamEventCallbacks(callbacks []chatStreamEventCallbacks) chatSt
 		return chatStreamEventCallbacks{}
 	}
 	return callbacks[0]
+}
+
+func (callbacks chatStreamEventCallbacks) clientError(streamErr *chatStreamError) *chatStreamError {
+	if !callbacks.SanitizeErrors {
+		return streamErr
+	}
+	status := chatStreamErrorStatus(streamErr)
+	message, errType, code := policyChatUpstreamErrorDetails(status)
+	return &chatStreamError{StatusCode: status, Type: errType, Code: code, Message: message}
 }
 
 func addChatStreamChunkForToolCapture(aggregator *openAIResponseAggregator, chunk models.OpenAIStreamChunk) {
@@ -273,7 +283,7 @@ func streamChatEventsToOpenAI(w http.ResponseWriter, stream *chatStreamEventStre
 	if err != nil {
 		var streamErr *chatStreamError
 		if errors.As(err, &streamErr) {
-			if writeErr := writeOpenAIChatSSEError(w, streamErr); writeErr != nil {
+			if writeErr := writeOpenAIChatSSEError(w, callbacks.clientError(streamErr)); writeErr != nil {
 				return errors.Join(streamErr, writeErr)
 			}
 		}
@@ -405,7 +415,8 @@ func streamChatEventsToAnthropic(
 	if err != nil {
 		var streamErr *chatStreamError
 		if errors.As(err, &streamErr) {
-			if !state.emitTypedError(mapAnthropicUpstreamStatus(chatStreamErrorStatus(streamErr)), chatStreamErrorMessage(streamErr)) {
+			clientErr := callbacks.clientError(streamErr)
+			if !state.emitTypedError(mapAnthropicUpstreamStatus(chatStreamErrorStatus(clientErr)), chatStreamErrorMessage(clientErr)) {
 				return errors.Join(streamErr, errChatStreamClientWriteFailed)
 			}
 		}

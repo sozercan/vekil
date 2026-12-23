@@ -3480,10 +3480,17 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 		return filterProviderModels(provider, discovered)
 	}
 
+	discoveredIDs := make(map[string]struct{}, len(discovered))
+	for _, model := range discovered {
+		discoveredIDs[model.publicID] = struct{}{}
+	}
 	merged := make([]providerModel, 0, len(discovered))
 	for _, model := range discovered {
-		configs := staticConfigsForDiscoveredProviderModel(provider, model)
+		configs := staticConfigsForDiscoveredProviderModel(provider, model, discoveredIDs)
 		if len(configs) == 0 {
+			if _, reserved := provider.staticConfigs[model.publicID]; reserved {
+				continue
+			}
 			merged = append(merged, model)
 			continue
 		}
@@ -3506,7 +3513,7 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 	return filterProviderModels(provider, merged)
 }
 
-func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model providerModel) []ProviderModelConfig {
+func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model providerModel, discoveredIDs map[string]struct{}) []ProviderModelConfig {
 	if provider == nil || len(provider.staticOrder) == 0 {
 		return nil
 	}
@@ -3517,7 +3524,13 @@ func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model pr
 		if !ok {
 			continue
 		}
-		if publicID == model.publicID || strings.TrimSpace(cfg.Deployment) == model.publicID {
+		upstreamID := publicID
+		if deployment := strings.TrimSpace(cfg.Deployment); deployment != "" {
+			if _, listed := discoveredIDs[deployment]; listed {
+				upstreamID = deployment
+			}
+		}
+		if upstreamID == model.publicID {
 			configs = append(configs, cfg)
 		}
 	}

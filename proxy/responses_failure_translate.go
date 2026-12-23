@@ -1729,7 +1729,7 @@ func classifyResponsesErrorCode(code string) (int, string, bool) {
 	case "429", "too_many_requests", "rate_limit_exceeded", "rate_limit_error", "quota_exceeded",
 		"user_model_rate_limited", "user_global_rate_limited", "user_weekly_rate_limited", "integration_rate_limited":
 		return http.StatusTooManyRequests, "rate_limit_error", true
-	case "503", "model_overloaded", "engine_overloaded", "overloaded_error", "service_unavailable":
+	case "503", "model_overloaded", "engine_overloaded", "server_overloaded", "overloaded_error", "service_unavailable":
 		return http.StatusServiceUnavailable, "server_error", true
 	case "502", "bad_gateway":
 		return http.StatusBadGateway, "server_error", true

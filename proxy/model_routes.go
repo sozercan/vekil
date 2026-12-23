@@ -42,6 +42,7 @@ type targetBinding struct {
 	legacyOwner       providerModel
 	preferResponses   bool
 	vendor            string
+	maxPromptImages   int
 }
 
 type routePolicy struct {
@@ -283,7 +284,7 @@ func (r *modelRouteRegistry) replaceLegacyProvider(provider *providerRuntime, mo
 		next.legacyOrder = append(next.legacyOrder, cloned...)
 	}
 
-	applyCopilotResponsesPreferences(next, provider.id, models)
+	applyCopilotTargetMetadata(next, provider.id, models)
 	compiled, err := compileLegacyProviderRoutes(provider, filterHiddenProviderModels(provider, models))
 	if err != nil {
 		return err
@@ -310,7 +311,7 @@ func (r *modelRouteRegistry) addLegacyProvider(provider *providerRuntime, models
 	}
 
 	next := cloneRouteRegistrySnapshot(current, len(models))
-	applyCopilotResponsesPreferences(next, provider.id, models)
+	applyCopilotTargetMetadata(next, provider.id, models)
 	compiled, err := compileLegacyProviderRoutes(provider, filterHiddenProviderModels(provider, models))
 	if err != nil {
 		return err
@@ -324,7 +325,7 @@ func (r *modelRouteRegistry) addLegacyProvider(provider *providerRuntime, models
 	return nil
 }
 
-func applyCopilotResponsesPreferences(next *modelRouteRegistrySnapshot, providerID string, catalog []providerModel) {
+func applyCopilotTargetMetadata(next *modelRouteRegistrySnapshot, providerID string, catalog []providerModel) {
 	models := make(map[string]providerModel, len(catalog))
 	for _, model := range catalog {
 		if !model.disabled {
@@ -351,6 +352,10 @@ func applyCopilotResponsesPreferences(next *modelRouteRegistrySnapshot, provider
 			}
 			if target.vendor != model.vendor {
 				updated.targets[i].vendor = model.vendor
+				changed = true
+			}
+			if target.maxPromptImages != model.maxPromptImages {
+				updated.targets[i].maxPromptImages = model.maxPromptImages
 				changed = true
 			}
 		}
@@ -625,6 +630,7 @@ func providerModelFromRouteTarget(route *modelRoute, target targetBinding) provi
 		useMaxCompletionTokens: target.wirePolicy.useMaxCompletionTokens,
 		preferResponses:        target.preferResponses,
 		vendor:                 target.vendor,
+		maxPromptImages:        target.maxPromptImages,
 		raw:                    append(json.RawMessage(nil), route.public.raw...),
 	}
 	if target.provider != nil {
@@ -643,7 +649,7 @@ func (r *modelRouteRegistry) replaceLegacyProviders(providers map[string]*provid
 	}
 	next := cloneRouteRegistrySnapshot(current, 0)
 	for providerID, catalog := range catalogs {
-		applyCopilotResponsesPreferences(next, providerID, catalog)
+		applyCopilotTargetMetadata(next, providerID, catalog)
 	}
 	next.legacyOrder = nil
 	next.legacyByProvider = make(map[string][]*modelRoute, len(current.legacyByProvider)+len(replacements))

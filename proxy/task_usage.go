@@ -169,7 +169,6 @@ func (s *taskInferenceSend) finishResponse(resp *http.Response, sendErr error) {
 	state.observer.usageOnly = true
 	state.observer.chatPassthrough, _ = req.Context().Value(directChatPassthroughKey{}).(bool)
 	state.observer.captureCopilotUsage = true
-	state.observer.acceptIncompleteResponses = true
 	state.observer.requireResponsesTerminal = true
 	state.observer.requireMessageStop = true
 	if !state.observer.streaming && state.observer.envelope != nil {

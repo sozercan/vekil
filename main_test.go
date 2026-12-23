@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sozercan/vekil/auth"
+	"github.com/sozercan/vekil/launch"
 	"github.com/sozercan/vekil/logger"
 	"github.com/sozercan/vekil/proxy"
 	"github.com/sozercan/vekil/server"
@@ -1450,6 +1451,32 @@ func TestLaunchUsesCopilotForDirectPolicyModel(t *testing.T) {
 	}
 	if !launchUsesCopilot(cfg, "semantic", srv) {
 		t.Fatal("direct Copilot policy launch did not request startup authentication")
+	}
+}
+
+func TestResolveLaunchDryRunPolicyModelMatchesPublishedLimits(t *testing.T) {
+	parallel, light, power := true, int64(64000), int64(128000)
+	cfg := proxy.ProvidersConfig{
+		SchemaVersion: proxy.ProvidersConfigSchemaVersion2,
+		Providers:     []proxy.ProviderConfig{{ID: "copilot", Type: "copilot", TrustDomain: "github-copilot"}},
+		ModelRoutes: []proxy.ModelRouteConfig{
+			{ID: "light", Exposure: "internal", Endpoints: []string{"/responses"}, ParallelToolCalls: &parallel, ContextWindow: &light, Targets: []proxy.ModelRouteTargetConfig{{ID: "light", Provider: "copilot", UpstreamModel: "gpt-5.6-luna"}}},
+			{ID: "power", Exposure: "internal", Endpoints: []string{"/responses"}, ParallelToolCalls: &parallel, ContextWindow: &power, Targets: []proxy.ModelRouteTargetConfig{{ID: "power", Provider: "copilot", UpstreamModel: "gpt-5.6-sol"}}},
+			{ID: "classifier", Exposure: "internal", InternalPurpose: "policy_classifier", Endpoints: []string{"/responses"}, Targets: []proxy.ModelRouteTargetConfig{{ID: "classifier", Provider: "copilot", UpstreamModel: "gpt-5.6-sol"}}},
+		},
+		PolicyProfiles: []proxy.PolicyProfileConfig{{
+			ID: "policy", PublicID: "semantic", Mode: "enforce", Lightweight: proxy.PolicyTierConfig{Route: "light"}, Powerful: proxy.PolicyTierConfig{Route: "power"},
+			Classifier: proxy.PolicyClassifierConfig{Route: "classifier"},
+			DataPolicy: proxy.PolicyDataPolicyConfig{ContentForwardingAcknowledged: true, AllowProviderRetention: true},
+		}},
+	}
+	model, found, err := resolveLaunchDryRunModelInfo(cfg, "semantic")
+	if err != nil || !found {
+		t.Fatalf("resolve policy model: found=%v err=%v", found, err)
+	}
+	if model.OwnedBy != launch.PolicyModelOwner || model.Name != "semantic" ||
+		model.Capabilities.Limits.MaxContextWindowTokens != light || !model.Capabilities.Supports.ParallelToolCalls {
+		t.Fatalf("model = %+v, want the policy's published limits", model)
 	}
 }
 

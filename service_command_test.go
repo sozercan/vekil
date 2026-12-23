@@ -210,6 +210,60 @@ func TestServiceInstallPreservesEnvFileOnUpdate(t *testing.T) {
 	}
 }
 
+func TestServiceInstallValidatesEnvFileSettings(t *testing.T) {
+	writeEnv := func(t *testing.T, env *fakeServiceEnv, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(env.envFilePath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(env.envFilePath(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("uses file values", func(t *testing.T) {
+		t.Setenv("PROVIDERS_CONFIG", "/shell/ignored.yaml")
+		env := newFakeServiceEnv(t, "linux")
+		writeEnv(t, env, "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nTOKEN_DIR=/var/vekil/tokens\n")
+		gotTokenDir := ""
+		env.deps.loadProvidersConfig = func(source string) (proxy.ProvidersConfig, error) {
+			env.gotSource = source
+			return proxy.ProvidersConfig{Providers: []proxy.ProviderConfig{{ID: "copilot", Type: "copilot"}}}, nil
+		}
+		env.deps.authStatus = func(tokenDir string) (auth.AuthStatus, error) {
+			gotTokenDir = tokenDir
+			return env.status, nil
+		}
+		if code := runServiceWithDeps([]string{"install"}, env.deps); code != 0 {
+			t.Fatalf("exit = %d, stderr = %s", code, env.stderr)
+		}
+		if env.gotSource != "/etc/vekil/providers.yaml" || gotTokenDir != "/var/vekil/tokens" {
+			t.Fatalf("validated providers=%q tokens=%q", env.gotSource, gotTokenDir)
+		}
+	})
+	t.Run("flags win", func(t *testing.T) {
+		env := newFakeServiceEnv(t, "linux")
+		writeEnv(t, env, "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nPOLICY_ROUTING_MODE=bogus\n")
+		if code := runServiceWithDeps([]string{"install", "--providers-config", "/flag.yaml", "--policy-routing", "off"}, env.deps); code != 0 {
+			t.Fatalf("exit = %d, stderr = %s", code, env.stderr)
+		}
+		if env.gotSource != "/flag.yaml" {
+			t.Fatalf("validated providers=%q", env.gotSource)
+		}
+	})
+	for _, setting := range []string{"POLICY_ROUTING_MODE=bogus", "STATE_BINDINGS_MODE=bogus"} {
+		t.Run("rejects "+setting, func(t *testing.T) {
+			env := newFakeServiceEnv(t, "linux")
+			writeEnv(t, env, setting+"\n")
+			if code := runServiceWithDeps([]string{"install"}, env.deps); code != 2 {
+				t.Fatalf("exit = %d, want 2; stderr = %s", code, env.stderr)
+			}
+			if _, err := os.Stat(env.unitPath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unit written despite invalid setting: %v", err)
+			}
+		})
+	}
+}
+
 func TestServiceInstallExplicitFiles(t *testing.T) {
 	env := newFakeServiceEnv(t, "darwin")
 	dir := t.TempDir()

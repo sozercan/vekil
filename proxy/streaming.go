@@ -1714,7 +1714,7 @@ func streamOpenAIToAnthropicWithLifecycle(
 			if onError != nil && !state.clientWriteFailed {
 				onError(streamErr.httpStatus())
 			}
-			state.emitError(streamErr.Error())
+			state.emitTypedError(mapAnthropicUpstreamStatus(streamErr.httpStatus()), streamErr.Error())
 			return
 		}
 		if handleLifecycleCancellation() {
@@ -2174,7 +2174,7 @@ func (a *openAIResponseAggregator) addChunk(chunk models.OpenAIStreamChunk) {
 
 func (a *openAIResponseAggregator) addUsage(usage *models.OpenAIUsage, copilot json.RawMessage) {
 	if usage != nil {
-		a.response.Usage = usage
+		a.response.Usage = mergeStreamedOpenAIUsage(a.response.Usage, usage)
 	}
 	if !rawJSONIsNullOrEmpty(copilot) {
 		a.response.CopilotUsage = bytes.Clone(copilot)

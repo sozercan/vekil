@@ -117,17 +117,8 @@ func (e *openAIStreamError) httpStatus() int {
 	if e == nil {
 		return http.StatusBadGateway
 	}
-	switch strings.ToLower(strings.TrimSpace(e.Code)) {
-	case "too_many_requests", "rate_limit_exceeded", "rate_limit_error":
-		return http.StatusTooManyRequests
-	case "user_model_rate_limited", "user_global_rate_limited", "user_weekly_rate_limited", "integration_rate_limited":
-		return http.StatusTooManyRequests
-	case "model_overloaded", "engine_overloaded", "overloaded_error", "service_unavailable":
-		return http.StatusServiceUnavailable
-	case "gateway_timeout", "timeout":
-		return http.StatusGatewayTimeout
-	case "bad_gateway":
-		return http.StatusBadGateway
+	if status, _, ok := classifyResponsesErrorCode(e.Code); ok {
+		return status
 	}
 	switch strings.ToLower(strings.TrimSpace(e.Type)) {
 	case "rate_limit_error", "rate_limit_exceeded":
@@ -247,6 +238,7 @@ func consumeOpenAIStreamChunks(r io.Reader, onChunk func(models.OpenAIStreamChun
 
 	sawDone := false
 	var streamReadErr error
+	var usage *models.OpenAIUsage
 	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
 		data = strings.TrimSpace(data)
@@ -268,6 +260,10 @@ func consumeOpenAIStreamChunks(r io.Reader, onChunk func(models.OpenAIStreamChun
 			return false
 		}
 
+		if chunk.Usage != nil {
+			usage = mergeStreamedOpenAIUsage(usage, chunk.Usage)
+			chunk.Usage = usage
+		}
 		return onChunk == nil || onChunk(*chunk)
 	}
 

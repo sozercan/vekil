@@ -1,0 +1,154 @@
+package proxy
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func readCompactionOriginTurn(t *testing.T, conn *websocket.Conn) (string, bool) {
+	t.Helper()
+	compacted := false
+	for {
+		frame := mustReadWebSocketJSONSkipMetadata(t, conn, 10*time.Second)
+		switch frame["type"] {
+		case "response.output_item.done":
+			item, _ := frame["item"].(map[string]any)
+			compacted = compacted || item["type"] == "compaction"
+		case "response.completed":
+			response, _ := frame["response"].(map[string]any)
+			id, _ := response["id"].(string)
+			return id, compacted
+		case "error", "response.failed":
+			t.Fatalf("websocket turn failed: %v", frame)
+		}
+	}
+}
+
+func TestResponsesWebSocketCompactionTriggerIsNotProviderState(t *testing.T) {
+	for _, mode := range []string{"durable", "memory"} {
+		t.Run(mode, func(t *testing.T) {
+			var turns atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), "compaction_trigger") {
+					t.Error("compaction_trigger reached the upstream")
+				}
+				if !strings.Contains(string(body), `"stream":true`) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":"resp-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"short summary"}]}]}`)
+					return
+				}
+				turns.Add(1)
+				if !strings.Contains(string(body), "short summary") {
+					t.Errorf("continuation lost the checkpoint: %s", body)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, responsesRouteSSE("response.completed", `{"type":"response.completed","response":{"id":"resp-next","status":"completed","output":[]}}`))
+			}))
+			defer upstream.Close()
+			store, _ := newDurableStoreFixture(t, 32)
+			if mode == "memory" {
+				closeDurableStoreFixture(t, store)
+				var err error
+				if store, err = newStateBindingStore(stateBindingStoreConfig{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, _ := durableWireHandler(t, store, explicitRouteTestProvider("issuer", upstream.URL, "fixture-key"))
+			h.responsesWS = ResponsesWebSocketConfig{Enabled: true}
+			conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
+			defer func() { _ = conn.Close() }()
+
+			if err := conn.WriteJSON(map[string]any{"type": "response.create", "model": "public-model", "input": []any{
+				map[string]string{"role": "user", "content": "fixture"}, map[string]string{"type": "compaction_trigger"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			id, compacted := readCompactionOriginTurn(t, conn)
+			if !compacted || !strings.HasPrefix(id, syntheticCompactionResponseIDPrefix) {
+				t.Fatalf("response id=%q compacted=%v, want a proxy checkpoint", id, compacted)
+			}
+			if got := store.lookup(stateBindingTypeResponseID, id); got.outcome != stateBindingLookupUnknown {
+				t.Fatalf("proxy response id was bound as provider state: %+v", got)
+			}
+
+			if err := conn.WriteJSON(map[string]any{"type": "response.create", "model": "public-model", "previous_response_id": id, "input": []any{
+				map[string]string{"role": "user", "content": "continue"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if next, _ := readCompactionOriginTurn(t, conn); next != "resp-next" || turns.Load() != 1 {
+				t.Fatalf("continuation id=%q turns=%d", next, turns.Load())
+			}
+		})
+	}
+}
+
+func TestConversationMigrationWebSocketCompactionTriggerUsesShim(t *testing.T) {
+	transport := routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+		}
+		body, _ := io.ReadAll(req.Body)
+		if strings.Contains(string(body), "compaction_trigger") {
+			t.Error("compaction_trigger reached the upstream")
+		}
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		return conversationResponse(t, req, "resp-summary", conversationText("short summary")), nil
+	})
+	h, _ := newConversationAPIHandler(t, transport, nil)
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), http.Header{"Session_id": {"ws-compact"}})
+	defer func() { _ = conn.Close() }()
+	if err := conn.WriteJSON(map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{
+		map[string]any{"role": "user", "content": "fixture"}, map[string]any{"type": "compaction_trigger"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if id, compacted := readCompactionOriginTurn(t, conn); !compacted || !strings.HasPrefix(id, syntheticCompactionResponseIDPrefix) {
+		t.Fatalf("response id=%q compacted=%v, want a proxy checkpoint", id, compacted)
+	}
+}
+
+func TestResponsesWebSocketAutoCompactionKeepsCopilotRequestMetadata(t *testing.T) {
+	compactionHeaders := make(chan http.Header, 1)
+	h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"stream":true`) {
+			select {
+			case compactionHeaders <- r.Header.Clone():
+			default:
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resp-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}]}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, responsesRouteSSE("response.completed", `{"type":"response.completed","response":{"id":"resp-1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}}`))
+	})
+	h.responsesWS = ResponsesWebSocketConfig{Enabled: true, AutoCompactMaxItems: 2, AutoCompactMaxBytes: 1 << 20, AutoCompactKeepTail: 1}
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), http.Header{"X-Initiator": {"agent"}, "X-Interaction-Id": {"interaction-1"}})
+	defer func() { _ = conn.Close() }()
+	request := newResponsesWebSocketCreateRequest([]any{
+		map[string]string{"type": "message", "role": "user", "content": "one"},
+		map[string]string{"type": "message", "role": "user", "content": "two"},
+	})
+	if err := conn.WriteJSON(request); err != nil {
+		t.Fatal(err)
+	}
+	readCompactionOriginTurn(t, conn)
+	select {
+	case headers := <-compactionHeaders:
+		if headers.Get("X-Initiator") != "agent" || headers.Get("X-Interaction-Id") != "interaction-1" {
+			t.Fatalf("auto-compaction headers = %v, want the turn's request metadata", headers)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("auto-compaction was not sent")
+	}
+}

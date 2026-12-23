@@ -419,23 +419,13 @@ func resolveLaunchDryRunModelInfo(cfg proxy.ProvidersConfig, modelID string) (la
 		return launchModelInfoFromProviderConfig(configuredModel), found, err
 	}
 
-	modelID = strings.TrimSpace(modelID)
-	for _, profile := range cfg.PolicyProfiles {
-		if strings.TrimSpace(profile.PublicID) != modelID {
-			continue
-		}
-		name := strings.TrimSpace(profile.Name)
-		if name == "" {
-			name = modelID
-		}
-		return launch.ModelInfo{
-			ID:                 modelID,
-			Name:               name,
-			OwnedBy:            launch.PolicyModelOwner,
-			SupportedEndpoints: []string{"/chat/completions"},
-		}, true, nil
+	policyModel, found, err := proxy.ResolveStaticPolicyModel(cfg, modelID)
+	if err != nil || !found {
+		return launch.ModelInfo{}, false, err
 	}
-	return launch.ModelInfo{}, false, nil
+	model := launchModelInfoFromProviderConfig(policyModel)
+	model.OwnedBy = launch.PolicyModelOwner
+	return model, true, nil
 }
 
 func launchModelInfoFromProviderConfig(cfg proxy.ProviderModelConfig) launch.ModelInfo {

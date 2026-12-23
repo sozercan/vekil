@@ -12447,7 +12447,7 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 			t.Fatalf("expected /models lookup, got %s", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"medium"}],"supports_parallel_tool_calls":true,"context_window":272000,"max_context_window":1000000,"auto_compact_token_limit":244800,"effective_context_window_percent":90,"input_modalities":["text","image"],"priority":0}]}`))
+		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"medium"},{"effort":"high"}],"supports_parallel_tool_calls":true,"context_window":272000,"max_context_window":1000000,"auto_compact_token_limit":244800,"effective_context_window_percent":90,"input_modalities":["text","image"],"priority":3,"default_reasoning_level":"high","support_verbosity":true,"base_instructions":"Codex instructions"}]}`))
 	}))
 	defer codexServer.Close()
 
@@ -12494,6 +12494,10 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 			MaxContextWindow              *int64 `json:"max_context_window,omitempty"`
 			AutoCompactTokenLimit         *int64 `json:"auto_compact_token_limit,omitempty"`
 			EffectiveContextWindowPercent int64  `json:"effective_context_window_percent"`
+			Priority                      int    `json:"priority"`
+			DefaultReasoningLevel         string `json:"default_reasoning_level"`
+			SupportVerbosity              bool   `json:"support_verbosity"`
+			BaseInstructions              string `json:"base_instructions"`
 		} `json:"models"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -12517,6 +12521,9 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 	}
 	if model.EffectiveContextWindowPercent != 90 {
 		t.Fatalf("effective_context_window_percent = %d, want 90", model.EffectiveContextWindowPercent)
+	}
+	if model.Priority != 3 || model.DefaultReasoningLevel != "high" || !model.SupportVerbosity || model.BaseInstructions != "Codex instructions" {
+		t.Fatalf("Codex metadata = %+v, want the provider's values", model)
 	}
 }
 
@@ -14823,6 +14830,48 @@ func TestStripUnsupportedResponsesRequestFields_RemovesSamplingForCodexOnly(t *t
 	}
 	if string(rewritten) != string(body) {
 		t.Fatalf("copilot body changed: got %s want %s", rewritten, body)
+	}
+}
+
+func TestStripUnsupportedResponsesRequestFields_CoversAdditionalToolsAndAllowedTools(t *testing.T) {
+	const function = `{"type":"function","name":"lookup"}`
+	const image = `{"type":"image_generation"}`
+	const user = `{"role":"user","content":"hi"}`
+	for _, tc := range []struct{ name, body, want string }{
+		{
+			"mixed catalogs",
+			`{"input":[{"type":"additional_tools","tools":[` + image + `,` + function + `]},` + user + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + image + `,` + function + `]}}`,
+			`{"input":[{"type":"additional_tools","tools":[` + function + `]},` + user + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + function + `]}}`,
+		},
+		{
+			"choice still backed by additional tools",
+			`{"tools":[` + image + `],"input":[{"type":"additional_tools","tools":[` + function + `]}],"tool_choice":"required"}`,
+			`{"tools":[],"input":[{"type":"additional_tools","tools":[` + function + `]}],"tool_choice":"required"}`,
+		},
+		{
+			"only unsupported tools",
+			`{"input":[{"type":"additional_tools","tools":[` + image + `]},` + user + `],"tool_choice":"required"}`,
+			`{"input":[` + user + `]}`,
+		},
+		{
+			"supported tools only",
+			`{"input":[{"type":"additional_tools","tools":[` + function + `]},{"type":"image_generation_call","id":"ig"}]}`,
+			`{"input":[{"type":"additional_tools","tools":[` + function + `]},{"type":"image_generation_call","id":"ig"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := stripUnsupportedResponsesRequestFields([]byte(tc.body), &providerRuntime{kind: providerTypeCopilot})
+			var gotValue, wantValue any
+			if err := json.Unmarshal(got, &gotValue); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.want), &wantValue); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotValue, wantValue) {
+				t.Fatalf("body = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 

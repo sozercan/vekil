@@ -87,3 +87,19 @@ policy_profiles:
 		t.Fatalf("classifier calls = %d, want one preflight", classifierCalls.Load())
 	}
 }
+
+func TestValidateProvidersConfigFileLiveAppliesHandlerOptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "providers.yaml")
+	if err := os.WriteFile(path, []byte("providers:\n  - id: copilot\n    type: copilot\n    default: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKEN_DIR", t.TempDir())
+	var got CopilotHeaderConfig
+	want := CopilotHeaderConfig{IntegrationID: "custom-integration"}
+	if err := ValidateProvidersConfigFileLive(t.Context(), path, WithCopilotHeaderConfig(want), func(h *ProxyHandler) { got = h.copilotHeaders }); err != nil {
+		t.Fatal(err)
+	}
+	if got.IntegrationID != want.IntegrationID {
+		t.Fatalf("integration ID = %q, want %q", got.IntegrationID, want.IntegrationID)
+	}
+}

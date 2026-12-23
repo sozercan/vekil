@@ -56,6 +56,10 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 		turn.toolContexts, turn.toolScope = s.toolContexts, s.toolScope
 	}
 	body = h.rewriteResponsesRequestBodyWithToolOptimizersForModel(ctx, body, request.Model, "responses/websocket", true, s.toolContexts, s.toolScope)
+	if compactionResp, handled, _, err := h.maybeBuildResponsesCompactionTriggerResponse(ctx, body, headers, true); handled || err != nil {
+		attachResponsesWebSocketOperationID(compactionResp, operation)
+		return compactionResp, err
+	}
 	resp, err := h.postResponsesWithHeadersForModel(ctx, body, headers, request.Model)
 	attachResponsesWebSocketOperationID(resp, operation)
 	return resp, err

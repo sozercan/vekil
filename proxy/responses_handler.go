@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -2623,36 +2624,32 @@ func stripUnsupportedResponsesRequestFields(bodyBytes []byte, provider *provider
 	}
 
 	if len(unsupportedToolTypes) > 0 {
-		rawTools, ok := payload["tools"]
-		if ok {
-			var tools []json.RawMessage
-			if err := json.Unmarshal(rawTools, &tools); err == nil {
-				filteredTools := make([]json.RawMessage, 0, len(tools))
-				strippedToolTypes := make(map[string]struct{})
-				for i, rawTool := range tools {
-					toolType := responsesToolType(rawTool)
-					if _, unsupported := unsupportedToolTypes[toolType]; unsupported {
-						strippedFields = append(strippedFields, fmt.Sprintf("tools[%d]", i))
-						strippedToolTypes[toolType] = struct{}{}
-						continue
-					}
-					filteredTools = append(filteredTools, rawTool)
+		strippedToolTypes := make(map[string]struct{})
+		remainingTools := 0
+		if rawTools, ok := payload["tools"]; ok {
+			rewrittenTools, remaining, stripped := stripUnsupportedResponsesTools(rawTools, "tools", unsupportedToolTypes, strippedToolTypes)
+			remainingTools += remaining
+			if len(stripped) > 0 {
+				payload["tools"] = rewrittenTools
+				strippedFields = append(strippedFields, stripped...)
+			}
+		}
+		if rawInput, ok := payload["input"]; ok && bytes.Contains(bodyBytes, []byte(responsesAdditionalToolsType)) {
+			rewrittenInput, remaining, stripped := stripUnsupportedResponsesAdditionalTools(rawInput, unsupportedToolTypes, strippedToolTypes)
+			remainingTools += remaining
+			if len(stripped) > 0 {
+				payload["input"] = rewrittenInput
+				strippedFields = append(strippedFields, stripped...)
+			}
+		}
+		if rawToolChoice, ok := payload["tool_choice"]; ok && len(strippedToolTypes) > 0 {
+			if rewrittenChoice, stripped := stripUnsupportedResponsesToolChoice(rawToolChoice, remainingTools == 0, strippedToolTypes); stripped {
+				if rewrittenChoice == nil {
+					delete(payload, "tool_choice")
+				} else {
+					payload["tool_choice"] = rewrittenChoice
 				}
-
-				if len(strippedToolTypes) > 0 {
-					rewrittenTools, err := json.Marshal(filteredTools)
-					if err != nil {
-						return bodyBytes, nil
-					}
-					payload["tools"] = rewrittenTools
-
-					if rawToolChoice, ok := payload["tool_choice"]; ok {
-						if _, stripped := stripUnsupportedResponsesToolChoice(rawToolChoice, len(filteredTools) == 0, strippedToolTypes); stripped {
-							delete(payload, "tool_choice")
-							strippedFields = append(strippedFields, "tool_choice")
-						}
-					}
-				}
+				strippedFields = append(strippedFields, "tool_choice")
 			}
 		}
 	}
@@ -2695,6 +2692,9 @@ func responsesRequestNeedsUnsupportedFieldRewrite(bodyBytes []byte, unsupportedT
 	}
 	if !hasUnsupportedToolMarker {
 		return false
+	}
+	if bytes.Contains(bodyBytes, []byte(responsesAdditionalToolsType)) {
+		return true
 	}
 
 	var probe struct {
@@ -2860,8 +2860,100 @@ func stripUnsupportedResponsesToolChoice(rawToolChoice json.RawMessage, noRemain
 	if _, unsupported := strippedToolTypes[toolType]; unsupported {
 		return nil, true
 	}
+	if toolType != "allowed_tools" {
+		return rawToolChoice, false
+	}
 
-	return rawToolChoice, false
+	var choice map[string]json.RawMessage
+	if err := json.Unmarshal(rawToolChoice, &choice); err != nil {
+		return rawToolChoice, false
+	}
+	allowed, remaining, stripped := stripUnsupportedResponsesTools(choice["tools"], "tool_choice.tools", strippedToolTypes, nil)
+	if len(stripped) == 0 {
+		return rawToolChoice, false
+	}
+	if remaining == 0 {
+		return nil, true
+	}
+	choice["tools"] = allowed
+	rewritten, err := json.Marshal(choice)
+	if err != nil {
+		return rawToolChoice, false
+	}
+	return rewritten, true
+}
+
+func stripUnsupportedResponsesTools(rawTools json.RawMessage, path string, unsupported, strippedTypes map[string]struct{}) (json.RawMessage, int, []string) {
+	var tools []json.RawMessage
+	if json.Unmarshal(rawTools, &tools) != nil {
+		return rawTools, 0, nil
+	}
+	filtered := make([]json.RawMessage, 0, len(tools))
+	var strippedFields []string
+	for i, rawTool := range tools {
+		toolType := responsesToolType(rawTool)
+		if _, unsupported := unsupported[toolType]; !unsupported {
+			filtered = append(filtered, rawTool)
+			continue
+		}
+		strippedFields = append(strippedFields, fmt.Sprintf("%s[%d]", path, i))
+		if strippedTypes != nil {
+			strippedTypes[toolType] = struct{}{}
+		}
+	}
+	if len(strippedFields) == 0 {
+		return rawTools, len(tools), nil
+	}
+	rewritten, err := json.Marshal(filtered)
+	if err != nil {
+		return rawTools, len(tools), nil
+	}
+	return rewritten, len(filtered), strippedFields
+}
+
+func stripUnsupportedResponsesAdditionalTools(rawInput json.RawMessage, unsupported, strippedTypes map[string]struct{}) (json.RawMessage, int, []string) {
+	var input []json.RawMessage
+	if json.Unmarshal(rawInput, &input) != nil {
+		return rawInput, 0, nil
+	}
+	filtered := make([]json.RawMessage, 0, len(input))
+	remainingTools := 0
+	var strippedFields []string
+	for i, rawItem := range input {
+		if responsesInputItemType(rawItem) != responsesAdditionalToolsType {
+			filtered = append(filtered, rawItem)
+			continue
+		}
+		var item map[string]json.RawMessage
+		if json.Unmarshal(rawItem, &item) != nil {
+			filtered = append(filtered, rawItem)
+			continue
+		}
+		tools, remaining, stripped := stripUnsupportedResponsesTools(item["tools"], fmt.Sprintf("input[%d].tools", i), unsupported, strippedTypes)
+		remainingTools += remaining
+		if len(stripped) == 0 {
+			filtered = append(filtered, rawItem)
+			continue
+		}
+		strippedFields = append(strippedFields, stripped...)
+		if remaining == 0 {
+			continue
+		}
+		item["tools"] = tools
+		rewritten, err := json.Marshal(item)
+		if err != nil {
+			return rawInput, 0, nil
+		}
+		filtered = append(filtered, rewritten)
+	}
+	if len(strippedFields) == 0 {
+		return rawInput, remainingTools, nil
+	}
+	rewritten, err := json.Marshal(filtered)
+	if err != nil {
+		return rawInput, 0, nil
+	}
+	return rewritten, remainingTools, strippedFields
 }
 
 func (h *ProxyHandler) postResponsesWithFallbackHeaders(ctx context.Context, bodyBytes []byte, extraHeaders http.Header) (*http.Response, error) {
@@ -3445,13 +3537,10 @@ func responsesInputItemHasReplayMarker(raw json.RawMessage) bool {
 
 	itemType := rawJSONString(item["type"])
 	switch itemType {
-	case "compaction", "context_compaction",
-		"function_call", "function_call_output",
-		"computer_call", "computer_call_output",
-		"local_shell_call", "local_shell_call_output",
-		"mcp_call", "mcp_list_tools", "mcp_approval_request", "mcp_approval_response",
-		"code_interpreter_call", "image_generation_call", "web_search_call",
-		"reasoning":
+	case "compaction", "context_compaction", "reasoning":
+		return true
+	}
+	if responsesToolItemKinds[itemType].role != responsesToolItemNone {
 		return true
 	}
 
@@ -3628,23 +3717,11 @@ func responsesInputItemIsToolLikeCall(raw json.RawMessage) bool {
 		return false
 	}
 
-	if responsesInputItemTypeIsToolLikeCall(rawJSONString(item["type"])) {
+	if responsesToolItemKinds[rawJSONString(item["type"])].role == responsesToolItemCall {
 		return true
 	}
 
 	return len(responsesInputItemToolLikeCallIDsFromItem(item)) > 0
-}
-
-func responsesInputItemTypeIsToolLikeCall(itemType string) bool {
-	switch itemType {
-	case "function_call",
-		"computer_call",
-		"local_shell_call",
-		"mcp_call", "mcp_list_tools", "mcp_approval_request",
-		"code_interpreter_call", "image_generation_call", "web_search_call":
-		return true
-	}
-	return false
 }
 
 func responsesInputItemIsToolLikeOutput(raw json.RawMessage) bool {
@@ -3657,14 +3734,7 @@ func responsesInputItemIsToolLikeOutput(raw json.RawMessage) bool {
 		return true
 	}
 
-	switch rawJSONString(item["type"]) {
-	case "function_call_output",
-		"computer_call_output",
-		"local_shell_call_output",
-		"mcp_approval_response":
-		return true
-	}
-	return false
+	return responsesToolItemKinds[rawJSONString(item["type"])].role == responsesToolItemOutput
 }
 
 func responsesInputItemToolLikeOutputIDs(raw json.RawMessage) []string {
@@ -3687,15 +3757,12 @@ func responsesInputItemPendingOutputCallIDs(raw json.RawMessage) []string {
 		return nil
 	}
 
-	switch rawJSONString(item["type"]) {
-	case "function_call", "computer_call", "local_shell_call":
+	if kind := responsesToolItemKinds[rawJSONString(item["type"])]; kind.awaitsOutput {
 		ids := responsesInputItemDirectCallIDsFromItem(item)
-		if len(ids) == 0 {
+		if len(ids) == 0 && kind.itemIDPairable {
 			ids = appendUniqueNonEmptyID(ids, rawJSONString(item["id"]))
 		}
 		return ids
-	case "mcp_approval_request":
-		return appendUniqueNonEmptyID(nil, rawJSONString(item["id"]))
 	}
 
 	if rawJSONHasNonEmptyValue(item["tool_calls"]) {
@@ -3725,7 +3792,7 @@ func responsesInputItemToolLikeCallIDs(raw json.RawMessage) []string {
 
 func responsesInputItemToolLikeCallIDsFromItem(item map[string]json.RawMessage) []string {
 	ids := responsesInputItemDirectCallIDsFromItem(item)
-	if responsesInputItemTypeIsToolLikeCall(rawJSONString(item["type"])) {
+	if responsesToolItemKinds[rawJSONString(item["type"])].role == responsesToolItemCall {
 		ids = appendUniqueNonEmptyID(ids, rawJSONString(item["id"]))
 	}
 
@@ -3926,11 +3993,7 @@ func syntheticCompactionTriggerResponse(summary string, stream bool, usage map[s
 				"usage": usage,
 			},
 		})
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     headers,
-			Body:       io.NopCloser(bytes.NewReader(body.Bytes())),
-		}
+		return newProxyAuthoredResponse(headers, body.Bytes())
 	}
 
 	headers.Set("Content-Type", "application/json")
@@ -3941,11 +4004,27 @@ func syntheticCompactionTriggerResponse(summary string, stream bool, usage map[s
 		"output": []interface{}{compactionItem},
 		"usage":  usage,
 	})
+	return newProxyAuthoredResponse(headers, body)
+}
+
+type proxyAuthoredResponseContextKey struct{}
+
+func newProxyAuthoredResponse(headers http.Header, body []byte) *http.Response {
+	origin := context.WithValue(context.Background(), proxyAuthoredResponseContextKey{}, true)
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     headers,
 		Body:       io.NopCloser(bytes.NewReader(body)),
+		Request:    (&http.Request{URL: &url.URL{}, Header: make(http.Header)}).WithContext(origin),
 	}
+}
+
+func isProxyAuthoredResponse(resp *http.Response) bool {
+	if resp == nil || resp.Request == nil {
+		return false
+	}
+	authored, _ := resp.Request.Context().Value(proxyAuthoredResponseContextKey{}).(bool)
+	return authored
 }
 
 func writeResponsesSSEData(w io.Writer, payload interface{}) {

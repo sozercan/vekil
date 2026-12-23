@@ -268,10 +268,12 @@ func runConfig(args []string) {
 
 func defaultConfigValidateDeps() configValidateDeps {
 	return configValidateDeps{
-		stdout:                          os.Stdout,
-		stderr:                          os.Stderr,
-		validateProvidersConfigFile:     proxy.ValidateProvidersConfigFile,
-		validateProvidersConfigFileLive: proxy.ValidateProvidersConfigFileLive,
+		stdout:                      os.Stdout,
+		stderr:                      os.Stderr,
+		validateProvidersConfigFile: proxy.ValidateProvidersConfigFile,
+		validateProvidersConfigFileLive: func(ctx context.Context, path string) error {
+			return proxy.ValidateProvidersConfigFileLive(ctx, path, proxy.WithCopilotHeaderConfig(copilotHeaderConfigFromEnv()))
+		},
 	}
 }
 

@@ -1358,23 +1358,20 @@ func prepareExplicitResponsesWebSocketResponse(h *ProxyHandler, resp *http.Respo
 	return nil
 }
 
-func isLocalResponsesWebSocketCompactionResponse(plan responsesWebSocketRequestPlan, operation *routeOperation) bool {
-	if operation == nil || !plan.hasCompactionTrigger() || operation.pinnedTarget() != "" {
-		return false
-	}
-	sends, _, _ := operation.snapshot()
-	return sends == 0
-}
-
-func (s *responsesWebSocketSession) prepareExplicitRouteSuccessResponse(h *ProxyHandler, resp *http.Response, route *modelRoute, operation *routeOperation, plan responsesWebSocketRequestPlan) error {
+func (s *responsesWebSocketSession) prepareExplicitRouteSuccessResponse(h *ProxyHandler, resp *http.Response, route *modelRoute, operation *routeOperation) error {
 	if resp == nil || operation == nil || resp.StatusCode != http.StatusOK {
 		return nil
 	}
-	if isLocalResponsesWebSocketCompactionResponse(plan, operation) {
+	authored := isProxyAuthoredResponse(resp)
+	if authored && operation.pinnedTarget() == "" {
 		return nil
 	}
 	if err := s.pinExplicitRouteTarget(route, operation); err != nil {
 		return err
+	}
+	if authored {
+		resp.Body = normalizeResponsesStreamBody(resp.Body, route.public.id, nil, nil)
+		return nil
 	}
 	return prepareExplicitResponsesWebSocketResponse(h, resp, route, operation)
 }
@@ -1710,7 +1707,7 @@ func (s *responsesWebSocketSession) handleCreateRequest(h *ProxyHandler, request
 		}
 	}()
 
-	if err := s.prepareExplicitRouteSuccessResponse(h, resp, explicitRoute, routeOperation, plan); err != nil {
+	if err := s.prepareExplicitRouteSuccessResponse(h, resp, explicitRoute, routeOperation); err != nil {
 		if s.nativeUpstream.started() {
 			s.nativeUpstream.close()
 		}
@@ -2192,6 +2189,7 @@ func (s *responsesWebSocketSession) maybeAutoCompactHistory(h *ProxyHandler, req
 	}
 	ctx, cancel := h.newInferenceUpstreamContext(false)
 	ctx = markRetryStatsTracked(ctx)
+	ctx = withCopilotRequestMetadata(ctx, s.requestHeaders(request, false))
 	if operation != nil {
 		if s.explicitTargetID != "" {
 			if err := operation.forcePinnedTarget(s.explicitTargetID); err != nil {

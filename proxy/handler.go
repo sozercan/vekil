@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1953,12 +1954,20 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 					ToolCalls         bool     `json:"tool_calls"`
 				} `json:"supports"`
 			} `json:"capabilities"`
-			ModelPickerEnabled        bool   `json:"model_picker_enabled"`
-			ModelPickerCategory       string `json:"model_picker_category"`
-			ContextWindow             *int64 `json:"context_window,omitempty"`
-			MaxContextWindow          *int64 `json:"max_context_window,omitempty"`
-			AutoCompactTokenLimit     *int64 `json:"auto_compact_token_limit,omitempty"`
-			EffectiveContextWindowPct *int64 `json:"effective_context_window_percent,omitempty"`
+			Slug                       string   `json:"slug"`
+			Priority                   *int     `json:"priority"`
+			DefaultReasoningLevel      string   `json:"default_reasoning_level"`
+			SupportsReasoningSummaries *bool    `json:"supports_reasoning_summaries"`
+			SupportVerbosity           bool     `json:"support_verbosity"`
+			ShellType                  string   `json:"shell_type"`
+			BaseInstructions           string   `json:"base_instructions"`
+			ExperimentalSupportedTools []string `json:"experimental_supported_tools"`
+			ModelPickerEnabled         bool     `json:"model_picker_enabled"`
+			ModelPickerCategory        string   `json:"model_picker_category"`
+			ContextWindow              *int64   `json:"context_window,omitempty"`
+			MaxContextWindow           *int64   `json:"max_context_window,omitempty"`
+			AutoCompactTokenLimit      *int64   `json:"auto_compact_token_limit,omitempty"`
+			EffectiveContextWindowPct  *int64   `json:"effective_context_window_percent,omitempty"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
@@ -2061,6 +2070,25 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 			EffectiveContextWindowPct:   effectiveContextWindowPct,
 			ExperimentalSupportedTools:  []string{},
 			InputModalities:             modalities,
+		}
+		if m.Slug != "" && m.Slug == m.ID {
+			if m.Priority != nil {
+				cm.Priority = *m.Priority
+			}
+			if slices.Contains(m.Capabilities.Supports.ReasoningEffort, m.DefaultReasoningLevel) {
+				cm.DefaultReasoningLevel = &m.DefaultReasoningLevel
+			}
+			if m.SupportsReasoningSummaries != nil {
+				cm.SupportsReasoningSummaries = *m.SupportsReasoningSummaries
+			}
+			if m.ShellType != "" {
+				cm.ShellType = m.ShellType
+			}
+			if len(m.ExperimentalSupportedTools) > 0 {
+				cm.ExperimentalSupportedTools = m.ExperimentalSupportedTools
+			}
+			cm.SupportVerbosity = m.SupportVerbosity
+			cm.BaseInstructions = m.BaseInstructions
 		}
 		if overChat {
 			disabled := false

@@ -165,18 +165,8 @@ func derivePolicyPublicModelContract(profile PolicyProfileConfig, lightweight, p
 		return publicModelContract{}, fmt.Errorf("both terminal route configurations are required")
 	}
 
-	parallelToolCalls := boolConfigValue(lightweight.ParallelToolCalls) && boolConfigValue(powerful.ParallelToolCalls)
-	vision := false
-	modelCfg := ProviderModelConfig{
-		PublicID:            profile.PublicID,
-		Name:                profile.Name,
-		Endpoints:           []string{providerEndpointChatCompletions},
-		ModelPickerEnabled:  cloneBoolPtr(profile.ModelPickerEnabled),
-		ModelPickerCategory: profile.ModelPickerCategory,
-		Vision:              &vision,
-		ParallelToolCalls:   &parallelToolCalls,
-		ContextWindow:       minimumKnownPolicyContextWindow(lightweight.ContextWindow, powerful.ContextWindow),
-	}
+	modelCfg := policyPublicModelConfig(profile, lightweight, powerful)
+	parallelToolCalls := *modelCfg.ParallelToolCalls
 	raw, err := synthesizeProviderModelRaw("vekil-policy", profile.PublicID, profile.Name, modelCfg.Endpoints, modelCfg)
 	if err != nil {
 		return publicModelContract{}, err
@@ -194,6 +184,48 @@ func derivePolicyPublicModelContract(profile PolicyProfileConfig, lightweight, p
 			dropStopSequences:  boolConfigValue(lightweight.DropStopSequences) || boolConfigValue(powerful.DropStopSequences),
 		},
 	}, nil
+}
+
+func policyPublicModelConfig(profile PolicyProfileConfig, lightweight, powerful *ModelRouteConfig) ProviderModelConfig {
+	parallelToolCalls := boolConfigValue(lightweight.ParallelToolCalls) && boolConfigValue(powerful.ParallelToolCalls)
+	vision := false
+	return ProviderModelConfig{
+		PublicID:            profile.PublicID,
+		Name:                profile.Name,
+		Endpoints:           []string{providerEndpointChatCompletions},
+		ModelPickerEnabled:  cloneBoolPtr(profile.ModelPickerEnabled),
+		ModelPickerCategory: profile.ModelPickerCategory,
+		Vision:              &vision,
+		ParallelToolCalls:   &parallelToolCalls,
+		ContextWindow:       minimumKnownPolicyContextWindow(lightweight.ContextWindow, powerful.ContextWindow),
+	}
+}
+
+func ResolveStaticPolicyModel(cfg ProvidersConfig, modelID string) (ProviderModelConfig, bool, error) {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" || len(cfg.PolicyProfiles) == 0 {
+		return ProviderModelConfig{}, false, nil
+	}
+	validated, err := validateAndNormalizeProvidersConfig(cfg)
+	if err != nil {
+		return ProviderModelConfig{}, false, err
+	}
+	routes := make(map[string]*ModelRouteConfig, len(validated.config.ModelRoutes))
+	for i := range validated.config.ModelRoutes {
+		route := &validated.config.ModelRoutes[i]
+		routes[route.ID] = route
+	}
+	for _, profile := range validated.config.PolicyProfiles {
+		if profile.PublicID != modelID {
+			continue
+		}
+		lightweight, powerful := routes[profile.Lightweight.Route], routes[profile.Powerful.Route]
+		if lightweight == nil || powerful == nil {
+			return ProviderModelConfig{}, false, fmt.Errorf("both terminal route configurations are required")
+		}
+		return policyPublicModelConfig(profile, lightweight, powerful), true, nil
+	}
+	return ProviderModelConfig{}, false, nil
 }
 
 func minimumKnownPolicyContextWindow(lightweight, powerful *int64) *int64 {
