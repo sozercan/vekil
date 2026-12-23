@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -422,26 +422,16 @@ func TestEnvironmentBearerDoesNotReplaceSavedLoginAfterRestart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tokenDir, "access-token"), []byte("ghp_saved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	start := func() string {
+	for _, tc := range []struct{ environment, want string }{{"ghp_environment", "bearer-for-ghp_environment"}, {"", "bearer-for-ghp_saved"}} {
+		t.Setenv("COPILOT_GITHUB_TOKEN", tc.environment)
 		a, err := NewAuthenticator(tokenDir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		a.client, a.directClient, a.copilotBaseURL = server.Client(), server.Client(), server.URL
-		token, err := a.GetTokenNonInteractive(t.Context())
-		if err != nil {
-			t.Fatal(err)
+		if got, err := a.GetTokenNonInteractive(t.Context()); err != nil || got != tc.want {
+			t.Fatalf("token with environment %q = %q, %v, want %q", tc.environment, got, err, tc.want)
 		}
-		return token
-	}
-
-	t.Setenv("COPILOT_GITHUB_TOKEN", "ghp_environment")
-	if got := start(); got != "bearer-for-ghp_environment" {
-		t.Fatalf("environment token = %q", got)
-	}
-	t.Setenv("COPILOT_GITHUB_TOKEN", "")
-	if got := start(); got != "bearer-for-ghp_saved" {
-		t.Fatalf("token after restart = %q, want the saved login", got)
 	}
 }
 

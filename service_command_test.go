@@ -211,19 +211,23 @@ func TestServiceInstallPreservesEnvFileOnUpdate(t *testing.T) {
 }
 
 func TestServiceInstallValidatesEnvFileSettings(t *testing.T) {
-	writeEnv := func(t *testing.T, env *fakeServiceEnv, body string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(env.envFilePath()), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(env.envFilePath(), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Run("uses file values", func(t *testing.T) {
+	flagSource := filepath.Join(t.TempDir(), "flag.yaml")
+	const files = "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nTOKEN_DIR=/var/vekil/tokens\n"
+	for _, tc := range []struct {
+		body, wantSource string
+		flags            []string
+		wantCode         int
+	}{
+		{body: files, wantSource: "/etc/vekil/providers.yaml"},
+		{body: files + "POLICY_ROUTING_MODE=bogus\n", wantSource: flagSource, flags: []string{"--providers-config", flagSource, "--policy-routing", "off"}},
+		{body: "POLICY_ROUTING_MODE=bogus\n", wantCode: 2},
+		{body: "STATE_BINDINGS_MODE=bogus\n", wantCode: 2},
+	} {
 		t.Setenv("PROVIDERS_CONFIG", "/shell/ignored.yaml")
 		env := newFakeServiceEnv(t, "linux")
-		writeEnv(t, env, "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nTOKEN_DIR=/var/vekil/tokens\n")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(env.envFilePath()), 0o700), os.WriteFile(env.envFilePath(), []byte(tc.body), 0o600)); err != nil {
+			t.Fatal(err)
+		}
 		gotTokenDir := ""
 		env.deps.loadProvidersConfig = func(source string) (proxy.ProvidersConfig, error) {
 			env.gotSource = source
@@ -233,35 +237,15 @@ func TestServiceInstallValidatesEnvFileSettings(t *testing.T) {
 			gotTokenDir = tokenDir
 			return env.status, nil
 		}
-		if code := runServiceWithDeps([]string{"install"}, env.deps); code != 0 {
-			t.Fatalf("exit = %d, stderr = %s", code, env.stderr)
+		if code := runServiceWithDeps(append([]string{"install"}, tc.flags...), env.deps); code != tc.wantCode || env.gotSource != tc.wantSource {
+			t.Fatalf("%q: exit = %d, validated providers=%q, stderr = %s", tc.body, code, env.gotSource, env.stderr)
 		}
-		if env.gotSource != "/etc/vekil/providers.yaml" || gotTokenDir != "/var/vekil/tokens" {
-			t.Fatalf("validated providers=%q tokens=%q", env.gotSource, gotTokenDir)
+		if _, err := os.Stat(env.unitPath()); (err == nil) != (tc.wantCode == 0) {
+			t.Fatalf("%q: unit file error = %v", tc.body, err)
 		}
-	})
-	t.Run("flags win", func(t *testing.T) {
-		source := filepath.Join(t.TempDir(), "flag.yaml")
-		env := newFakeServiceEnv(t, "linux")
-		writeEnv(t, env, "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nPOLICY_ROUTING_MODE=bogus\n")
-		if code := runServiceWithDeps([]string{"install", "--providers-config", source, "--policy-routing", "off"}, env.deps); code != 0 {
-			t.Fatalf("exit = %d, stderr = %s", code, env.stderr)
+		if tc.wantCode == 0 && gotTokenDir != "/var/vekil/tokens" {
+			t.Fatalf("checked login in %q", gotTokenDir)
 		}
-		if env.gotSource != source {
-			t.Fatalf("validated providers=%q", env.gotSource)
-		}
-	})
-	for _, setting := range []string{"POLICY_ROUTING_MODE=bogus", "STATE_BINDINGS_MODE=bogus"} {
-		t.Run("rejects "+setting, func(t *testing.T) {
-			env := newFakeServiceEnv(t, "linux")
-			writeEnv(t, env, setting+"\n")
-			if code := runServiceWithDeps([]string{"install"}, env.deps); code != 2 {
-				t.Fatalf("exit = %d, want 2; stderr = %s", code, env.stderr)
-			}
-			if _, err := os.Stat(env.unitPath()); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("unit written despite invalid setting: %v", err)
-			}
-		})
 	}
 }
 

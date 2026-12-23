@@ -14834,54 +14834,21 @@ func TestStripUnsupportedResponsesRequestFields_RemovesSamplingForCodexOnly(t *t
 }
 
 func TestStripUnsupportedResponsesRequestFields_CoversAdditionalToolsAndAllowedTools(t *testing.T) {
-	const function = `{"type":"function","name":"lookup"}`
-	const image = `{"type":"image_generation"}`
-	const user = `{"role":"user","content":"hi"}`
-	for _, tc := range []struct{ name, body, want string }{
-		{
-			"mixed catalogs",
-			`{"input":[{"type":"additional_tools","tools":[` + image + `,` + function + `]},` + user + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + image + `,` + function + `]}}`,
-			`{"input":[{"type":"additional_tools","tools":[` + function + `]},` + user + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + function + `]}}`,
-		},
-		{
-			"choice still backed by additional tools",
-			`{"tools":[` + image + `],"input":[{"type":"additional_tools","tools":[` + function + `]}],"tool_choice":"required"}`,
-			`{"tools":[],"input":[{"type":"additional_tools","tools":[` + function + `]}],"tool_choice":"required"}`,
-		},
-		{
-			"emptied allow list keeps other tools excluded",
-			`{"tools":[` + image + `,` + function + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + image + `]}}`,
-			`{"tools":[` + function + `],"tool_choice":"none"}`,
-		},
-		{
-			"only unsupported tools",
-			`{"input":[{"type":"additional_tools","tools":[` + image + `]},` + user + `],"tool_choice":"required"}`,
-			`{"input":[` + user + `]}`,
-		},
-		{
-			"escaped marker",
-			`{"input":[{"type":"additional\u005ftools","tools":[` + image + `,` + function + `]}]}`,
-			`{"input":[{"type":"additional_tools","tools":[` + function + `]}]}`,
-		},
-		{
-			"supported tools only",
-			`{"input":[{"type":"additional_tools","tools":[` + function + `]},{"type":"image_generation_call","id":"ig"}]}`,
-			`{"input":[{"type":"additional_tools","tools":[` + function + `]},{"type":"image_generation_call","id":"ig"}]}`,
-		},
+	const function, image, user = `{"type":"function","name":"lookup"}`, `{"type":"image_generation"}`, `{"role":"user","content":"hi"}`
+	choice := func(tools string) string { return `{"mode":"auto","tools":[` + tools + `],"type":"allowed_tools"}` }
+	catalog := func(tools string) string { return `{"tools":[` + tools + `],"type":"additional_tools"}` }
+	for body, want := range map[string]string{
+		`{"input":[` + catalog(image+`,`+function) + `,` + user + `],"tool_choice":` + choice(image+`,`+function) + `}`: `{"input":[` + catalog(function) + `,` + user + `],"tool_choice":` + choice(function) + `}`,
+		`{"input":[` + catalog(function) + `],"tool_choice":"required","tools":[` + image + `]}`:                        `{"input":[` + catalog(function) + `],"tool_choice":"required","tools":[]}`,
+		`{"tool_choice":` + choice(image) + `,"tools":[` + image + `,` + function + `]}`:                                `{"tool_choice":"none","tools":[` + function + `]}`,
+		`{"input":[` + catalog(image) + `]}`:                                                                               `{"input":[]}`,
+		`{"input":[` + catalog(image) + `,` + user + `],"tool_choice":"required"}`:                                         `{"input":[` + user + `]}`,
+		`{"input":[` + strings.Replace(catalog(image+`,`+function), "additional_tools", `additional\u005ftools`, 1) + `]}`: `{"input":[{"tools":[` + function + `],"type":"additional\u005ftools"}]}`,
+		`{"input":[` + catalog(function) + `,{"type":"image_generation_call","id":"ig"}]}`:                                 `{"input":[` + catalog(function) + `,{"type":"image_generation_call","id":"ig"}]}`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, _ := stripUnsupportedResponsesRequestFields([]byte(tc.body), &providerRuntime{kind: providerTypeCopilot})
-			var gotValue, wantValue any
-			if err := json.Unmarshal(got, &gotValue); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(tc.want), &wantValue); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(gotValue, wantValue) {
-				t.Fatalf("body = %s, want %s", got, tc.want)
-			}
-		})
+		if got, _ := stripUnsupportedResponsesRequestFields([]byte(body), &providerRuntime{kind: providerTypeCopilot}); string(got) != want {
+			t.Errorf("stripping %s\n got %s\nwant %s", body, got, want)
+		}
 	}
 }
 
@@ -14971,5 +14938,31 @@ func TestHandleModelsProviderScopedETags(t *testing.T) {
 		}
 		previous = tag
 		now = now.Add(modelsCacheTTL + time.Second)
+	}
+}
+
+func TestCompactionKeepsEveryToolCallWithItsOutput(t *testing.T) {
+	user, note := json.RawMessage(`{"type":"message","role":"user","content":"go"}`), json.RawMessage(`{"type":"message","role":"assistant","content":"note"}`)
+	for callType, outputType := range map[string]string{
+		"function_call": "function_call_output", "custom_tool_call": "custom_tool_call_output", "computer_call": "computer_call_output",
+		"local_shell_call": "local_shell_call_output", "shell_call": "shell_call_output", "apply_patch_call": "apply_patch_call_output",
+		"tool_search_call": "tool_search_output",
+	} {
+		call, output := json.RawMessage(`{"type":"`+callType+`","call_id":"c1"}`), json.RawMessage(`{"type":"`+outputType+`","call_id":"c1"}`)
+		if !responsesInputItemIsToolLikeCall(call) || responsesInputItemIsToolLikeOutput(call) || responsesInputItemIsToolLikeCall(output) || !responsesInputItemIsToolLikeOutput(output) {
+			t.Errorf("%s and %s are not classified as a call and its output", callType, outputType)
+		}
+		for _, last := range []json.RawMessage{output, note} {
+			if got := compactedResponsesAlignedPrefixLen([]json.RawMessage{user, call, note, last}, 1); got != 1 {
+				t.Errorf("%s followed by %s: prefix = %d, want 1", callType, last, got)
+			}
+		}
+	}
+	serverSearch := []json.RawMessage{
+		user, json.RawMessage(`{"type":"tool_search_call","id":"ts1","call_id":null,"execution":"server"}`),
+		json.RawMessage(`{"type":"tool_search_output","id":"tso1","call_id":null,"execution":"server"}`), note, user,
+	}
+	if got := compactedResponsesAlignedPrefixLen(serverSearch, 1); got != 4 {
+		t.Errorf("server-executed tool search prefix = %d, want 4", got)
 	}
 }

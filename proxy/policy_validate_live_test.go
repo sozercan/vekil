@@ -88,18 +88,18 @@ policy_profiles:
 	}
 }
 
-func TestValidateProvidersConfigFileLiveAppliesHandlerOptions(t *testing.T) {
+func TestValidateProvidersConfigFileLiveAppliesCopilotHeaderEnvironment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "providers.yaml")
 	if err := os.WriteFile(path, []byte("providers:\n  - id: copilot\n    type: copilot\n    default: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TOKEN_DIR", t.TempDir())
-	var got CopilotHeaderConfig
-	want := CopilotHeaderConfig{IntegrationID: "custom-integration"}
-	if err := ValidateProvidersConfigFileLive(t.Context(), path, WithCopilotHeaderConfig(want), func(h *ProxyHandler) { got = h.copilotHeaders }); err != nil {
+	t.Setenv("COPILOT_INTEGRATION_ID", "custom-integration")
+	got := ""
+	if err := validateProvidersConfigFileLive(t.Context(), path, func(h *ProxyHandler) { got = h.copilotHeaders.IntegrationID }); err != nil {
 		t.Fatal(err)
 	}
-	if got.IntegrationID != want.IntegrationID {
-		t.Fatalf("integration ID = %q, want %q", got.IntegrationID, want.IntegrationID)
+	if got != "custom-integration" {
+		t.Fatalf("integration ID = %q", got)
 	}
 }

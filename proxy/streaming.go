@@ -966,9 +966,6 @@ func (u *chatPassthroughUsage) observe(data string, chunk *models.OpenAIStreamCh
 }
 
 func (u *chatPassthroughUsage) accumulate(data string, chunk *models.OpenAIStreamChunk) {
-	if chunk == nil || chunk.Usage == nil {
-		return
-	}
 	if observed := u.observe(data, chunk); observed != nil {
 		chunk.Usage = observed.Usage
 	}

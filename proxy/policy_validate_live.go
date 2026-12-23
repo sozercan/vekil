@@ -8,7 +8,11 @@ import (
 	"github.com/sozercan/vekil/auth"
 )
 
-func ValidateProvidersConfigFileLive(ctx context.Context, path string, options ...Option) error {
+func ValidateProvidersConfigFileLive(ctx context.Context, path string) error {
+	return validateProvidersConfigFileLive(ctx, path)
+}
+
+func validateProvidersConfigFileLive(ctx context.Context, path string, options ...Option) error {
 	cfg, err := LoadProvidersConfigFile(path)
 	if err != nil {
 		return err
@@ -17,12 +21,13 @@ func ValidateProvidersConfigFileLive(ctx context.Context, path string, options .
 	if err != nil {
 		return fmt.Errorf("initialize live-validation authentication: %w", err)
 	}
-	h, err := NewProxyHandler(authenticator, nil, append(append([]Option(nil), options...),
+	h, err := NewProxyHandler(authenticator, nil, append([]Option{
 		WithProvidersConfig(cfg),
 		WithStateBindingsConfig(StateBindingsConfig{Mode: "memory"}),
 		WithPolicyRoutingMode(PolicyRoutingModeEnforce),
 		WithDeferredDynamicProviderModelValidation(true),
-	)...)
+		WithCopilotHeaderConfig(CopilotHeaderConfigFromEnvironment()),
+	}, options...)...)
 	if err != nil {
 		return err
 	}

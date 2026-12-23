@@ -10,13 +10,10 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 	operation := routeOperationFromContext(ctx)
 	input := [][]json.RawMessage{request.Input}
 	previousID := request.PreviousResponseID
-	if plan.hasCompactionTrigger() {
+	if plan.sessionReplay || plan.hasCompactionTrigger() {
 		previousID = ""
 		input = plan.fullReplaySegments
-	} else if plan.sessionReplay {
-		previousID = ""
-		input = plan.fullReplaySegments
-		if plan.conversationSourceID != "" {
+		if plan.conversationSourceID != "" && !plan.hasCompactionTrigger() {
 			source, err := h.conversationHistory.lookupResponse(operation.route.public.routeID, plan.conversationSourceID)
 			if err != nil {
 				return nil, conversationRequestError(err)
@@ -32,9 +29,6 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 			input = [][]json.RawMessage{catalogs, history[len(source.Input):]}
 			previousID = source.ResponseID
 		}
-	}
-	if previousID == "" {
-		request = request.inheriting(plan.inheritedFields)
 	}
 	body, err := request.upstreamBody(input...)
 	if err != nil {
@@ -56,14 +50,11 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 	if err := h.applyExplicitRequestStateBinding(operation, body, headers); err != nil {
 		return nil, err
 	}
-	if operation.conversation == nil {
-		if err := s.keepExplicitRouteTarget(operation.route, operation); err != nil {
-			return nil, err
-		}
-	}
 	if turn := operation.conversation; turn != nil {
 		turn.bridged = true
 		turn.toolContexts, turn.toolScope = s.toolContexts, s.toolScope
+	} else if err := s.keepExplicitRouteTarget(operation.route, operation); err != nil {
+		return nil, err
 	}
 	body = h.rewriteResponsesRequestBodyWithToolOptimizersForModel(ctx, body, request.Model, "responses/websocket", true, s.toolContexts, s.toolScope)
 	if compactionResp, handled, _, err := h.maybeBuildResponsesCompactionTriggerResponse(ctx, body, headers, true); handled || err != nil {

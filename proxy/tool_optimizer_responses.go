@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -17,10 +18,8 @@ func toolExecutionScopeFromHeaders(headers http.Header) string {
 	if headers == nil {
 		return ""
 	}
-	for _, name := range []string{"Session_id", "Session-Id"} {
-		if sessionID := strings.TrimSpace(headers.Get(name)); sessionID != "" {
-			return "session:" + sessionID
-		}
+	if sessionID := cmp.Or(strings.TrimSpace(headers.Get("Session_id")), strings.TrimSpace(headers.Get("Session-Id"))); sessionID != "" {
+		return "session:" + sessionID
 	}
 	parentThread := strings.TrimSpace(headers.Get("X-Codex-Parent-Thread-Id"))
 	windowID := strings.TrimSpace(headers.Get("X-Codex-Window-Id"))

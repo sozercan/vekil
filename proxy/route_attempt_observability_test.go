@@ -2467,3 +2467,24 @@ func FuzzRouteAttemptEnvelope(f *testing.F) {
 		}
 	})
 }
+
+func TestTruncatedResponsesAttemptIsAcceptedUsage(t *testing.T) {
+	const response = `{"id":"r1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}`
+	if attempt := observeNonStreamingRouteAttempt(t, providerEndpointResponses, response); attempt.Outcome != routeAttemptOutcomeSucceeded {
+		t.Fatalf("attempt = %+v, want succeeded", attempt)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","delta":"hello"}`)+
+			responsesRouteSSE("response.incomplete", `{"type":"response.incomplete","response":`+response+`}`))
+	}))
+	defer upstream.Close()
+	h, _ := explicitRouteTestHandler(t, http.DefaultClient, routeModePriorityFailover, 1, 1, explicitRouteTestProvider("issuer", upstream.URL, "fixture-key"))
+	h.stats = newStatsCollector()
+	recorder := httptest.NewRecorder()
+	h.HandleResponses(recorder, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"public-model","stream":true,"input":"hi"}`)))
+	stats := h.stats.snapshot()
+	if recorder.Code != http.StatusOK || len(stats.RecentAttempts) != 1 || stats.RecentAttempts[0].Outcome != routeAttemptOutcomeSucceeded || stats.WastedUsage.TotalTokens != 0 {
+		t.Fatalf("status = %d attempts = %+v wasted = %+v, want one succeeded attempt", recorder.Code, stats.RecentAttempts, stats.WastedUsage)
+	}
+}

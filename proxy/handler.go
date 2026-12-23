@@ -1966,20 +1966,12 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 					ToolCalls         bool     `json:"tool_calls"`
 				} `json:"supports"`
 			} `json:"capabilities"`
-			Slug                       string   `json:"slug"`
-			Priority                   *int     `json:"priority"`
-			DefaultReasoningLevel      string   `json:"default_reasoning_level"`
-			SupportsReasoningSummaries *bool    `json:"supports_reasoning_summaries"`
-			SupportVerbosity           bool     `json:"support_verbosity"`
-			ShellType                  string   `json:"shell_type"`
-			BaseInstructions           string   `json:"base_instructions"`
-			ExperimentalSupportedTools []string `json:"experimental_supported_tools"`
-			ModelPickerEnabled         bool     `json:"model_picker_enabled"`
-			ModelPickerCategory        string   `json:"model_picker_category"`
-			ContextWindow              *int64   `json:"context_window,omitempty"`
-			MaxContextWindow           *int64   `json:"max_context_window,omitempty"`
-			AutoCompactTokenLimit      *int64   `json:"auto_compact_token_limit,omitempty"`
-			EffectiveContextWindowPct  *int64   `json:"effective_context_window_percent,omitempty"`
+			ModelPickerEnabled        bool   `json:"model_picker_enabled"`
+			ModelPickerCategory       string `json:"model_picker_category"`
+			ContextWindow             *int64 `json:"context_window,omitempty"`
+			MaxContextWindow          *int64 `json:"max_context_window,omitempty"`
+			AutoCompactTokenLimit     *int64 `json:"auto_compact_token_limit,omitempty"`
+			EffectiveContextWindowPct *int64 `json:"effective_context_window_percent,omitempty"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
@@ -2083,24 +2075,19 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 			ExperimentalSupportedTools:  []string{},
 			InputModalities:             modalities,
 		}
-		if m.Slug != "" && m.Slug == m.ID {
-			if m.Priority != nil {
-				cm.Priority = *m.Priority
+		native := codexModel{Priority: cm.Priority, SupportsReasoningSummaries: cm.SupportsReasoningSummaries}
+		if _ = json.Unmarshal(raw, &native); native.Slug != "" && native.Slug == m.ID {
+			cm.Priority, cm.SupportsReasoningSummaries = native.Priority, native.SupportsReasoningSummaries
+			cm.SupportVerbosity, cm.BaseInstructions = native.SupportVerbosity, native.BaseInstructions
+			if level := native.DefaultReasoningLevel; level != nil && slices.Contains(m.Capabilities.Supports.ReasoningEffort, *level) {
+				cm.DefaultReasoningLevel = level
 			}
-			if slices.Contains(m.Capabilities.Supports.ReasoningEffort, m.DefaultReasoningLevel) {
-				cm.DefaultReasoningLevel = &m.DefaultReasoningLevel
+			if native.ShellType != "" {
+				cm.ShellType = native.ShellType
 			}
-			if m.SupportsReasoningSummaries != nil {
-				cm.SupportsReasoningSummaries = *m.SupportsReasoningSummaries
+			if len(native.ExperimentalSupportedTools) > 0 {
+				cm.ExperimentalSupportedTools = native.ExperimentalSupportedTools
 			}
-			if m.ShellType != "" {
-				cm.ShellType = m.ShellType
-			}
-			if len(m.ExperimentalSupportedTools) > 0 {
-				cm.ExperimentalSupportedTools = m.ExperimentalSupportedTools
-			}
-			cm.SupportVerbosity = m.SupportVerbosity
-			cm.BaseInstructions = m.BaseInstructions
 		}
 		if overChat {
 			disabled := false

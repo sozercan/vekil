@@ -15,7 +15,8 @@ import (
 )
 
 type copilotResponsesPolicyUpstream struct {
-	server *httptest.Server
+	failAfterDelta <-chan struct{}
+	server         *httptest.Server
 
 	mu                     sync.Mutex
 	modelRequests          int
@@ -180,6 +181,12 @@ func newCopilotResponsesPolicyUpstreamWithVendor(t *testing.T, signals policyCla
 				write("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"type": "message", "id": "msg-terminal", "status": "in_progress", "role": "assistant", "content": []any{}}})
 				write("response.content_part.added", map[string]any{"output_index": 0, "content_index": 0, "item_id": "msg-terminal", "part": map[string]any{"type": "output_text", "text": ""}})
 				write("response.output_text.delta", map[string]any{"output_index": 0, "content_index": 0, "item_id": "msg-terminal", "delta": text})
+				if upstream.failAfterDelta != nil {
+					w.(http.Flusher).Flush()
+					<-upstream.failAfterDelta
+					write("response.failed", map[string]any{"response": map[string]any{"id": "resp-terminal", "status": "failed", "error": map[string]any{"code": "rate_limit_exceeded", "message": "deployment gpt-5.6-luna-private exploded"}}})
+					return
+				}
 				write("response.output_text.done", map[string]any{"output_index": 0, "content_index": 0, "item_id": "msg-terminal", "text": text})
 				write("response.content_part.done", map[string]any{"output_index": 0, "content_index": 0, "item_id": "msg-terminal", "part": map[string]any{"type": "output_text", "text": text}})
 				write("response.output_item.done", map[string]any{"output_index": 0, "item": response["output"].([]any)[0]})
@@ -1587,6 +1594,32 @@ func TestPolicyCopilotInternalTargetsAreNotPublicModels(t *testing.T) {
 		h.HandleOpenAIChatCompletions(recorder, httptest.NewRequest(http.MethodPost, providerEndpointChatCompletions, strings.NewReader(body)))
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("direct %s status = %d, body = %s", model, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestPolicyResponsesBackedStreamFailureAfterOutputHidesUpstreamDetails(t *testing.T) {
+	for path, wantType := range map[string]string{
+		providerEndpointChatCompletions: `"code":"upstream_error"`,
+		providerEndpointMessages:        `"type":"rate_limit_error"`,
+	} {
+		upstream := newCopilotResponsesPolicyUpstream(t, policyClassifierSignals{TurnType: policyTurnTypeLookup, CodeScope: policyCodeScopeNone, RiskLevel: policyRiskLevelLow})
+		h := newCatalogTestHandler(t, WithCopilotBaseURL(upstream.server.URL),
+			WithProvidersConfig(directCopilotResponsesPolicyConfig(policyConfigModeEnforce)), WithPolicyRoutingMode(PolicyRoutingModeEnforce))
+		if err := h.InitializePolicyRouting(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		recorder := newConversationSignalWriter("answered by Luna")
+		upstream.failAfterDelta = recorder.matched
+		handle := h.HandleOpenAIChatCompletions
+		if path == providerEndpointMessages {
+			handle = h.HandleAnthropicMessages
+		}
+		handle(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(
+			`{"model":"gpt-5.6-semantic","stream":true,"max_tokens":256,"messages":[{"role":"user","content":"Explain one symbol."}]}`)))
+		body := recorder.body.String()
+		if !strings.Contains(body, "answered by Luna") || !strings.Contains(body, "upstream request failed") || !strings.Contains(body, wantType) || strings.Contains(body, "private") {
+			t.Fatalf("%s stream = %s, want output followed by a sanitized error", path, body)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -284,17 +285,27 @@ func runServiceInstall(args []string, deps serviceDeps, backend serviceBackend) 
 		}
 	}
 
-	settings := serviceSettings(explicit, envVars)
-	if _, err := proxy.ParsePolicyRoutingMode(settings["policy-routing"]); err != nil {
-		_, _ = fmt.Fprintf(deps.stderr, "error: invalid policy routing mode: %v\n", err)
-		return 2
+	setting := func(flagName, envName, fallback string) string {
+		if value, ok := explicit[flagName]; ok {
+			return value
+		}
+		value := fallback
+		for _, kv := range envVars {
+			if kv[0] == envName {
+				value = cmp.Or(strings.TrimSpace(kv[1]), fallback)
+			}
+		}
+		return value
 	}
-	if _, err := proxy.ParseStateBindingsOverrides(settings["state-bindings-mode"], settings["state-bindings-file"], settings["state-bindings-max-entries"]); err != nil {
-		_, _ = fmt.Fprintf(deps.stderr, "error: invalid state bindings configuration: %v\n", err)
+	_, policyErr := proxy.ParsePolicyRoutingMode(setting("policy-routing", "POLICY_ROUTING_MODE", "config"))
+	_, stateErr := proxy.ParseStateBindingsOverrides(setting("state-bindings-mode", "STATE_BINDINGS_MODE", "config"),
+		setting("state-bindings-file", "STATE_BINDINGS_FILE", ""), setting("state-bindings-max-entries", "STATE_BINDINGS_MAX_ENTRIES", ""))
+	if err := errors.Join(policyErr, stateErr); err != nil {
+		_, _ = fmt.Fprintf(deps.stderr, "error: invalid service settings: %v\n", err)
 		return 2
 	}
 
-	providersCfg, err := deps.loadProvidersConfig(settings["providers-config"])
+	providersCfg, err := deps.loadProvidersConfig(setting("providers-config", "PROVIDERS_CONFIG", ""))
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.stderr, "error: providers config validation failed: %v\n", err)
 		return 1
@@ -330,7 +341,7 @@ func runServiceInstall(args []string, deps serviceDeps, backend serviceBackend) 
 	}
 
 	if providersCfg.UsesCopilot() {
-		warnIfServiceLacksCopilotLogin(deps, settings["token-dir"], envFile, envVars)
+		warnIfServiceLacksCopilotLogin(deps, setting("token-dir", "TOKEN_DIR", ""), envFile, envVars)
 	}
 
 	location, _ := backend.location(deps)
@@ -385,36 +396,6 @@ func serviceServerArgs(flags *flag.FlagSet) ([]string, map[string]string, error)
 		}
 	})
 	return args, explicit, nil
-}
-
-func serviceSettings(explicit map[string]string, envVars [][2]string) map[string]string {
-	environment := make(map[string]string, len(envVars))
-	for _, kv := range envVars {
-		environment[kv[0]] = kv[1]
-	}
-	settings := make(map[string]string, len(serviceSettingEnvironment))
-	for name, key := range serviceSettingEnvironment {
-		value, ok := explicit[name]
-		if !ok {
-			value = environment[key]
-		}
-		settings[name] = value
-	}
-	for _, name := range []string{"policy-routing", "state-bindings-mode"} {
-		if _, ok := explicit[name]; !ok && strings.TrimSpace(settings[name]) == "" {
-			settings[name] = "config"
-		}
-	}
-	return settings
-}
-
-var serviceSettingEnvironment = map[string]string{
-	"policy-routing":             "POLICY_ROUTING_MODE",
-	"providers-config":           "PROVIDERS_CONFIG",
-	"state-bindings-file":        "STATE_BINDINGS_FILE",
-	"state-bindings-max-entries": "STATE_BINDINGS_MAX_ENTRIES",
-	"state-bindings-mode":        "STATE_BINDINGS_MODE",
-	"token-dir":                  "TOKEN_DIR",
 }
 
 func isServiceOnlyFlag(name string) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -419,13 +420,13 @@ func resolveLaunchDryRunModelInfo(cfg proxy.ProvidersConfig, modelID string) (la
 		return launchModelInfoFromProviderConfig(configuredModel), found, err
 	}
 
-	policyModel, found, err := proxy.ResolveStaticPolicyModel(cfg, modelID)
-	if err != nil || !found {
+	raw, err := proxy.StaticPolicyModelMetadata(cfg, modelID)
+	if err != nil || raw == nil {
 		return launch.ModelInfo{}, false, err
 	}
-	model := launchModelInfoFromProviderConfig(policyModel)
-	model.OwnedBy = launch.PolicyModelOwner
-	return model, true, nil
+	var model launch.ModelInfo
+	err = json.Unmarshal(raw, &model)
+	return model, err == nil, err
 }
 
 func launchModelInfoFromProviderConfig(cfg proxy.ProviderModelConfig) launch.ModelInfo {

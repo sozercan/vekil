@@ -193,31 +193,23 @@ func (h *ProxyHandler) HandleDashboardInsight(w http.ResponseWriter, r *http.Req
 		done <- insightResult{text: extractOpenAIReplyText(rec.body.Bytes()), status: rec.status}
 	}()
 
+	var res insightResult
 	select {
-	case res := <-done:
-		if insightCtx.Err() != nil {
-			writeInsightError(w, insightInterruption(r.Context()))
-			return
-		}
-		if res.status != http.StatusOK {
-			writeInsightError(w, fmt.Sprintf("insight model returned %d", res.status))
-			return
-		}
-		if res.text == "" {
-			writeInsightError(w, "insight model returned no text")
-			return
-		}
-		_ = json.NewEncoder(w).Encode(insightResponse{Insight: res.text, Model: model})
+	case res = <-done:
 	case <-insightCtx.Done():
-		writeInsightError(w, insightInterruption(r.Context()))
 	}
-}
-
-func insightInterruption(requestCtx context.Context) string {
-	if requestCtx.Err() != nil {
-		return "request cancelled"
+	switch {
+	case r.Context().Err() != nil:
+		writeInsightError(w, "request cancelled")
+	case insightCtx.Err() != nil:
+		writeInsightError(w, "insight timed out")
+	case res.status != http.StatusOK:
+		writeInsightError(w, fmt.Sprintf("insight model returned %d", res.status))
+	case res.text == "":
+		writeInsightError(w, "insight model returned no text")
+	default:
+		_ = json.NewEncoder(w).Encode(insightResponse{Insight: res.text, Model: model})
 	}
-	return "insight timed out"
 }
 
 func writeInsightError(w http.ResponseWriter, msg string) {

@@ -466,12 +466,10 @@ func responsesChatFailureStatus(errorType, code string) int {
 	if status, _, ok := classifyResponsesErrorCode(code); ok {
 		return status
 	}
-	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "vector_store_timeout":
+	if strings.EqualFold(strings.TrimSpace(code), "vector_store_timeout") {
 		return http.StatusGatewayTimeout
-	case "invalid_prompt", "bio_policy", "invalid_image", "invalid_image_format", "invalid_base64_image", "invalid_image_url",
-		"image_too_large", "image_too_small", "image_parse_error", "image_content_policy_violation", "invalid_image_mode",
-		"image_file_too_large", "unsupported_image_media_type", "empty_image_file", "failed_to_download_image", "image_file_not_found":
+	}
+	if responsesChatErrorTypeForCode(code) == "invalid_request_error" {
 		return http.StatusBadRequest
 	}
 	switch strings.ToLower(strings.TrimSpace(errorType)) {
