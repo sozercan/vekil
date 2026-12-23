@@ -3,6 +3,7 @@ package proxy
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -22,23 +23,49 @@ func TestAccumulateOpenAIUsageAddsReasoningAcrossFieldShapes(t *testing.T) {
 	}
 }
 
-func TestStreamedChatUsageSplitAcrossChunksIsMerged(t *testing.T) {
-	stream := `data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":100}}` + "\n\n" +
-		`data: {"id":"c","choices":[],"usage":{"completion_tokens":7}}` + "\n\n" + "data: [DONE]\n\n"
-	response, err := aggregateStreamToResponse(io.NopCloser(strings.NewReader(stream)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if usage := response.Usage; usage == nil || usage.PromptTokens != 100 || usage.CompletionTokens != 7 || usage.TotalTokens != 107 {
-		t.Fatalf("usage = %+v, want 100/7/107", response.Usage)
-	}
-}
+func TestStreamedChatUsageInheritsOnlyAbsentCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		reports                   []string
+		prompt, completion, total int
+	}{
+		{"split counts", []string{`{"prompt_tokens":100}`, `{"completion_tokens":7}`}, 100, 7, 107},
+		{"latest cumulative report", []string{`{"prompt_tokens":100,"completion_tokens":3,"total_tokens":103}`, `{"prompt_tokens":100,"completion_tokens":7,"total_tokens":107}`}, 100, 7, 107},
+		{"explicit zero correction", []string{`{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`, `{"prompt_tokens":10,"completion_tokens":0,"total_tokens":10}`}, 10, 0, 10},
+		{"all counts corrected to zero", []string{`{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`}, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stream strings.Builder
+			for _, usage := range tc.reports {
+				stream.WriteString(`data: {"id":"c","choices":[{"index":0,"delta":{"content":"x"}}],"usage":` + usage + "}\n\n")
+			}
+			stream.WriteString("data: [DONE]\n\n")
+			check := func(lane string, usage *models.OpenAIUsage) {
+				t.Helper()
+				if usage == nil || usage.PromptTokens != tc.prompt || usage.CompletionTokens != tc.completion || usage.TotalTokens != tc.total {
+					t.Errorf("%s usage = %+v, want %d/%d/%d", lane, usage, tc.prompt, tc.completion, tc.total)
+				}
+			}
+			body := func() io.ReadCloser { return io.NopCloser(strings.NewReader(stream.String())) }
 
-func TestStreamedChatUsageKeepsLatestCumulativeCounts(t *testing.T) {
-	previous := &models.OpenAIUsage{PromptTokens: 100, CompletionTokens: 3, TotalTokens: 103}
-	current := &models.OpenAIUsage{PromptTokens: 100, CompletionTokens: 7, TotalTokens: 107}
-	if got := mergeStreamedOpenAIUsage(previous, current); got.CompletionTokens != 7 || got.TotalTokens != 107 {
-		t.Fatalf("usage = %+v", got)
+			response, err := aggregateStreamToResponse(body())
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("aggregate", response.Usage)
+
+			var streamed *models.OpenAIUsage
+			var final *models.OpenAIResponse
+			record := func(usage *models.OpenAIUsage) { streamed = usage }
+			keep := func(response *models.OpenAIResponse) { final = response }
+			streamOpenAIToAnthropicWithLifecycle(httptest.NewRecorder(), body(), "m", "msg", nil, keep, streamLifecycleHooks{}, record)
+			check("Anthropic stream", streamed)
+			check("Anthropic final", final.Usage)
+
+			streamOpenAIChatPassthroughWithLifecycle(httptest.NewRecorder(), body(), "m", false, nil, keep, streamLifecycleHooks{}, record)
+			check("passthrough stream", streamed)
+			check("passthrough final", final.Usage)
+		})
 	}
 }
 

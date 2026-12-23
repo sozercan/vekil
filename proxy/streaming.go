@@ -769,6 +769,7 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 	progress := upstreamProgressNone
 	sawDone := false
 	var streamReadErr error
+	var usage chatPassthroughUsage
 	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
 		result := inspectOpenAIChatStreamEvent(eventType, data)
@@ -788,6 +789,7 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 		if result.chunk == nil {
 			return true
 		}
+		usage.accumulate(data, result.chunk)
 		return onChunk == nil || onChunk(*result.chunk)
 	}
 
@@ -961,6 +963,15 @@ func (u *chatPassthroughUsage) observe(data string, chunk *models.OpenAIStreamCh
 		return nil
 	}
 	return u.report(fields.Usage, fields.CopilotUsage)
+}
+
+func (u *chatPassthroughUsage) accumulate(data string, chunk *models.OpenAIStreamChunk) {
+	if chunk == nil || chunk.Usage == nil {
+		return
+	}
+	if observed := u.observe(data, chunk); observed != nil {
+		chunk.Usage = observed.Usage
+	}
 }
 
 func (u *chatPassthroughUsage) report(raw, copilot json.RawMessage) *models.OpenAIStreamChunk {
@@ -2174,7 +2185,7 @@ func (a *openAIResponseAggregator) addChunk(chunk models.OpenAIStreamChunk) {
 
 func (a *openAIResponseAggregator) addUsage(usage *models.OpenAIUsage, copilot json.RawMessage) {
 	if usage != nil {
-		a.response.Usage = mergeStreamedOpenAIUsage(a.response.Usage, usage)
+		a.response.Usage = usage
 	}
 	if !rawJSONIsNullOrEmpty(copilot) {
 		a.response.CopilotUsage = bytes.Clone(copilot)

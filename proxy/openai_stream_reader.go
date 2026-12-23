@@ -238,7 +238,7 @@ func consumeOpenAIStreamChunks(r io.Reader, onChunk func(models.OpenAIStreamChun
 
 	sawDone := false
 	var streamReadErr error
-	var usage *models.OpenAIUsage
+	var usage chatPassthroughUsage
 	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
 		data = strings.TrimSpace(data)
@@ -260,10 +260,7 @@ func consumeOpenAIStreamChunks(r io.Reader, onChunk func(models.OpenAIStreamChun
 			return false
 		}
 
-		if chunk.Usage != nil {
-			usage = mergeStreamedOpenAIUsage(usage, chunk.Usage)
-			chunk.Usage = usage
-		}
+		usage.accumulate(data, chunk)
 		return onChunk == nil || onChunk(*chunk)
 	}
 
