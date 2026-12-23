@@ -2634,7 +2634,7 @@ func stripUnsupportedResponsesRequestFields(bodyBytes []byte, provider *provider
 				strippedFields = append(strippedFields, stripped...)
 			}
 		}
-		if rawInput, ok := payload["input"]; ok && bytes.Contains(bodyBytes, []byte(responsesAdditionalToolsType)) {
+		if rawInput, ok := payload["input"]; ok && responsesBodyMayContainAdditionalTools(bodyBytes) {
 			rewrittenInput, remaining, stripped := stripUnsupportedResponsesAdditionalTools(rawInput, unsupportedToolTypes, strippedToolTypes)
 			remainingTools += remaining
 			if len(stripped) > 0 {
@@ -2693,7 +2693,7 @@ func responsesRequestNeedsUnsupportedFieldRewrite(bodyBytes []byte, unsupportedT
 	if !hasUnsupportedToolMarker {
 		return false
 	}
-	if bytes.Contains(bodyBytes, []byte(responsesAdditionalToolsType)) {
+	if responsesBodyMayContainAdditionalTools(bodyBytes) {
 		return true
 	}
 
@@ -2881,6 +2881,10 @@ func stripUnsupportedResponsesToolChoice(rawToolChoice json.RawMessage, noRemain
 		return rawToolChoice, false
 	}
 	return rewritten, true
+}
+
+func responsesBodyMayContainAdditionalTools(body []byte) bool {
+	return bytes.Contains(body, []byte(responsesAdditionalToolsType)) || bytes.Contains(body, []byte(`\u`))
 }
 
 func stripUnsupportedResponsesTools(rawTools json.RawMessage, path string, unsupported, strippedTypes map[string]struct{}) (json.RawMessage, int, []string) {

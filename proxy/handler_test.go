@@ -14854,6 +14854,11 @@ func TestStripUnsupportedResponsesRequestFields_CoversAdditionalToolsAndAllowedT
 			`{"input":[` + user + `]}`,
 		},
 		{
+			"escaped marker",
+			`{"input":[{"type":"additional\u005ftools","tools":[` + image + `,` + function + `]}]}`,
+			`{"input":[{"type":"additional_tools","tools":[` + function + `]}]}`,
+		},
+		{
 			"supported tools only",
 			`{"input":[{"type":"additional_tools","tools":[` + function + `]},{"type":"image_generation_call","id":"ig"}]}`,
 			`{"input":[{"type":"additional_tools","tools":[` + function + `]},{"type":"image_generation_call","id":"ig"}]}`,
