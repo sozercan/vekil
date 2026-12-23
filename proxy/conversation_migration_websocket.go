@@ -33,6 +33,9 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 			previousID = source.ResponseID
 		}
 	}
+	if previousID == "" {
+		request = request.inheriting(plan.inheritedFields)
+	}
 	body, err := request.upstreamBody(input...)
 	if err != nil {
 		return nil, err

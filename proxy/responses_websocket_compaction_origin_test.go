@@ -252,3 +252,157 @@ func TestConversationMigrationWebSocketUnprotectedTurnsKeepSessionTarget(t *test
 		})
 	}
 }
+
+func TestResponsesWebSocketCompactionKeepsAdditionalTools(t *testing.T) {
+	bodies := make(chan string, 4)
+	h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- string(body)
+		if !strings.Contains(string(body), `"stream":true`) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resp-summary","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}]}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, responsesRouteSSE("response.completed", `{"type":"response.completed","response":{"id":"resp-turn","status":"completed","output":[]}}`))
+	})
+	h.responsesWS = ResponsesWebSocketConfig{Enabled: true}
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
+	defer func() { _ = conn.Close() }()
+	previous := ""
+	for _, input := range [][]any{
+		{conversationToolCatalog("edit_once"), map[string]any{"role": "user", "content": "first"}},
+		{map[string]any{"type": "compaction_trigger"}},
+		{map[string]any{"role": "user", "content": "second"}},
+	} {
+		request := map[string]any{"type": "response.create", "model": "gpt-5.4", "input": input}
+		if previous != "" {
+			request["previous_response_id"] = previous
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		previous, _ = readCompactionOriginTurn(t, conn)
+	}
+	<-bodies
+	<-bodies
+	if body := <-bodies; strings.Count(body, "edit_once") != 1 || !strings.Contains(body, "second") {
+		t.Fatalf("continuation lost or duplicated the tool catalog: %s", body)
+	}
+}
+
+func TestConversationMigrationWebSocketCheckpointInheritsSavedContext(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("staged=%t/replaced=%t", staged, replaced), func(t *testing.T) {
+				bodies := make(chan string, 8)
+				var sends atomic.Int32
+				h, _ := newConversationAPIHandler(t, routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(req.URL.Path, "/models") {
+						return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+					}
+					body, _ := io.ReadAll(req.Body)
+					bodies <- string(body)
+					req.Body = io.NopCloser(strings.NewReader(string(body)))
+					return conversationResponse(t, req, fmt.Sprintf("resp-%d", sends.Add(1)), conversationText("answer")), nil
+				}), nil)
+				conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), http.Header{"Session_id": {"ws-context"}})
+				defer func() { _ = conn.Close() }()
+				send := func(previous string, fields map[string]any) string {
+					t.Helper()
+					fields["type"], fields["model"], fields["store"] = "response.create", "coding", false
+					if previous != "" {
+						fields["previous_response_id"] = previous
+					}
+					if err := conn.WriteJSON(fields); err != nil {
+						t.Fatal(err)
+					}
+					id, _ := readCompactionOriginTurn(t, conn)
+					return id
+				}
+				user := func(text string) map[string]any { return map[string]any{"role": "user", "content": text} }
+				previous := send("", map[string]any{
+					"instructions": "saved instruction",
+					"tools":        []any{map[string]any{"type": "function", "name": "saved_tool", "parameters": map[string]any{"type": "object"}}},
+					"input":        []any{conversationToolCatalog("saved_catalog"), user("first")},
+				})
+				<-bodies
+				if staged {
+					previous = send(previous, map[string]any{"generate": false, "input": []any{user("staged")}})
+				}
+				compact := map[string]any{"input": []any{map[string]any{"type": "compaction_trigger"}}}
+				follow := func(text string) map[string]any { return map[string]any{"input": []any{user(text)}} }
+				want, omit := []string{"saved instruction", "saved_tool", "saved_catalog"}, []string{"new_catalog"}
+				if replaced {
+					compact["input"] = []any{conversationToolCatalog("new_catalog"), map[string]any{"type": "compaction_trigger"}}
+					want, omit = []string{"saved instruction", "saved_tool", "new_catalog"}, []string{"saved_catalog"}
+				}
+				previous = send(previous, compact)
+				if body := <-bodies; !strings.Contains(body, "first") || staged && !strings.Contains(body, "staged") {
+					t.Fatalf("compaction lost history: %s", body)
+				}
+				for _, text := range []string{"second", "third"} {
+					previous = send(previous, follow(text))
+					body := <-bodies
+					for _, value := range append([]string{text}, want...) {
+						if strings.Count(body, value) != 1 {
+							t.Fatalf("%s turn carries %q %d times: %s", text, value, strings.Count(body, value), body)
+						}
+					}
+					for _, value := range omit {
+						if strings.Contains(body, value) {
+							t.Fatalf("%s turn still carries %q: %s", text, value, body)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestConversationMigrationWebSocketCompactsSecondaryTurnAfterReconnect(t *testing.T) {
+	var eastDown atomic.Bool
+	eastDown.Store(true)
+	var sends atomic.Int32
+	hosts := make(chan string, 8)
+	h, _ := newConversationAPIHandler(t, routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+		}
+		host, _, _ := strings.Cut(req.URL.Host, ".")
+		if host == "east" && eastDown.Load() {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+		}
+		hosts <- host
+		return conversationResponse(t, req, fmt.Sprintf("resp-%d", sends.Add(1)), conversationText("answer")), nil
+	}), nil)
+	server := startResponsesWebSocketProxyServer(t, h)
+	turn := func(conn *websocket.Conn, previous string, input any) string {
+		t.Helper()
+		request := map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{input}}
+		if previous != "" {
+			request["previous_response_id"] = previous
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := readCompactionOriginTurn(t, conn)
+		return id
+	}
+	first := mustDialResponsesWebSocket(t, server, nil)
+	previous := turn(first, "", map[string]any{"role": "user", "content": "first"})
+	if host := <-hosts; host != "west" {
+		t.Fatalf("first turn ran on %s", host)
+	}
+	_ = first.Close()
+	eastDown.Store(false)
+
+	second := mustDialResponsesWebSocket(t, server, nil)
+	defer func() { _ = second.Close() }()
+	previous = turn(second, previous, map[string]any{"type": "compaction_trigger"})
+	checkpointHost := <-hosts
+	turn(second, previous, map[string]any{"role": "user", "content": "second"})
+	if host := <-hosts; host != checkpointHost {
+		t.Fatalf("continuation ran on %s, checkpoint on %s", host, checkpointHost)
+	}
+}

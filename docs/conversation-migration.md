@@ -138,8 +138,8 @@ as history. Later failover cannot reconstruct an unprotected turn, and a
 response-ID continuation from an unprotected completion returns
 `conversation_history_unavailable`. The exception is a WebSocket
 `compaction_trigger`: Vekil summarizes the full saved history, and response-ID
-continuations from that checkpoint keep working on the same connection, still
-unprotected. They are not recoverable after a reconnect. Encrypted compaction or a summary cannot
+continuations from that checkpoint keep working on the same connection with the
+saved instructions and tools, still unprotected. They are not recoverable after a reconnect. Encrypted compaction or a summary cannot
 prove that the original conversation is complete. Supply the original visible
 history; Vekil does not invent a checkpoint. Automatic HTTP/WebSocket compaction
 and the legacy encrypted-content retry are disabled for protected turns.
