@@ -436,3 +436,65 @@ func TestConversationMigrationWebSocketCheckpointIsNotAutoCompacted(t *testing.T
 		t.Fatalf("upstream sends = %d, want one per turn without automatic compaction", got)
 	}
 }
+
+func TestConversationMigrationWebSocketCheckpointAcceptsResentContext(t *testing.T) {
+	bodies := make(chan string, 8)
+	var sends atomic.Int32
+	h, _ := newConversationAPIHandler(t, routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+		}
+		body, _ := io.ReadAll(req.Body)
+		bodies <- string(body)
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		return conversationResponse(t, req, fmt.Sprintf("resp-%d", sends.Add(1)), conversationText("answer")), nil
+	}), nil)
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
+	defer func() { _ = conn.Close() }()
+	tools := func(name string) []any {
+		return []any{map[string]any{"type": "function", "name": name, "parameters": map[string]any{"type": "object"}}}
+	}
+	previous := ""
+	for _, turn := range []struct {
+		name       string
+		fields     map[string]any
+		want, omit []string
+		fresh      bool
+	}{
+		{name: "saved", fields: map[string]any{"instructions": "saved instruction", "tools": tools("saved_tool")}, want: []string{"saved instruction", "saved_tool"}},
+		{name: "compact", fields: map[string]any{"input": []any{map[string]any{"type": "compaction_trigger"}}}},
+		{name: "resent", fields: map[string]any{"instructions": "saved instruction", "tools": tools("saved_tool")}, want: []string{"saved instruction", "saved_tool"}},
+		{name: "omitted", fields: map[string]any{}, want: []string{"saved instruction", "saved_tool"}},
+		{name: "replaced", fields: map[string]any{"instructions": "new instruction", "tools": tools("new_tool")}, want: []string{"new instruction", "new_tool"}, omit: []string{"saved instruction", "saved_tool"}},
+		{name: "omitted after replacement", fields: map[string]any{}, want: []string{"new instruction", "new_tool"}, omit: []string{"saved instruction", "saved_tool"}},
+		{name: "compact with replacement", fields: map[string]any{"instructions": "compact instruction", "input": []any{map[string]any{"type": "compaction_trigger"}}}},
+		{name: "omitted after compaction", fields: map[string]any{}, want: []string{"compact instruction", "new_tool"}, omit: []string{"new instruction", "saved_tool"}},
+		{name: "compact supplied history", fresh: true, fields: map[string]any{"instructions": "supplied instruction", "input": []any{
+			map[string]any{"role": "user", "content": "supplied history"}, map[string]any{"type": "compaction_trigger"},
+		}}},
+		{name: "omitted after supplied history", fields: map[string]any{}, want: []string{"supplied instruction"}, omit: []string{"compact instruction", "new_tool"}},
+	} {
+		request := map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{map[string]any{"role": "user", "content": turn.name}}}
+		for key, value := range turn.fields {
+			request[key] = value
+		}
+		if previous != "" && !turn.fresh {
+			request["previous_response_id"] = previous
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		previous, _ = readCompactionOriginTurn(t, conn)
+		body := <-bodies
+		for _, value := range turn.want {
+			if strings.Count(body, value) != 1 {
+				t.Fatalf("%s: request carries %q %d times: %s", turn.name, value, strings.Count(body, value), body)
+			}
+		}
+		for _, value := range turn.omit {
+			if strings.Contains(body, value) {
+				t.Fatalf("%s: request still carries %q: %s", turn.name, value, body)
+			}
+		}
+	}
+}

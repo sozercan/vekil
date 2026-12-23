@@ -1896,6 +1896,9 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 	if request.PreviousResponseID == "" || plan.conversationComplete {
 		plan.resetHistory = true
 		plan.fullReplaySegments = [][]json.RawMessage{request.Input}
+		if migration && plan.hasCompactionTrigger() {
+			plan.inheritedFields = request.contextFields(nil)
+		}
 		return plan, nil
 	}
 	if migration && !s.replaysProxyHistory(request.PreviousResponseID) {
@@ -1908,14 +1911,15 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 		plan.currentInput = append(cloneRawMessages(snapshot.Input), request.Input...)
 		plan.fullReplaySegments = [][]json.RawMessage{plan.currentInput}
 		if plan.hasCompactionTrigger() {
-			plan.inheritSnapshot(snapshot)
+			plan.inheritSnapshot(request, snapshot)
 		}
 		return plan, nil
 	}
 	if request.PreviousResponseID != s.lastResponseID {
 		return responsesWebSocketRequestPlan{}, fmt.Errorf("unknown previous_response_id %q for websocket session", request.PreviousResponseID)
 	}
-	if plan.signature != s.lastSignature {
+	resumesCheckpoint := migration && !strings.HasPrefix(request.PreviousResponseID, "vekil-ws-")
+	if !resumesCheckpoint && plan.signature != s.lastSignature {
 		return responsesWebSocketRequestPlan{}, fmt.Errorf("incremental websocket request changed non-input fields")
 	}
 
@@ -1932,13 +1936,13 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 		plan.currentInput = append(cloneRawMessages(catalogs), history...)
 		plan.currentInput = append(plan.currentInput, request.Input...)
 		plan.fullReplaySegments = [][]json.RawMessage{plan.currentInput}
-		plan.inheritedFields = s.inheritedFields
+		plan.inheritedFields = request.contextFields(s.inheritedFields)
 		if plan.hasCompactionTrigger() && plan.conversationSourceID != "" {
 			snapshot, err := h.conversationHistory.lookupResponse(route.public.routeID, plan.conversationSourceID)
 			if err != nil {
 				return responsesWebSocketRequestPlan{}, conversationRequestError(err)
 			}
-			plan.inheritSnapshot(snapshot)
+			plan.inheritSnapshot(request, snapshot)
 		}
 	}
 	if s.planNativeDelta(&plan, request) {
@@ -1949,14 +1953,25 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 	return plan, nil
 }
 
-func (p *responsesWebSocketRequestPlan) inheritSnapshot(snapshot *conversationSnapshot) {
-	p.inheritedFields = nil
+func (r *responsesWebSocketCreateRequest) contextFields(inherited []responsesWebSocketJSONField) []responsesWebSocketJSONField {
+	var fields []responsesWebSocketJSONField
+	for _, field := range r.inheriting(inherited).upstreamFields {
+		if field.key == "instructions" || field.key == "tools" {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+func (p *responsesWebSocketRequestPlan) inheritSnapshot(request *responsesWebSocketCreateRequest, snapshot *conversationSnapshot) {
+	var saved []responsesWebSocketJSONField
 	if len(snapshot.Instructions) > 0 {
-		p.inheritedFields = append(p.inheritedFields, responsesWebSocketJSONField{key: "instructions", value: snapshot.Instructions})
+		saved = append(saved, responsesWebSocketJSONField{key: "instructions", value: snapshot.Instructions})
 	}
 	if len(snapshot.Tools) > 0 {
-		p.inheritedFields = append(p.inheritedFields, responsesWebSocketJSONField{key: "tools", value: snapshot.Tools})
+		saved = append(saved, responsesWebSocketJSONField{key: "tools", value: snapshot.Tools})
 	}
+	p.inheritedFields = request.contextFields(saved)
 	if catalogs, _ := partitionResponsesAdditionalToolsInputItems(p.currentInput); len(catalogs) == 0 {
 		p.currentInput = append(cloneRawMessages(snapshot.AdditionalTools), p.currentInput...)
 		p.fullReplaySegments = [][]json.RawMessage{p.currentInput}
