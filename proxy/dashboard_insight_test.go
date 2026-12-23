@@ -314,3 +314,41 @@ func TestExtractOpenAIReplyText(t *testing.T) {
 		t.Fatalf("empty: got %q", got)
 	}
 }
+
+func TestDashboardInsightCancelsUpstreamWhenClientLeaves(t *testing.T) {
+	h, err := NewProxyHandler(auth.NewTestAuthenticator("test-token"), logger.NewWithWriter(logger.LevelError, io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	h.providersConfig.InsightModel = "gpt-5"
+	started, canceled := make(chan struct{}), make(chan struct{})
+	h.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		<-req.Context().Done()
+		close(canceled)
+		return nil, req.Context().Err()
+	})}
+	ctx, cancel := context.WithCancel(t.Context())
+	recorder := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.HandleDashboardInsight(recorder, httptest.NewRequest(http.MethodPost, "/dashboard/insight", strings.NewReader(`{}`)).WithContext(ctx))
+	}()
+	for _, step := range []struct {
+		name string
+		wait <-chan struct{}
+		next func()
+	}{{"upstream request", started, cancel}, {"handler return", done, func() {}}, {"upstream cancellation", canceled, func() {}}} {
+		select {
+		case <-step.wait:
+			step.next()
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", step.name)
+		}
+	}
+	if !strings.Contains(recorder.Body.String(), "request cancelled") {
+		t.Fatalf("body = %s", recorder.Body.String())
+	}
+}

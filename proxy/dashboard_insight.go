@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -167,7 +168,10 @@ func (h *ProxyHandler) HandleDashboardInsight(w http.ResponseWriter, r *http.Req
 		writeInsightError(w, "failed to build insight request")
 		return
 	}
-	innerReq = innerReq.WithContext(withTaskInferenceKind(suppressRouteAttemptStats(innerReq.Context()), taskInsight))
+	insightCtx, cancelInsight := context.WithTimeout(context.Background(), insightUpstreamTimeout)
+	defer cancelInsight()
+	defer context.AfterFunc(r.Context(), cancelInsight)()
+	innerReq = innerReq.WithContext(withTaskInferenceKind(suppressRouteAttemptStats(insightCtx), taskInsight))
 	innerReq.Header.Set("Content-Type", "application/json")
 	innerReq.Header.Set("User-Agent", "vekil-dashboard-insight")
 
@@ -191,6 +195,10 @@ func (h *ProxyHandler) HandleDashboardInsight(w http.ResponseWriter, r *http.Req
 
 	select {
 	case res := <-done:
+		if insightCtx.Err() != nil {
+			writeInsightError(w, insightInterruption(r.Context()))
+			return
+		}
 		if res.status != http.StatusOK {
 			writeInsightError(w, fmt.Sprintf("insight model returned %d", res.status))
 			return
@@ -200,11 +208,16 @@ func (h *ProxyHandler) HandleDashboardInsight(w http.ResponseWriter, r *http.Req
 			return
 		}
 		_ = json.NewEncoder(w).Encode(insightResponse{Insight: res.text, Model: model})
-	case <-time.After(insightUpstreamTimeout):
-		writeInsightError(w, "insight timed out")
-	case <-r.Context().Done():
-		writeInsightError(w, "request cancelled")
+	case <-insightCtx.Done():
+		writeInsightError(w, insightInterruption(r.Context()))
 	}
+}
+
+func insightInterruption(requestCtx context.Context) string {
+	if requestCtx.Err() != nil {
+		return "request cancelled"
+	}
+	return "insight timed out"
 }
 
 func writeInsightError(w http.ResponseWriter, msg string) {

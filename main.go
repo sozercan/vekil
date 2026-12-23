@@ -272,7 +272,7 @@ func defaultConfigValidateDeps() configValidateDeps {
 		stderr:                      os.Stderr,
 		validateProvidersConfigFile: proxy.ValidateProvidersConfigFile,
 		validateProvidersConfigFileLive: func(ctx context.Context, path string) error {
-			return proxy.ValidateProvidersConfigFileLive(ctx, path, proxy.WithCopilotHeaderConfig(copilotHeaderConfigFromEnv()))
+			return proxy.ValidateProvidersConfigFileLive(ctx, path, proxy.WithCopilotHeaderConfig(proxy.CopilotHeaderConfigFromEnvironment()))
 		},
 	}
 }
@@ -743,7 +743,7 @@ func runServe() {
 			proxy.WithStateBindingsConfig(stateBindings),
 			proxy.WithPolicyRoutingMode(policyRoutingMode),
 			proxy.WithResponsesOverChatModels(*serve.responsesOverChatModels),
-			proxy.WithDeferredDynamicProviderModelValidation(providersCfg.UsesCopilot()),
+			proxy.WithDeferredDynamicProviderModelValidation(true),
 		),
 	)
 	if err != nil {

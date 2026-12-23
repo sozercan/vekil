@@ -2352,7 +2352,7 @@ func (a *openAIResponseAggregator) buildMessage(choice *aggregatedOpenAIChoice, 
 		if argumentBuilder := choice.toolCallArguments[toolIndex]; argumentBuilder != nil {
 			toolCall.Function.Arguments = argumentBuilder.String()
 		}
-		if !options.preserveInvalidToolArguments && !json.Valid([]byte(toolCall.Function.Arguments)) {
+		if !options.preserveInvalidToolArguments && !chatGenerationInterrupted(choice.finishReason) && !json.Valid([]byte(toolCall.Function.Arguments)) {
 			toolCall.Function.Arguments = "{}"
 		}
 		message.ToolCalls = append(message.ToolCalls, toolCall)

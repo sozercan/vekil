@@ -502,7 +502,7 @@ func (s *geminiStreamState) finish() bool {
 }
 
 func (s *geminiStreamState) finalResponse(aggregator *openAIResponseAggregator) *models.OpenAIResponse {
-	if !geminiGenerationInterrupted(s.storedFinishReason) {
+	if !chatGenerationInterrupted(&s.storedFinishReason) {
 		return aggregator.buildResponse()
 	}
 	resp := aggregator.buildResponseWithOptions(openAIResponseBuildOptions{preserveInvalidToolArguments: true})

@@ -323,7 +323,7 @@ func runLaunchAgent(target launchTargetSpec, args []string, stderr io.Writer) in
 		opts.port,
 		server.WithInboundAuthToken(localToken),
 		server.WithStreamingUpstreamTimeout(opts.streamingUpstreamTimeout),
-		server.WithCopilotHeaderConfig(copilotHeaderConfigFromEnv()),
+		server.WithCopilotHeaderConfig(proxy.CopilotHeaderConfigFromEnvironment()),
 		server.WithProxyOptions(
 			proxy.WithProvidersConfig(providersCfg),
 			proxy.WithStateBindingsConfig(opts.stateBindings),
@@ -509,17 +509,6 @@ func (p *agentLaunchProxy) MessagesAliasResolvesTo(ctx context.Context, alias, m
 		MessagesAliasResolvesTo(context.Context, string, string) bool
 	})
 	return ok && resolver.MessagesAliasResolvesTo(ctx, alias, model)
-}
-
-func copilotHeaderConfigFromEnv() proxy.CopilotHeaderConfig {
-	return proxy.CopilotHeaderConfig{
-		EditorVersion:       getEnv("COPILOT_EDITOR_VERSION", ""),
-		EditorPluginVersion: getEnv("COPILOT_PLUGIN_VERSION", ""),
-		UserAgent:           getEnv("COPILOT_USER_AGENT", ""),
-		IntegrationID:       getEnv("COPILOT_INTEGRATION_ID", ""),
-		GitHubAPIVersion:    getEnv("COPILOT_GITHUB_API_VERSION", ""),
-		OpenAIIntent:        getEnv("COPILOT_OPENAI_INTENT", ""),
-	}
 }
 
 func newLaunchToken() (string, error) {

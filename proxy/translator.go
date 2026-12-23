@@ -1128,6 +1128,10 @@ func translateToolChoice(tc *models.AnthropicToolChoice) (json.RawMessage, error
 	}
 }
 
+func chatGenerationInterrupted(finishReason *string) bool {
+	return finishReason != nil && (*finishReason == "length" || *finishReason == "content_filter")
+}
+
 func MapStopReason(finishReason *string) string {
 	if finishReason == nil || *finishReason == "" {
 		return "end_turn"
@@ -1197,6 +1201,9 @@ func TranslateOpenAIToAnthropic(resp *models.OpenAIResponse, model string) *mode
 		for _, tc := range msg.ToolCalls {
 			input := json.RawMessage(tc.Function.Arguments)
 			if !json.Valid(input) {
+				if chatGenerationInterrupted(choice.FinishReason) {
+					continue
+				}
 				input = json.RawMessage(`{}`)
 			}
 			content = append(content, models.ContentBlock{

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -855,6 +856,17 @@ func (h *ProxyHandler) recordLearnedCompactTarget(key compactLearnedTargetKey, t
 }
 
 type Option func(*ProxyHandler)
+
+func CopilotHeaderConfigFromEnvironment() CopilotHeaderConfig {
+	return CopilotHeaderConfig{
+		EditorVersion:       os.Getenv("COPILOT_EDITOR_VERSION"),
+		EditorPluginVersion: os.Getenv("COPILOT_PLUGIN_VERSION"),
+		UserAgent:           os.Getenv("COPILOT_USER_AGENT"),
+		IntegrationID:       os.Getenv("COPILOT_INTEGRATION_ID"),
+		GitHubAPIVersion:    os.Getenv("COPILOT_GITHUB_API_VERSION"),
+		OpenAIIntent:        os.Getenv("COPILOT_OPENAI_INTENT"),
+	}
+}
 
 func WithCopilotHeaderConfig(cfg CopilotHeaderConfig) Option {
 	return func(h *ProxyHandler) {
