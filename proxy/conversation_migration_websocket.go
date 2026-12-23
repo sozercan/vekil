@@ -53,6 +53,11 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 	if err := h.applyExplicitRequestStateBinding(operation, body, headers); err != nil {
 		return nil, err
 	}
+	if operation.conversation == nil {
+		if err := s.keepExplicitRouteTarget(operation.route, operation); err != nil {
+			return nil, err
+		}
+	}
 	if turn := operation.conversation; turn != nil {
 		turn.bridged = true
 		turn.toolContexts, turn.toolScope = s.toolContexts, s.toolScope

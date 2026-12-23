@@ -2873,7 +2873,7 @@ func stripUnsupportedResponsesToolChoice(rawToolChoice json.RawMessage, noRemain
 		return rawToolChoice, false
 	}
 	if remaining == 0 {
-		return nil, true
+		return json.RawMessage(`"none"`), true
 	}
 	choice["tools"] = allowed
 	rewritten, err := json.Marshal(choice)

@@ -1200,26 +1200,30 @@ func (s *responsesWebSocketSession) prepareExplicitRouteOperation(h *ProxyHandle
 		return routedCtx, operation, route, nil
 	}
 
+	return routedCtx, operation, route, s.keepExplicitRouteTarget(route, operation)
+}
+
+func (s *responsesWebSocketSession) keepExplicitRouteTarget(route *modelRoute, operation *routeOperation) error {
 	if s.explicitTargetID == "" {
-		return routedCtx, operation, route, nil
+		return nil
 	}
 	if route == nil || route.public.routeID != s.explicitRouteID {
-		return routedCtx, operation, route, &providerRequestError{
+		return &providerRequestError{
 			statusCode: http.StatusBadRequest,
 			err:        fmt.Errorf("responses websocket session route changed after target pinning"),
 		}
 	}
 	if _, ok := route.targetByID(s.explicitTargetID); !ok {
-		return routedCtx, operation, route, &providerRequestError{
+		return &providerRequestError{
 			statusCode: http.StatusServiceUnavailable,
 			err:        fmt.Errorf("pinned responses websocket route target %q is unavailable", s.explicitTargetID),
 		}
 	}
 	if err := operation.forcePinnedTarget(s.explicitTargetID); err != nil {
-		return routedCtx, operation, route, &providerRequestError{statusCode: http.StatusBadRequest, err: err}
+		return &providerRequestError{statusCode: http.StatusBadRequest, err: err}
 	}
 	operation.setCommitment(downstreamCommitmentProtocolFrame)
-	return routedCtx, operation, route, nil
+	return nil
 }
 
 func (s *responsesWebSocketSession) pinExplicitRouteTarget(route *modelRoute, operation *routeOperation) error {

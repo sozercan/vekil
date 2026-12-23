@@ -14849,6 +14849,11 @@ func TestStripUnsupportedResponsesRequestFields_CoversAdditionalToolsAndAllowedT
 			`{"tools":[],"input":[{"type":"additional_tools","tools":[` + function + `]}],"tool_choice":"required"}`,
 		},
 		{
+			"emptied allow list keeps other tools excluded",
+			`{"tools":[` + image + `,` + function + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + image + `]}}`,
+			`{"tools":[` + function + `],"tool_choice":"none"}`,
+		},
+		{
 			"only unsupported tools",
 			`{"input":[{"type":"additional_tools","tools":[` + image + `]},` + user + `],"tool_choice":"required"}`,
 			`{"input":[` + user + `]}`,

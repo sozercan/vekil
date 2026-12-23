@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -189,5 +191,64 @@ func TestResponsesWebSocketAutoCompactionKeepsCopilotRequestMetadata(t *testing.
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("auto-compaction was not sent")
+	}
+}
+
+func TestConversationMigrationWebSocketUnprotectedTurnsKeepSessionTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		inputs []any
+	}{
+		{"compaction and continuation", []any{
+			map[string]any{"type": "compaction_trigger"},
+			map[string]any{"role": "user", "content": "second question"},
+		}},
+		{"unsupported content", []any{
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "image_url": "data:image/png;base64,AA=="}}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var eastDown atomic.Bool
+			eastDown.Store(true)
+			var sends atomic.Int32
+			hosts := make(chan string, 8)
+			transport := routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/models") {
+					return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+				}
+				host, _, _ := strings.Cut(req.URL.Host, ".")
+				if host == "east" && eastDown.Load() {
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+				}
+				hosts <- host
+				return conversationResponse(t, req, fmt.Sprintf("resp-%d", sends.Add(1)), conversationText("answer")), nil
+			})
+			h, _ := newConversationAPIHandler(t, transport, nil)
+			conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), http.Header{"Session_id": {"ws-failover"}})
+			defer func() { _ = conn.Close() }()
+			send := func(previous string, input any) string {
+				t.Helper()
+				request := map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{input}}
+				if previous != "" {
+					request["previous_response_id"] = previous
+				}
+				if err := conn.WriteJSON(request); err != nil {
+					t.Fatal(err)
+				}
+				id, _ := readCompactionOriginTurn(t, conn)
+				if host := <-hosts; host != "west" {
+					t.Fatalf("turn ran on %s, want the session's target west", host)
+				}
+				return id
+			}
+			previous := send("", map[string]any{"role": "user", "content": "first question"})
+			eastDown.Store(false)
+			if tc.name == "unsupported content" {
+				previous = ""
+			}
+			for _, input := range tc.inputs {
+				previous = send(previous, input)
+			}
+		})
 	}
 }
