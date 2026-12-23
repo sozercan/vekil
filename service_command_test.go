@@ -241,12 +241,13 @@ func TestServiceInstallValidatesEnvFileSettings(t *testing.T) {
 		}
 	})
 	t.Run("flags win", func(t *testing.T) {
+		source := filepath.Join(t.TempDir(), "flag.yaml")
 		env := newFakeServiceEnv(t, "linux")
 		writeEnv(t, env, "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nPOLICY_ROUTING_MODE=bogus\n")
-		if code := runServiceWithDeps([]string{"install", "--providers-config", "/flag.yaml", "--policy-routing", "off"}, env.deps); code != 0 {
+		if code := runServiceWithDeps([]string{"install", "--providers-config", source, "--policy-routing", "off"}, env.deps); code != 0 {
 			t.Fatalf("exit = %d, stderr = %s", code, env.stderr)
 		}
-		if env.gotSource != "/flag.yaml" {
+		if env.gotSource != source {
 			t.Fatalf("validated providers=%q", env.gotSource)
 		}
 	})
