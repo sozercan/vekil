@@ -2258,7 +2258,7 @@ func (s *responsesWebSocketSession) rememberPlannedResponse(plan responsesWebSoc
 }
 
 func (s *responsesWebSocketSession) maybeAutoCompactHistory(h *ProxyHandler, request *responsesWebSocketCreateRequest, metrics responsesWebSocketRequestMetrics, operation *routeOperation) (responsesWebSocketRequestMetrics, responsesUsage) {
-	if operation != nil && operation.conversation != nil {
+	if operation != nil && h.conversationMigrationEnabled(operation.route) {
 		return metrics, responsesUsage{}
 	}
 	if s == nil || s.isClosing() || (s.ctx != nil && s.ctx.Err() != nil) {

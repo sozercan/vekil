@@ -406,3 +406,33 @@ func TestConversationMigrationWebSocketCompactsSecondaryTurnAfterReconnect(t *te
 		t.Fatalf("continuation ran on %s, checkpoint on %s", host, checkpointHost)
 	}
 }
+
+func TestConversationMigrationWebSocketCheckpointIsNotAutoCompacted(t *testing.T) {
+	var sends atomic.Int32
+	h, _ := newConversationAPIHandler(t, routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+		}
+		return conversationResponse(t, req, fmt.Sprintf("resp-%d", sends.Add(1)), conversationText("answer")), nil
+	}), nil, WithResponsesWebSocketConfig(ResponsesWebSocketConfig{Enabled: true, AutoCompactMaxItems: 3, AutoCompactMaxBytes: 1 << 20, AutoCompactKeepTail: 1}))
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
+	defer func() { _ = conn.Close() }()
+	previous := ""
+	for turn := range 6 {
+		input := map[string]any{"role": "user", "content": fmt.Sprintf("question %d", turn)}
+		if turn == 1 {
+			input = map[string]any{"type": "compaction_trigger"}
+		}
+		request := map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{input}}
+		if previous != "" {
+			request["previous_response_id"] = previous
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		previous, _ = readCompactionOriginTurn(t, conn)
+	}
+	if got := sends.Load(); got != 6 {
+		t.Fatalf("upstream sends = %d, want one per turn without automatic compaction", got)
+	}
+}
