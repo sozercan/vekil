@@ -1601,44 +1601,43 @@ func routeAttemptDiagnosticHeaders(headers http.Header) http.Header {
 type routeAttemptResponseObserver struct {
 	mu sync.Mutex
 
-	record                    *routeAttemptRecord
-	operation                 *routeOperation
-	inboundCtx                context.Context
-	attemptCtx                context.Context
-	trace                     routeAttemptTrace
-	send                      *routeSendObservation
-	endpoint                  string
-	streaming                 bool
-	headers                   http.Header
-	azureTraffic              azureRouteTraffic
-	statusCode                int
-	outcome                   routeAttemptOutcome
-	progress                  upstreamSemanticProgress
-	commitment                downstreamCommitment
-	decision                  routeRetryDecision
-	retryAfter                *int64
-	upstreamID                string
-	usage                     statsTokenUsage
-	haveUsage                 bool
-	usageOnly                 bool
-	captureCopilotUsage       bool
-	copilotUsage              copilotUsageTotals
-	acceptIncompleteResponses bool
-	requireResponsesTerminal  bool
-	requireMessageStop        bool
-	chatPassthrough           bool
-	chatUsage                 chatPassthroughUsage
-	largeChatEvent            *routeAttemptEnvelopeExtractor
-	largeChatDataLine         bool
-	terminal                  bool
-	cleanupTimedOut           bool
-	line                      []byte
-	lineOverflow              bool
-	linePendingCR             bool
-	sse                       sseDataAccumulator
-	tail                      routeAttemptTailBuffer
-	envelope                  *routeAttemptEnvelopeExtractor
-	anthropic                 anthropicStreamUsageAccumulator
+	record                   *routeAttemptRecord
+	operation                *routeOperation
+	inboundCtx               context.Context
+	attemptCtx               context.Context
+	trace                    routeAttemptTrace
+	send                     *routeSendObservation
+	endpoint                 string
+	streaming                bool
+	headers                  http.Header
+	azureTraffic             azureRouteTraffic
+	statusCode               int
+	outcome                  routeAttemptOutcome
+	progress                 upstreamSemanticProgress
+	commitment               downstreamCommitment
+	decision                 routeRetryDecision
+	retryAfter               *int64
+	upstreamID               string
+	usage                    statsTokenUsage
+	haveUsage                bool
+	usageOnly                bool
+	captureCopilotUsage      bool
+	copilotUsage             copilotUsageTotals
+	requireResponsesTerminal bool
+	requireMessageStop       bool
+	chatPassthrough          bool
+	chatUsage                chatPassthroughUsage
+	largeChatEvent           *routeAttemptEnvelopeExtractor
+	largeChatDataLine        bool
+	terminal                 bool
+	cleanupTimedOut          bool
+	line                     []byte
+	lineOverflow             bool
+	linePendingCR            bool
+	sse                      sseDataAccumulator
+	tail                     routeAttemptTailBuffer
+	envelope                 *routeAttemptEnvelopeExtractor
+	anthropic                anthropicStreamUsageAccumulator
 }
 
 func newRouteAttemptResponseObserver(record *routeAttemptRecord, operation *routeOperation, trace routeAttemptTrace, send *routeSendObservation, endpoint string, streaming bool, headers http.Header) *routeAttemptResponseObserver {
@@ -1855,14 +1854,8 @@ func (o *routeAttemptResponseObserver) observeOverflowedSSEEvent() bool {
 		o.haveUsage = true
 	}
 	switch eventType {
-	case "response.completed":
+	case "response.completed", "response.incomplete":
 		o.applyStreamingTerminal(routeAttemptOutcomeSucceeded, upstreamProgressTerminalSuccess)
-	case "response.incomplete":
-		if o.acceptIncompleteResponses {
-			o.applyStreamingTerminal(routeAttemptOutcomeSucceeded, upstreamProgressTerminalSuccess)
-		} else if o.applyStreamingTerminal(routeAttemptOutcomeFailed, upstreamProgressTerminalFailure) {
-			o.statusCode = http.StatusBadGateway
-		}
 	case "response.cancelled", "response.canceled":
 		o.applyStreamingTerminal(routeAttemptOutcomeCanceled, upstreamProgressTerminalFailure)
 	default:
@@ -2004,14 +1997,11 @@ func (o *routeAttemptResponseObserver) observeResponsesEvent(eventType, data str
 	}
 
 	switch event.Type {
-	case "response.completed":
+	case "response.completed", "response.incomplete":
 		return o.applyStreamingTerminal(routeAttemptOutcomeSucceeded, upstreamProgressTerminalSuccess)
 	case "response.cancelled", "response.canceled":
 		return o.applyStreamingTerminal(routeAttemptOutcomeCanceled, upstreamProgressTerminalFailure)
-	case "response.failed", "response.incomplete", "error":
-		if event.Type == "response.incomplete" && o.acceptIncompleteResponses {
-			return o.applyStreamingTerminal(routeAttemptOutcomeSucceeded, upstreamProgressTerminalSuccess)
-		}
+	case "response.failed", "error":
 		failureHeaders := responsesFailureHeaders(event, o.headers)
 		status, _, ok := classifyResponsesFailure(event, failureHeaders)
 		if !ok || status == 0 {
@@ -2043,9 +2033,9 @@ func routeAttemptResponsesEventProgress(event responsesWebSocketStreamEvent) ups
 			return upstreamProgressSemanticOutput
 		}
 		return upstreamProgressAllowedPreamble
-	case "response.completed":
+	case "response.completed", "response.incomplete":
 		return upstreamProgressTerminalSuccess
-	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+	case "response.failed", "response.cancelled", "response.canceled", "error":
 		return upstreamProgressTerminalFailure
 	}
 	if strings.Contains(typeName, "function_call") || strings.Contains(typeName, "tool") {
@@ -2295,20 +2285,15 @@ func (o *routeAttemptResponseObserver) inspectNonStreamingLocked() {
 		envelopeComplete := parsedWholeEnvelope || o.envelope.complete()
 		if envelopeComplete {
 			switch strings.ToLower(strings.TrimSpace(status)) {
-			case "completed":
+			case "completed", "incomplete":
 				o.progress = mergeUpstreamSemanticProgress(o.progress, upstreamProgressTerminalSuccess)
 				o.outcome = routeAttemptOutcomeSucceeded
 				o.terminal = true
-			case "failed", "incomplete":
-				if strings.EqualFold(strings.TrimSpace(status), "incomplete") && o.acceptIncompleteResponses {
-					o.progress = mergeUpstreamSemanticProgress(o.progress, upstreamProgressTerminalSuccess)
-					o.outcome = routeAttemptOutcomeSucceeded
-				} else {
-					o.progress = mergeUpstreamSemanticProgress(o.progress, upstreamProgressTerminalFailure)
-					o.outcome = routeAttemptOutcomeFailed
-				}
+			case "failed":
+				o.progress = mergeUpstreamSemanticProgress(o.progress, upstreamProgressTerminalFailure)
+				o.outcome = routeAttemptOutcomeFailed
 				o.terminal = true
-				if o.azureTraffic.controller != nil && strings.EqualFold(strings.TrimSpace(status), "failed") {
+				if o.azureTraffic.controller != nil {
 					var event responsesWebSocketStreamEvent
 					event.Type = "response.failed"
 					if raw, ok := o.envelope.field("error"); ok && json.Unmarshal(raw, &event.Response.Error) == nil {

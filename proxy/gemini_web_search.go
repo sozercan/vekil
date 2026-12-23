@@ -889,16 +889,18 @@ func accumulateOpenAIUsage(total, next *models.OpenAIUsage) *models.OpenAIUsage 
 		merged.PromptTokensDetails = &details
 	}
 	if total.CompletionTokensDetails != nil || next.CompletionTokensDetails != nil {
-		details := models.OpenAICompletionTokensDetails{}
-		if total.CompletionTokensDetails != nil {
-			details.ReasoningTokens = total.CompletionTokensDetails.ReasoningTokens
+		merged.CompletionTokensDetails = &models.OpenAICompletionTokensDetails{
+			ReasoningTokens: openAIReasoningTokens(total) + openAIReasoningTokens(next),
 		}
-		if next.CompletionTokensDetails != nil {
-			details.ReasoningTokens += next.CompletionTokensDetails.ReasoningTokens
-		}
-		merged.CompletionTokensDetails = &details
 	}
 	return &merged
+}
+
+func openAIReasoningTokens(usage *models.OpenAIUsage) int {
+	if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.ReasoningTokens > 0 {
+		return usage.CompletionTokensDetails.ReasoningTokens
+	}
+	return usage.ReasoningTokens
 }
 
 func normalizeGeminiGoogleSearchRoundError(ctx context.Context, err error) error {

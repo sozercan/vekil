@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -323,6 +327,214 @@ func TestConversationMigrationWebSocketStagedIndependentImport(t *testing.T) {
 			conversationWebSocketTurn(t, conn, map[string]any{"previous_response_id": response["id"], "input": "Continue."})
 			if sends.Load() != 2 {
 				t.Fatalf("import generation and continuation sends = %d", sends.Load())
+			}
+		})
+	}
+}
+
+type compactionSend struct {
+	headers http.Header
+	body    string
+}
+
+type compactionSocket struct {
+	*testing.T
+	conn            *websocket.Conn
+	model, previous string
+	sends           chan compactionSend
+}
+
+func compactionInput(tokens string) []any {
+	var input []any
+	for _, token := range strings.Fields(tokens) {
+		name, isCatalog := strings.CutPrefix(token, "catalog:")
+		switch {
+		case isCatalog:
+			input = append(input, conversationToolCatalog(name))
+		case token == "compact":
+			input = append(input, map[string]any{"type": "compaction_trigger"})
+		case token == "image":
+			input = append(input, map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "image_url": "data:image/png;base64,AA=="}}})
+		default:
+			input = append(input, map[string]any{"role": "user", "content": token})
+		}
+	}
+	return input
+}
+
+func (s *compactionSocket) dial(server *httptest.Server, headers http.Header) {
+	s.conn = mustDialResponsesWebSocket(s.T, server, headers)
+	s.Cleanup(func() { _ = s.conn.Close() })
+}
+
+func (s *compactionSocket) turn(input string, fields map[string]any) string {
+	s.Helper()
+	request := map[string]any{"type": "response.create", "model": s.model, "store": false, "input": compactionInput(input), "previous_response_id": s.previous}
+	maps.Copy(request, fields)
+	if err := s.conn.WriteJSON(request); err != nil {
+		s.Fatal(err)
+	}
+	frame, compacted := map[string]any{}, false
+	for frame["type"] != "response.completed" {
+		frame = mustReadWebSocketJSONSkipMetadata(s.T, s.conn, 10*time.Second)
+		if frame["type"] == "error" || frame["type"] == "response.failed" {
+			s.Fatalf("%q failed: %v", input, frame)
+		}
+		item, _ := frame["item"].(map[string]any)
+		compacted = compacted || item["type"] == "compaction"
+	}
+	s.previous = frame["response"].(map[string]any)["id"].(string)
+	want := strings.HasSuffix(input, "compact")
+	if compacted != want || strings.HasPrefix(s.previous, syntheticCompactionResponseIDPrefix) != want {
+		s.Fatalf("%q: id=%q compacted=%v", input, s.previous, compacted)
+	}
+	if fields["generate"] == false {
+		return ""
+	}
+	body := (<-s.sends).body
+	if strings.Contains(body, "compaction_trigger") || strings.Contains(body, "previous_response_id") {
+		s.Fatalf("%q reached the upstream unresolved: %s", input, body)
+	}
+	return body
+}
+
+func compactionTransport(t *testing.T, sends chan<- compactionSend, eastDown *atomic.Bool) routeExecutorRoundTripFunc {
+	return func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
+		}
+		if eastDown.Load() && strings.HasPrefix(req.URL.Host, "east.") {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+		}
+		body, _ := io.ReadAll(req.Body)
+		sends <- compactionSend{req.Header.Clone(), string(body)}
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		text := "original-answer"
+		if !strings.Contains(string(body), `"stream":true`) {
+			text = "checkpoint-summary"
+		}
+		return conversationResponse(t, req, "resp-"+uuid.NewString(), conversationText(text)), nil
+	}
+}
+
+func TestResponsesWebSocketCompactionTriggerIsNotProviderState(t *testing.T) {
+	for _, mode := range []string{"durable", "memory"} {
+		t.Run(mode, func(t *testing.T) {
+			store, _ := newDurableStoreFixture(t, 32)
+			if mode == "memory" {
+				closeDurableStoreFixture(t, store)
+				store, _ = newStateBindingStore(stateBindingStoreConfig{})
+			}
+			h, _ := durableWireHandler(t, store, explicitRouteTestProvider("issuer", "http://issuer.example", "fixture-key"))
+			s := &compactionSocket{T: t, model: "public-model", sends: make(chan compactionSend, 8)}
+			h.client = &http.Client{Transport: compactionTransport(t, s.sends, new(atomic.Bool))}
+			h.responsesWS = ResponsesWebSocketConfig{Enabled: true}
+			s.dial(startResponsesWebSocketProxyServer(t, h), nil)
+			s.turn("q1 compact", nil)
+			if got := store.lookup(stateBindingTypeResponseID, s.previous); got.outcome != stateBindingLookupUnknown {
+				t.Fatalf("proxy response id was bound as provider state: %+v", got)
+			}
+			if body := s.turn("q2", nil); !strings.Contains(body, "checkpoint-summary") {
+				t.Fatalf("continuation lost the checkpoint: %s", body)
+			}
+		})
+	}
+}
+
+func TestResponsesWebSocketCompactionKeepsToolsAndRequestMetadata(t *testing.T) {
+	h := newTestProxyHandler(t, http.NotFound)
+	s := &compactionSocket{T: t, model: "gpt-5.4", sends: make(chan compactionSend, 8)}
+	h.client = &http.Client{Transport: compactionTransport(t, s.sends, new(atomic.Bool))}
+	h.responsesWS = ResponsesWebSocketConfig{Enabled: true, AutoCompactMaxItems: 4, AutoCompactMaxBytes: 1 << 20, AutoCompactKeepTail: 1}
+	s.dial(startResponsesWebSocketProxyServer(t, h), http.Header{"X-Initiator": {"agent"}, "X-Interaction-Id": {"interaction-1"}})
+	s.turn("catalog:edit_once q1", nil)
+	s.turn("compact", nil)
+	if body := s.turn("q2", nil); strings.Count(body, "edit_once") != 1 {
+		t.Fatalf("continuation lost or duplicated the tool catalog: %s", body)
+	}
+	s.turn("q3 q4 q5", nil)
+	select {
+	case send := <-s.sends:
+		if strings.Contains(send.body, `"stream":true`) || send.headers.Get("X-Initiator") != "agent" || send.headers.Get("X-Interaction-Id") != "interaction-1" {
+			t.Fatalf("automatic compaction headers = %v body = %s, want the turn's request metadata", send.headers, send.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("automatic compaction was not sent")
+	}
+}
+
+func TestConversationMigrationWebSocketCompaction(t *testing.T) {
+	type step struct {
+		in         string
+		want, omit string
+		fields     map[string]any
+		before     func(redial func(), eastDown *atomic.Bool)
+	}
+	context := func(name string) map[string]any {
+		return map[string]any{"instructions": name + "-instruction", "tools": []any{map[string]any{"type": "function", "name": name + "-tool", "parameters": map[string]any{"type": "object"}}}}
+	}
+	const saved, replaced = "saved-instruction saved-tool", "new-instruction new-tool"
+	staged := map[string]any{"generate": false}
+	down := func(_ func(), eastDown *atomic.Bool) { eastDown.Store(true) }
+	up := func(_ func(), eastDown *atomic.Bool) { eastDown.Store(false) }
+	scenarios := map[string][]step{
+		"continues past the automatic threshold": {
+			{in: "q1", want: "q1"}, {in: "compact", want: "q1 original-answer"},
+			{in: "q2", want: "checkpoint-summary q2", omit: "q1"}, {in: "q3", want: "checkpoint-summary q2 q3"}, {in: "q4", want: "q2 q3 q4"},
+			{in: "compact", want: "checkpoint-summary q4"}, {in: "q5", want: "checkpoint-summary q5", omit: "q4"},
+		},
+		"accepts resent, omitted, and replaced context": {
+			{in: "q1", want: saved, fields: context("saved")}, {in: "compact"},
+			{in: "q2", want: saved, fields: context("saved")}, {in: "q3", want: saved},
+			{in: "q4", want: replaced, omit: saved, fields: context("new")}, {in: "q5", want: replaced, omit: saved},
+			{in: "compact", fields: map[string]any{"instructions": "compact-instruction"}}, {in: "q6", want: "compact-instruction new-tool", omit: "new-instruction saved-tool"},
+			{in: "q7 compact", fields: map[string]any{"previous_response_id": nil, "instructions": "supplied-instruction"}}, {in: "q8", want: "supplied-instruction", omit: "compact-instruction new-tool"},
+		},
+		"stays on the failover target": {
+			{in: "q1", want: "deployment-west", before: down}, {in: "compact", want: "deployment-west", before: up}, {in: "q2", want: "deployment-west"},
+		},
+		"keeps unsupported content on the failover target": {
+			{in: "q1", want: "deployment-west", before: down}, {in: "image", want: "deployment-west", before: up, fields: map[string]any{"previous_response_id": nil}},
+		},
+		"moves to the recovered primary after reconnecting": {
+			{in: "q1", want: "deployment-west", before: down},
+			{in: "compact", want: "q1 deployment-east", before: func(redial func(), eastDown *atomic.Bool) { eastDown.Store(false); redial() }},
+			{in: "q2", want: "q2 deployment-east"},
+		},
+	}
+	for _, catalog := range []string{"saved", "new"} {
+		compact, want, omit := "compact", saved+" saved-catalog", "new-catalog"
+		if catalog == "new" {
+			compact, want, omit = "catalog:new-catalog compact", saved+" new-catalog", "saved-catalog"
+		}
+		first, follow := step{in: "catalog:saved-catalog q1", fields: context("saved")}, []step{{in: "q2", want: want, omit: omit}, {in: "q3", want: want, omit: omit}}
+		scenarios["continues with the "+catalog+" catalog"] = append([]step{first, {in: compact, want: "q1"}}, follow...)
+		scenarios["continues a staged turn with the "+catalog+" catalog"] = append([]step{first, {in: "staged", fields: staged}, {in: compact, want: "q1 staged"}}, follow...)
+	}
+	for name, steps := range scenarios {
+		t.Run(name, func(t *testing.T) {
+			var eastDown atomic.Bool
+			s := &compactionSocket{T: t, model: "coding", sends: make(chan compactionSend, 8)}
+			h, _ := newConversationAPIHandler(t, compactionTransport(t, s.sends, &eastDown), nil,
+				WithResponsesWebSocketConfig(ResponsesWebSocketConfig{Enabled: true, AutoCompactMaxItems: 3, AutoCompactMaxBytes: 1 << 20, AutoCompactKeepTail: 1}))
+			server := startResponsesWebSocketProxyServer(t, h)
+			redial := func() { s.dial(server, nil) }
+			redial()
+			for _, step := range steps {
+				if step.before != nil {
+					step.before(redial, &eastDown)
+				}
+				body := s.turn(step.in, step.fields)
+				for _, value := range strings.Fields(step.want) {
+					if strings.Count(body, value) != 1 {
+						t.Fatalf("%q carries %q %d times: %s", step.in, value, strings.Count(body, value), body)
+					}
+				}
+				for _, value := range strings.Fields(step.omit) {
+					if strings.Contains(body, value) {
+						t.Fatalf("%q still carries %q: %s", step.in, value, body)
+					}
+				}
 			}
 		})
 	}

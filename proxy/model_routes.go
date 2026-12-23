@@ -42,6 +42,7 @@ type targetBinding struct {
 	legacyOwner       providerModel
 	preferResponses   bool
 	vendor            string
+	maxPromptImages   int
 }
 
 type routePolicy struct {
@@ -345,12 +346,9 @@ func applyCopilotResponsesPreferences(next *modelRouteRegistrySnapshot, provider
 			}
 			model, ok := models[strings.TrimSpace(target.upstreamModel)]
 			prefer := ok && model.preferResponses && supportsEndpoint(model.supportedEndpoints, providerEndpointResponses)
-			if target.preferResponses != prefer {
-				updated.targets[i].preferResponses = prefer
-				changed = true
-			}
-			if target.vendor != model.vendor {
-				updated.targets[i].vendor = model.vendor
+			if target.preferResponses != prefer || target.vendor != model.vendor || target.maxPromptImages != model.maxPromptImages {
+				target.preferResponses, target.vendor, target.maxPromptImages = prefer, model.vendor, model.maxPromptImages
+				updated.targets[i] = target
 				changed = true
 			}
 		}
@@ -625,6 +623,7 @@ func providerModelFromRouteTarget(route *modelRoute, target targetBinding) provi
 		useMaxCompletionTokens: target.wirePolicy.useMaxCompletionTokens,
 		preferResponses:        target.preferResponses,
 		vendor:                 target.vendor,
+		maxPromptImages:        target.maxPromptImages,
 		raw:                    append(json.RawMessage(nil), route.public.raw...),
 	}
 	if target.provider != nil {

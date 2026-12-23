@@ -698,7 +698,7 @@ func (t *responsesChatRestoreTally) flush(options responsesChatRequestOptions) {
 		logger.F("diverged", t.sole(t.diverged)),
 		logger.F("carrier", t.sole(t.carrier)),
 		logger.F("projection", t.fingerprint),
-		logger.F("carried_turns", len(options.CarriedReasoning)),
+		logger.F("carried_turns", carriedTurnCount(options.CarriedReasoning)),
 	}
 	if len(t.diverged) > 1 {
 		fields = append(fields, logger.F("diverged_counts", t.diverged))
@@ -728,7 +728,7 @@ func logResponsesChatCarrierWedge(options responsesChatRequestOptions, projected
 		logger.F("model", options.ReplayRoute.PublicModel),
 		logger.F("tool_calls", len(projected)),
 		logger.F("carrier", carrier),
-		logger.F("carried_turns", len(options.CarriedReasoning)),
+		logger.F("carried_turns", carriedTurnCount(options.CarriedReasoning)),
 	)
 }
 

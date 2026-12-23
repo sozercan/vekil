@@ -415,7 +415,7 @@ func (a *copilotFusionAccounting) add(completion *models.OpenAIResponse) {
 	if completion == nil {
 		return
 	}
-	a.usage = addCopilotFusionUsage(a.usage, completion.Usage)
+	a.usage = accumulateOpenAIUsage(a.usage, completion.Usage)
 	if len(completion.CopilotUsage) > 0 {
 		a.copilot = append(a.copilot, completion.CopilotUsage)
 	}
@@ -450,32 +450,6 @@ func (a *copilotFusionAccounting) copilotUsage() json.RawMessage {
 		return a.copilot[len(a.copilot)-1]
 	}
 	return encoded
-}
-
-func addCopilotFusionUsage(total, usage *models.OpenAIUsage) *models.OpenAIUsage {
-	if usage == nil {
-		return total
-	}
-	if total == nil {
-		total = &models.OpenAIUsage{}
-	}
-	total.PromptTokens += usage.PromptTokens
-	total.CompletionTokens += usage.CompletionTokens
-	total.TotalTokens += usage.TotalTokens
-	total.ReasoningTokens += usage.ReasoningTokens
-	if usage.PromptTokensDetails != nil {
-		if total.PromptTokensDetails == nil {
-			total.PromptTokensDetails = &models.OpenAIPromptTokensDetails{}
-		}
-		total.PromptTokensDetails.CachedTokens += usage.PromptTokensDetails.CachedTokens
-	}
-	if usage.CompletionTokensDetails != nil {
-		if total.CompletionTokensDetails == nil {
-			total.CompletionTokensDetails = &models.OpenAICompletionTokensDetails{}
-		}
-		total.CompletionTokensDetails.ReasoningTokens += usage.CompletionTokensDetails.ReasoningTokens
-	}
-	return total
 }
 
 func copilotFusionCompletionStream(ctx context.Context, completion *models.OpenAIResponse) *chatStreamEventStream {

@@ -75,6 +75,7 @@ type carriedTurn struct {
 func (t carriedTurn) present() bool { return len(t.Items) > 0 || len(t.Calls) > 0 }
 
 type carriedReplay struct {
+	turn                     int
 	Items                    []json.RawMessage
 	Calls                    map[string]carriedCall
 	TextItemIndex            *int
@@ -501,6 +502,7 @@ func extractCarriedReasoning(messages []models.AnthropicMessage) (carried map[st
 		if !ok || !replay.present() {
 			continue
 		}
+		replay.turn = index
 		var toolUseIDs []string
 		for _, block := range blocksByMessage[index] {
 			if block.Type == "tool_use" && block.ID != "" {
@@ -520,6 +522,14 @@ func extractCarriedReasoning(messages []models.AnthropicMessage) (carried map[st
 		return nil, inbound
 	}
 	return carried, inbound
+}
+
+func carriedTurnCount(carried map[string]carriedReplay) int {
+	turns := make(map[int]struct{}, len(carried))
+	for _, replay := range carried {
+		turns[replay.turn] = struct{}{}
+	}
+	return len(turns)
 }
 
 func carriedReplayForCalls(carried map[string]carriedReplay, projected []responsesChatReplayProjectedCall) (carriedReplay, bool) {

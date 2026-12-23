@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sozercan/vekil/auth"
+	"github.com/sozercan/vekil/launch"
 	"github.com/sozercan/vekil/logger"
 	"github.com/sozercan/vekil/proxy"
 	"github.com/sozercan/vekil/server"
@@ -1450,6 +1451,28 @@ func TestLaunchUsesCopilotForDirectPolicyModel(t *testing.T) {
 	}
 	if !launchUsesCopilot(cfg, "semantic", srv) {
 		t.Fatal("direct Copilot policy launch did not request startup authentication")
+	}
+}
+
+func TestResolveLaunchDryRunPolicyModelMatchesPublishedLimits(t *testing.T) {
+	parallel, light, power := true, int64(64000), int64(128000)
+	route := func(id, purpose string, window *int64) proxy.ModelRouteConfig {
+		return proxy.ModelRouteConfig{ID: id, Exposure: "internal", InternalPurpose: purpose, Endpoints: []string{"/responses"}, ParallelToolCalls: &parallel, ContextWindow: window,
+			Targets: []proxy.ModelRouteTargetConfig{{ID: id, Provider: "copilot", UpstreamModel: "gpt-" + id}}}
+	}
+	model, found, err := resolveLaunchDryRunModelInfo(proxy.ProvidersConfig{
+		SchemaVersion: proxy.ProvidersConfigSchemaVersion2,
+		Providers:     []proxy.ProviderConfig{{ID: "copilot", Type: "copilot", TrustDomain: "github-copilot"}},
+		ModelRoutes:   []proxy.ModelRouteConfig{route("light", "", &light), route("power", "", &power), route("classifier", "policy_classifier", nil)},
+		PolicyProfiles: []proxy.PolicyProfileConfig{{
+			ID: "policy", PublicID: "semantic", Mode: "enforce", Lightweight: proxy.PolicyTierConfig{Route: "light"}, Powerful: proxy.PolicyTierConfig{Route: "power"},
+			Classifier: proxy.PolicyClassifierConfig{Route: "classifier"},
+			DataPolicy: proxy.PolicyDataPolicyConfig{ContentForwardingAcknowledged: true, AllowProviderRetention: true},
+		}},
+	}, "semantic")
+	if err != nil || !found || model.OwnedBy != launch.PolicyModelOwner || model.Name != "semantic" ||
+		model.Capabilities.Limits.MaxContextWindowTokens != light || !model.Capabilities.Supports.ParallelToolCalls {
+		t.Fatalf("model = %+v found=%v err=%v, want the policy's published limits", model, found, err)
 	}
 }
 

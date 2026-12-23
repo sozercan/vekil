@@ -62,6 +62,8 @@ The app writes its logs, including the proxy's, to `~/Library/Logs/vekil/menubar
 
 Use `Choose Providers Config…` to select the same JSON/YAML file you would pass with `--providers-config`. The app saves the selected path for future launches and launch-at-login starts. `Use Default Copilot Routing` clears the saved path.
 
+The app also reads `TOKEN_DIR` at launch and, at every start, `STREAMING_UPSTREAM_TIMEOUT`, `POLICY_ROUTING_MODE`, `RESPONSES_OVER_CHAT_MODELS`, and the `STATE_BINDINGS_*`, `COPILOT_*` header, `RESPONSES_WS_*`, and `COMPACT_UPSTREAM_*` variables described in [Configuration](configuration.md). An invalid timeout, websocket, or compaction value is logged and its default used. The app always listens on `127.0.0.1:1337`, and does not read `HOST`, `PORT`, `LOG_LEVEL`, `PROVIDERS_CONFIG`, or `INBOUND_AUTH_TOKEN`.
+
 Every **Start Vekil** reads the saved path and the providers file again, and fetches a remote URL again. To apply an edited file, choose **Stop Vekil** and then **Start Vekil**. You don't need to quit the app. If the edited file is invalid, Start shows the error and stays enabled, so you can fix the file and start again.
 
 The top-level `state_bindings` configuration applies to both the CLI and tray
@@ -74,7 +76,7 @@ distinct configured file for a separate instance. The dashboard shows retained
 entries, capacity, database size, and capacity warnings. See
 [State Recovery](state-recovery.md) for macOS/Linux storage and recovery details.
 
-Providers-config loading, startup authentication, and semantic-policy classifier preflight run in a cancellable worker. Provider-config and authentication actions are temporarily disabled while that worker is active, while Quit and the other tray events remain responsive. Use **Cancel Starting Vekil** to abort startup; Vekil closes any listener opened by the canceled attempt before an automatic config restart can begin.
+Providers-config loading, startup authentication, provider model discovery, and semantic-policy classifier preflight run in a cancellable worker. Provider-config and authentication actions are temporarily disabled while that worker is active, while Quit and the other tray events remain responsive. Use **Cancel Starting Vekil** to abort startup; Vekil closes any listener opened by the canceled attempt before an automatic config restart can begin.
 
 ## Linux Tray
 

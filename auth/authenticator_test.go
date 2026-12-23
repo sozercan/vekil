@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -404,8 +405,33 @@ func TestGetToken_LegacyEnvCredentialUsesExchangeFallback(t *testing.T) {
 	if token != "legacy-copilot-token" {
 		t.Fatalf("GetToken() = %q, want legacy-copilot-token", token)
 	}
-	if _, err := os.Stat(filepath.Join(tokenDir, "api-key.json")); err != nil {
-		t.Fatalf("legacy exchange did not persist its cache: %v", err)
+	if _, err := os.Stat(filepath.Join(tokenDir, "api-key.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("environment credential was cached as a saved login: %v", err)
+	}
+}
+
+func TestEnvironmentBearerDoesNotReplaceSavedLoginAfterRestart(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(CopilotTokenResponse{
+			Token:     "bearer-for-" + strings.TrimPrefix(r.Header.Get("Authorization"), "token "),
+			ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		})
+	}))
+	defer server.Close()
+	tokenDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tokenDir, "access-token"), []byte("ghp_saved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ environment, want string }{{"ghp_environment", "bearer-for-ghp_environment"}, {"", "bearer-for-ghp_saved"}} {
+		t.Setenv("COPILOT_GITHUB_TOKEN", tc.environment)
+		a, err := NewAuthenticator(tokenDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.client, a.directClient, a.copilotBaseURL = server.Client(), server.Client(), server.URL
+		if got, err := a.GetTokenNonInteractive(t.Context()); err != nil || got != tc.want {
+			t.Fatalf("token with environment %q = %q, %v, want %q", tc.environment, got, err, tc.want)
+		}
 	}
 }
 

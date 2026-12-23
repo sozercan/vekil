@@ -741,7 +741,7 @@ func runServe() {
 			proxy.WithStateBindingsConfig(stateBindings),
 			proxy.WithPolicyRoutingMode(policyRoutingMode),
 			proxy.WithResponsesOverChatModels(*serve.responsesOverChatModels),
-			proxy.WithDeferredDynamicProviderModelValidation(providersCfg.UsesCopilot()),
+			proxy.WithDeferredDynamicProviderModelValidation(true),
 		),
 	)
 	if err != nil {
@@ -784,40 +784,19 @@ func getEnv(key, fallback string) string {
 }
 
 func getEnvBool(key string, fallback bool) bool {
-	v := getEnv(key, "")
-	if v == "" {
-		return fallback
-	}
-	parsed, err := strconv.ParseBool(v)
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "warning: ignoring invalid %s=%q (expected bool), using default %v\n", key, v, fallback)
-		return fallback
-	}
-	return parsed
+	return getEnvParsed(key, fallback, strconv.ParseBool, "bool")
 }
 
 func getEnvInt(key string, fallback int) int {
-	v := getEnv(key, "")
-	if v == "" {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(v)
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "warning: ignoring invalid %s=%q (expected integer), using default %d\n", key, v, fallback)
-		return fallback
-	}
-	return parsed
+	return getEnvParsed(key, fallback, strconv.Atoi, "integer")
 }
 
 func getEnvDuration(key string, fallback time.Duration) time.Duration {
-	v := getEnv(key, "")
-	if v == "" {
-		return fallback
-	}
-	parsed, err := time.ParseDuration(v)
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "warning: ignoring invalid %s=%q (expected duration like 5m), using default %v\n", key, v, fallback)
-		return fallback
-	}
-	return parsed
+	return getEnvParsed(key, fallback, time.ParseDuration, "duration like 5m")
+}
+
+func getEnvParsed[T any](key string, fallback T, parse func(string) (T, error), expected string) T {
+	return server.EnvironmentValue(key, fallback, parse, func(name, value string) {
+		_, _ = fmt.Fprintf(os.Stderr, "warning: ignoring invalid %s=%q (expected %s), using default %v\n", name, value, expected, fallback)
+	})
 }

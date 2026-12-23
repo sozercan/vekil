@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2413,5 +2414,103 @@ func TestConsumeOpenAIStreamChunksAcceptsImplicitSingleChoiceIndex(t *testing.T)
 	response, _, err := aggregateStreamToResponseWithProgress(buildSSEStream(chunk, "[DONE]"))
 	if err != nil || response == nil || len(response.Choices) != 1 || response.Choices[0].Index != 0 || string(response.Choices[0].Message.Content) != `"hi"` {
 		t.Fatalf("implicit choice index: response=%+v err=%v", response, err)
+	}
+}
+
+func TestAccumulateOpenAIUsageAddsReasoningAcrossFieldShapes(t *testing.T) {
+	topLevel := &models.OpenAIUsage{ReasoningTokens: 8}
+	nested := &models.OpenAIUsage{CompletionTokensDetails: &models.OpenAICompletionTokensDetails{ReasoningTokens: 3}}
+	for _, total := range []*models.OpenAIUsage{accumulateOpenAIUsage(topLevel, nested), accumulateOpenAIUsage(nested, topLevel)} {
+		if got := openAIReasoningTokens(total); got != 11 {
+			t.Fatalf("usage = %+v reasoning = %d, want 11", total, got)
+		}
+	}
+}
+
+func TestStreamedChatUsageInheritsOnlyAbsentCounts(t *testing.T) {
+	for _, tc := range []struct{ first, last, want string }{
+		{`{"prompt_tokens":100}`, `{"completion_tokens":7}`, "100/7/107"},
+		{`{"prompt_tokens":100,"completion_tokens":3,"total_tokens":103}`, `{"prompt_tokens":100,"completion_tokens":7,"total_tokens":107}`, "100/7/107"},
+		{`{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`, `{"prompt_tokens":10,"completion_tokens":0,"total_tokens":10}`, "10/0/10"},
+		{`{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, "0/0/0"},
+	} {
+		const chunk = `data: {"id":"c","choices":[{"index":0,"delta":{"content":"x"}}],"usage":`
+		body := func() io.ReadCloser {
+			return io.NopCloser(strings.NewReader(chunk + tc.first + "}\n\n" + chunk + tc.last + "}\n\ndata: [DONE]\n\n"))
+		}
+		var got []*models.OpenAIUsage
+		record := func(usage *models.OpenAIUsage) { got = append(got, usage) }
+		keep := func(response *models.OpenAIResponse) { record(response.Usage) }
+		response, err := aggregateStreamToResponse(body())
+		if err != nil {
+			t.Fatal(err)
+		}
+		keep(response)
+		streamOpenAIToAnthropicWithLifecycle(httptest.NewRecorder(), body(), "m", "msg", nil, keep, streamLifecycleHooks{}, record)
+		streamOpenAIChatPassthroughWithLifecycle(httptest.NewRecorder(), body(), "m", false, nil, keep, streamLifecycleHooks{}, record)
+		final := 0
+		for _, usage := range got {
+			if fmt.Sprintf("%d/%d/%d", usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens) == tc.want {
+				final++
+			}
+		}
+		if final < 5 {
+			t.Errorf("%s then %s reported %d final usages, want %s from the aggregate, both streams, and both final responses", tc.first, tc.last, final, tc.want)
+		}
+	}
+}
+
+func TestUpstreamFailureCodesHaveOneStatus(t *testing.T) {
+	for code, want := range map[string]int{
+		"server_overloaded": http.StatusServiceUnavailable, "model_overloaded": http.StatusServiceUnavailable,
+		"quota_exceeded": http.StatusTooManyRequests, "rate_limit_exceeded": http.StatusTooManyRequests,
+		"gateway_timeout": http.StatusGatewayTimeout, "bad_gateway": http.StatusBadGateway,
+	} {
+		event := responsesWebSocketStreamEvent{Type: "response.failed"}
+		event.Response.Error.Code = code
+		responses, _, _ := classifyResponsesFailure(event, nil)
+		chat := (&openAIStreamError{Code: code}).httpStatus()
+		if overResponses := responsesChatFailureStatus(responsesChatErrorTypeForCode(code), code); responses != want || chat != want || overResponses != want {
+			t.Errorf("%s: Responses = %d, Chat = %d, Chat over Responses = %d, want %d", code, responses, chat, overResponses, want)
+		}
+		recorder := httptest.NewRecorder()
+		streamOpenAIToAnthropicWithLifecycle(recorder, io.NopCloser(strings.NewReader(`data: {"error":{"type":"server_error","code":"`+code+`","message":"failed"}}`+"\n\n")), "model", "msg", nil, nil, streamLifecycleHooks{})
+		if wantType := mapAnthropicUpstreamStatus(want); !strings.Contains(recorder.Body.String(), `"type":"`+wantType+`"`) {
+			t.Errorf("%s: Anthropic stream = %s, want %s", code, recorder.Body.String(), wantType)
+		}
+	}
+}
+
+func TestTruncatedToolCallIsNotReportedAsCallable(t *testing.T) {
+	for _, tc := range []struct{ arguments, finish, wantArguments, wantInput string }{
+		{`{"path":"/tm`, "length", `{"path":"/tm`, ""},
+		{`{"path":`, "content_filter", `{"path":`, ""},
+		{`{"path":"/tmp"}`, "length", `{"path":"/tmp"}`, `{"path":"/tmp"}`},
+		{"", "tool_calls", "{}", "{}"},
+	} {
+		encoded, _ := json.Marshal(tc.arguments)
+		response, err := aggregateStreamToResponse(io.NopCloser(strings.NewReader(
+			`data: {"id":"c","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"remove","arguments":` + string(encoded) + `}}]},"finish_reason":"` + tc.finish + `"}]}` + "\n\ndata: [DONE]\n\n")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := response.Choices[0].Message.ToolCalls[0].Function.Arguments; got != tc.wantArguments {
+			t.Errorf("OpenAI arguments = %q, want %q", got, tc.wantArguments)
+		}
+		input := ""
+		for _, block := range TranslateOpenAIToAnthropic(response, "m").Content {
+			if block.Type == "tool_use" {
+				input = string(block.Input)
+			}
+		}
+		if input != tc.wantInput {
+			t.Errorf("%q stopped by %s: Anthropic input = %q, want %q", tc.arguments, tc.finish, input, tc.wantInput)
+		}
+	}
+}
+
+func TestCarriedTurnCountCountsTurnsNotCalls(t *testing.T) {
+	if got := carriedTurnCount(map[string]carriedReplay{"a": {turn: 1}, "b": {turn: 1}, "c": {turn: 3}}); got != 2 {
+		t.Fatalf("carried turns = %d, want 2", got)
 	}
 }

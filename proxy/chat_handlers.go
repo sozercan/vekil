@@ -2600,11 +2600,13 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 		streamEvents: func(stream *chatStreamEventStream) {
 			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
 			tracked := &commitTrackingResponseWriter{ResponseWriter: w}
-			err := streamChatEventsToAnthropic(tracked, stream, publicModel, "msg_"+uuid.New().String(), chatStreamEventCallbacks{
+			callbacks := chatStreamEventCallbacks{
+				SanitizeErrors: policyPlan.valid(),
 				OnUsage:        openAIChatStreamUsageCallback(r.Context()),
 				OnCopilotUsage: func(raw json.RawMessage) { observeCopilotUsage(r.Context(), raw) },
 				OnFinal:        h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope),
-			})
+			}
+			err := streamChatEventsToAnthropic(tracked, stream, publicModel, "msg_"+uuid.New().String(), callbacks)
 			if h.handleCanonicalChatStreamLifecycleError(w, r, upstreamCtx, tracked.committed, err, func() {
 				writeAnthropicShutdownSSEEvent(tracked)
 			}) {
@@ -2618,7 +2620,8 @@ func (h *ProxyHandler) HandleAnthropicMessages(w http.ResponseWriter, r *http.Re
 			} else if terminalErr := chatExecutionErrorFromStreamTermination(err); terminalErr != nil {
 				observeChatExecutionError(r.Context(), terminalErr)
 				observeResponseFailureStatus(r.Context(), terminalErr.StatusCode)
-				_ = writeSSEEvent(tracked, "error", map[string]any{"type": "error", "error": map[string]any{"type": mapAnthropicUpstreamStatus(terminalErr.StatusCode), "message": terminalErr.Message}})
+				clientErr := callbacks.clientError(terminalErr)
+				_ = writeSSEEvent(tracked, "error", map[string]any{"type": "error", "error": map[string]any{"type": mapAnthropicUpstreamStatus(clientErr.StatusCode), "message": clientErr.Message}})
 			}
 		},
 		aggregate: func(oaiResp *models.OpenAIResponse) {
@@ -3307,6 +3310,9 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 
 	upstreamCtx, upstreamCancel := h.newInferenceUpstreamContextFrom(r.Context(), mode.clientRequestedStream || mode.forceUpstreamStream)
 	defer upstreamCancel()
+	if taskInferenceKindFromRequest(r) == taskInsight {
+		defer context.AfterFunc(r.Context(), upstreamCancel)()
+	}
 	upstreamCtx = withRouteOperation(upstreamCtx, routeOperationFromContext(r.Context()))
 	upstreamCtx, routeOperation, route, err := h.withChatExecutionRoute(upstreamCtx, r.Context(), requestedModel, bodyBytes, false)
 	if err != nil {
@@ -3470,12 +3476,14 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 			copyPassthroughHeaders(w.Header(), result.Headers)
 			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
 			tracked := &commitTrackingResponseWriter{ResponseWriter: w}
-			err := streamChatEventsToOpenAI(tracked, stream, chatStreamEventCallbacks{
+			callbacks := chatStreamEventCallbacks{
 				DropUsage:      !mode.clientRequestedStreamUsage,
+				SanitizeErrors: policyPlan.valid(),
 				OnUsage:        openAIChatStreamUsageCallback(r.Context()),
 				OnCopilotUsage: func(raw json.RawMessage) { observeCopilotUsage(r.Context(), raw) },
 				OnFinal:        h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope),
-			})
+			}
+			err := streamChatEventsToOpenAI(tracked, stream, callbacks)
 			if h.handleCanonicalChatStreamLifecycleError(w, r, upstreamCtx, tracked.committed, err, func() {
 				_ = writeOpenAIChatSSEError(tracked, &chatExecutionError{
 					StatusCode: http.StatusServiceUnavailable,
@@ -3493,10 +3501,11 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 			} else if terminalErr := chatExecutionErrorFromStreamTermination(err); terminalErr != nil {
 				observeChatExecutionError(r.Context(), terminalErr)
 				observeResponseFailureStatus(r.Context(), terminalErr.StatusCode)
+				clientErr := callbacks.clientError(terminalErr)
 				if tracked.committed {
-					_ = writeOpenAIChatSSEError(tracked, terminalErr)
+					_ = writeOpenAIChatSSEError(tracked, clientErr)
 				} else {
-					writeOpenAIChatExecutionError(w, terminalErr)
+					writeOpenAIChatExecutionError(w, clientErr)
 				}
 			}
 		},

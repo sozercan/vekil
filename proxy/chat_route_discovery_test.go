@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -518,5 +519,29 @@ func TestColdChatRouteRefreshRegistersLifecycleWorker(t *testing.T) {
 	}
 	if err := handler.WaitLifecycleWorkers(context.Background()); err != nil {
 		t.Fatalf("WaitLifecycleWorkers() after refresh = %v", err)
+	}
+}
+
+func TestChatRouteDiscoveryInstallsOnlyAllowedModels(t *testing.T) {
+	var providers []ProviderConfig
+	for _, id := range []string{"a", "b"} {
+		catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"data":[{"id":"only-`+id+`"},{"id":"shared"}]}`)
+		}))
+		defer catalog.Close()
+		providers = append(providers, ProviderConfig{ID: id, Type: string(providerTypeOpenAICompatible), BaseURL: catalog.URL, AuthType: "none", ModelDiscovery: "openai", Default: id == "a"})
+	}
+	h := newCatalogTestHandler(t, WithProvidersConfig(ProvidersConfig{Providers: providers}), WithAllowedModels("only-a", "only-b"), WithDeferredDynamicProviderModelValidation(true))
+	setup := h.providerSetup()
+	for _, id := range []string{"a", "b"} {
+		if err := h.refreshUnknownChatRouteProvider(t.Context(), setup.providerByID(id)); err != nil {
+			t.Fatalf("refresh %s: %v", id, err)
+		}
+		if _, ok := setup.lookupModel("only-" + id); !ok {
+			t.Fatalf("refresh %s did not install its allowed model", id)
+		}
+	}
+	if _, ok := setup.lookupModel("shared"); ok {
+		t.Fatal("discovery installed a model outside the allowlist")
 	}
 }

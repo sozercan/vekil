@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -323,7 +324,7 @@ func runLaunchAgent(target launchTargetSpec, args []string, stderr io.Writer) in
 		opts.port,
 		server.WithInboundAuthToken(localToken),
 		server.WithStreamingUpstreamTimeout(opts.streamingUpstreamTimeout),
-		server.WithCopilotHeaderConfig(copilotHeaderConfigFromEnv()),
+		server.WithCopilotHeaderConfig(proxy.CopilotHeaderConfigFromEnvironment()),
 		server.WithProxyOptions(
 			proxy.WithProvidersConfig(providersCfg),
 			proxy.WithStateBindingsConfig(opts.stateBindings),
@@ -419,23 +420,13 @@ func resolveLaunchDryRunModelInfo(cfg proxy.ProvidersConfig, modelID string) (la
 		return launchModelInfoFromProviderConfig(configuredModel), found, err
 	}
 
-	modelID = strings.TrimSpace(modelID)
-	for _, profile := range cfg.PolicyProfiles {
-		if strings.TrimSpace(profile.PublicID) != modelID {
-			continue
-		}
-		name := strings.TrimSpace(profile.Name)
-		if name == "" {
-			name = modelID
-		}
-		return launch.ModelInfo{
-			ID:                 modelID,
-			Name:               name,
-			OwnedBy:            launch.PolicyModelOwner,
-			SupportedEndpoints: []string{"/chat/completions"},
-		}, true, nil
+	raw, err := proxy.StaticPolicyModelMetadata(cfg, modelID)
+	if err != nil || raw == nil {
+		return launch.ModelInfo{}, false, err
 	}
-	return launch.ModelInfo{}, false, nil
+	var model launch.ModelInfo
+	err = json.Unmarshal(raw, &model)
+	return model, err == nil, err
 }
 
 func launchModelInfoFromProviderConfig(cfg proxy.ProviderModelConfig) launch.ModelInfo {
@@ -519,17 +510,6 @@ func (p *agentLaunchProxy) MessagesAliasResolvesTo(ctx context.Context, alias, m
 		MessagesAliasResolvesTo(context.Context, string, string) bool
 	})
 	return ok && resolver.MessagesAliasResolvesTo(ctx, alias, model)
-}
-
-func copilotHeaderConfigFromEnv() proxy.CopilotHeaderConfig {
-	return proxy.CopilotHeaderConfig{
-		EditorVersion:       getEnv("COPILOT_EDITOR_VERSION", ""),
-		EditorPluginVersion: getEnv("COPILOT_PLUGIN_VERSION", ""),
-		UserAgent:           getEnv("COPILOT_USER_AGENT", ""),
-		IntegrationID:       getEnv("COPILOT_INTEGRATION_ID", ""),
-		GitHubAPIVersion:    getEnv("COPILOT_GITHUB_API_VERSION", ""),
-		OpenAIIntent:        getEnv("COPILOT_OPENAI_INTENT", ""),
-	}
 }
 
 func newLaunchToken() (string, error) {

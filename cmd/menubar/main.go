@@ -66,7 +66,7 @@ func main() {
 	}
 
 	var err error
-	authenticator, err = auth.NewAuthenticator("")
+	authenticator, err = auth.NewAuthenticator(os.Getenv("TOKEN_DIR"))
 	if err != nil {
 		log.Fatal("failed to initialize authenticator", logger.Err(err))
 	}
@@ -283,13 +283,15 @@ func runProxyStartupAt(ctx context.Context, authn *auth.Authenticator, cfg proxy
 		log,
 		host,
 		port,
-		server.WithProxyOptions(
+		append(server.EnvironmentOptions(func(name, value string) {
+			log.Warn("ignoring invalid environment setting", logger.F("name", name), logger.F("value", value))
+		}), server.WithProxyOptions(
 			proxy.WithProvidersConfig(cfg),
 			proxy.WithStateBindingsConfig(stateBindings),
 			proxy.WithPolicyRoutingMode(policyMode),
 			proxy.WithResponsesOverChatModels(os.Getenv("RESPONSES_OVER_CHAT_MODELS")),
-			proxy.WithDeferredDynamicProviderModelValidation(cfg.UsesCopilot()),
-		),
+			proxy.WithDeferredDynamicProviderModelValidation(true),
+		))...,
 	)
 	if err != nil {
 		return proxyStartFailure(
@@ -313,7 +315,7 @@ func runProxyStartupAt(ctx context.Context, authn *auth.Authenticator, cfg proxy
 			)
 		}
 	}
-	if cfg.UsesCopilot() {
+	if nextSrv.DynamicProviderValidationPending() {
 		if err := nextSrv.ValidateDynamicProviderModels(ctx); err != nil {
 			_ = stopMenubarProxyServer(nextSrv, 10*time.Second)
 			if ctx.Err() != nil {

@@ -12447,7 +12447,7 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 			t.Fatalf("expected /models lookup, got %s", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"medium"}],"supports_parallel_tool_calls":true,"context_window":272000,"max_context_window":1000000,"auto_compact_token_limit":244800,"effective_context_window_percent":90,"input_modalities":["text","image"],"priority":0}]}`))
+		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"medium"},{"effort":"high"}],"supports_parallel_tool_calls":true,"context_window":272000,"max_context_window":1000000,"auto_compact_token_limit":244800,"effective_context_window_percent":90,"input_modalities":["text","image"],"priority":3,"default_reasoning_level":"high","support_verbosity":true,"base_instructions":"Codex instructions"}]}`))
 	}))
 	defer codexServer.Close()
 
@@ -12494,6 +12494,10 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 			MaxContextWindow              *int64 `json:"max_context_window,omitempty"`
 			AutoCompactTokenLimit         *int64 `json:"auto_compact_token_limit,omitempty"`
 			EffectiveContextWindowPercent int64  `json:"effective_context_window_percent"`
+			Priority                      int    `json:"priority"`
+			DefaultReasoningLevel         string `json:"default_reasoning_level"`
+			SupportVerbosity              bool   `json:"support_verbosity"`
+			BaseInstructions              string `json:"base_instructions"`
 		} `json:"models"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -12517,6 +12521,9 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 	}
 	if model.EffectiveContextWindowPercent != 90 {
 		t.Fatalf("effective_context_window_percent = %d, want 90", model.EffectiveContextWindowPercent)
+	}
+	if model.Priority != 3 || model.DefaultReasoningLevel != "high" || !model.SupportVerbosity || model.BaseInstructions != "Codex instructions" {
+		t.Fatalf("Codex metadata = %+v, want the provider's values", model)
 	}
 }
 
@@ -14826,6 +14833,25 @@ func TestStripUnsupportedResponsesRequestFields_RemovesSamplingForCodexOnly(t *t
 	}
 }
 
+func TestStripUnsupportedResponsesRequestFields_CoversAdditionalToolsAndAllowedTools(t *testing.T) {
+	const function, image, user = `{"type":"function","name":"lookup"}`, `{"type":"image_generation"}`, `{"role":"user","content":"hi"}`
+	choice := func(tools string) string { return `{"mode":"auto","tools":[` + tools + `],"type":"allowed_tools"}` }
+	catalog := func(tools string) string { return `{"tools":[` + tools + `],"type":"additional_tools"}` }
+	for body, want := range map[string]string{
+		`{"input":[` + catalog(image+`,`+function) + `,` + user + `],"tool_choice":` + choice(image+`,`+function) + `}`: `{"input":[` + catalog(function) + `,` + user + `],"tool_choice":` + choice(function) + `}`,
+		`{"input":[` + catalog(function) + `],"tool_choice":"required","tools":[` + image + `]}`:                        `{"input":[` + catalog(function) + `],"tool_choice":"required","tools":[]}`,
+		`{"tool_choice":` + choice(image) + `,"tools":[` + image + `,` + function + `]}`:                                `{"tool_choice":"none","tools":[` + function + `]}`,
+		`{"input":[` + catalog(image) + `]}`:                                                                               `{"input":[]}`,
+		`{"input":[` + catalog(image) + `,` + user + `],"tool_choice":"required"}`:                                         `{"input":[` + user + `]}`,
+		`{"input":[` + strings.Replace(catalog(image+`,`+function), "additional_tools", `additional\u005ftools`, 1) + `]}`: `{"input":[{"tools":[` + function + `],"type":"additional\u005ftools"}]}`,
+		`{"input":[` + catalog(function) + `,{"type":"image_generation_call","id":"ig"}]}`:                                 `{"input":[` + catalog(function) + `,{"type":"image_generation_call","id":"ig"}]}`,
+	} {
+		if got, _ := stripUnsupportedResponsesRequestFields([]byte(body), &providerRuntime{kind: providerTypeCopilot}); string(got) != want {
+			t.Errorf("stripping %s\n got %s\nwant %s", body, got, want)
+		}
+	}
+}
+
 func TestSyntheticResponsesStoreFalseOnlyForProxyBuiltRequests(t *testing.T) {
 	handler := &ProxyHandler{copilotURL: "https://api.githubcopilot.com"}
 	fields := map[string]json.RawMessage{
@@ -14912,5 +14938,31 @@ func TestHandleModelsProviderScopedETags(t *testing.T) {
 		}
 		previous = tag
 		now = now.Add(modelsCacheTTL + time.Second)
+	}
+}
+
+func TestCompactionKeepsEveryToolCallWithItsOutput(t *testing.T) {
+	user, note := json.RawMessage(`{"type":"message","role":"user","content":"go"}`), json.RawMessage(`{"type":"message","role":"assistant","content":"note"}`)
+	for callType, outputType := range map[string]string{
+		"function_call": "function_call_output", "custom_tool_call": "custom_tool_call_output", "computer_call": "computer_call_output",
+		"local_shell_call": "local_shell_call_output", "shell_call": "shell_call_output", "apply_patch_call": "apply_patch_call_output",
+		"tool_search_call": "tool_search_output",
+	} {
+		call, output := json.RawMessage(`{"type":"`+callType+`","call_id":"c1"}`), json.RawMessage(`{"type":"`+outputType+`","call_id":"c1"}`)
+		if !responsesInputItemIsToolLikeCall(call) || responsesInputItemIsToolLikeOutput(call) || responsesInputItemIsToolLikeCall(output) || !responsesInputItemIsToolLikeOutput(output) {
+			t.Errorf("%s and %s are not classified as a call and its output", callType, outputType)
+		}
+		for _, last := range []json.RawMessage{output, note} {
+			if got := compactedResponsesAlignedPrefixLen([]json.RawMessage{user, call, note, last}, 1); got != 1 {
+				t.Errorf("%s followed by %s: prefix = %d, want 1", callType, last, got)
+			}
+		}
+	}
+	serverSearch := []json.RawMessage{
+		user, json.RawMessage(`{"type":"tool_search_call","id":"ts1","call_id":null,"execution":"server"}`),
+		json.RawMessage(`{"type":"tool_search_output","id":"tso1","call_id":null,"execution":"server"}`), note, user,
+	}
+	if got := compactedResponsesAlignedPrefixLen(serverSearch, 1); got != 4 {
+		t.Errorf("server-executed tool search prefix = %d, want 4", got)
 	}
 }

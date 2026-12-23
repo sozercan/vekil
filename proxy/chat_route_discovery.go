@@ -156,7 +156,7 @@ func (h *ProxyHandler) runChatRouteProviderRefresh(
 
 	var installErr error
 	if fetchErr == nil && !result.notModified {
-		installErr = h.providerSetup().replaceProviderModels(provider.id, result.models)
+		installErr = h.replaceInstalledProviderModels(h.providerSetup(), map[string][]providerModel{provider.id: result.models})
 	}
 
 	h.completeChatRouteProviderRefresh(state, flight, fetchErr, installErr)

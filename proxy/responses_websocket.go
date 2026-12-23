@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -217,6 +218,7 @@ type responsesWebSocketSession struct {
 	lastSignature              string
 	stagedConversationSourceID string
 	stagedConversationComplete bool
+	contextFields              []responsesWebSocketJSONField
 	historyItems               []json.RawMessage
 	historyBytes               int
 	nativeUpstream             *responsesNativeUpstream
@@ -243,6 +245,8 @@ type responsesWebSocketSession struct {
 }
 
 type responsesWebSocketRequestPlan struct {
+	contextFields        []responsesWebSocketJSONField
+	sessionReplay        bool
 	signature            string
 	resetHistory         bool
 	currentInput         []json.RawMessage
@@ -329,7 +333,8 @@ func (p responsesWebSocketRequestPlan) upstreamSegments() [][]json.RawMessage {
 
 func (p responsesWebSocketRequestPlan) historyUpdateInput() (bool, []json.RawMessage) {
 	if p.hasCompactionTrigger() {
-		return true, nil
+		catalogs, _ := partitionResponsesAdditionalToolsInputItems(slices.Concat(p.fullReplaySegments...))
+		return true, catalogs
 	}
 	return p.resetHistory, p.currentInput
 }
@@ -1199,26 +1204,30 @@ func (s *responsesWebSocketSession) prepareExplicitRouteOperation(h *ProxyHandle
 		return routedCtx, operation, route, nil
 	}
 
+	return routedCtx, operation, route, s.keepExplicitRouteTarget(route, operation)
+}
+
+func (s *responsesWebSocketSession) keepExplicitRouteTarget(route *modelRoute, operation *routeOperation) error {
 	if s.explicitTargetID == "" {
-		return routedCtx, operation, route, nil
+		return nil
 	}
 	if route == nil || route.public.routeID != s.explicitRouteID {
-		return routedCtx, operation, route, &providerRequestError{
+		return &providerRequestError{
 			statusCode: http.StatusBadRequest,
 			err:        fmt.Errorf("responses websocket session route changed after target pinning"),
 		}
 	}
 	if _, ok := route.targetByID(s.explicitTargetID); !ok {
-		return routedCtx, operation, route, &providerRequestError{
+		return &providerRequestError{
 			statusCode: http.StatusServiceUnavailable,
 			err:        fmt.Errorf("pinned responses websocket route target %q is unavailable", s.explicitTargetID),
 		}
 	}
 	if err := operation.forcePinnedTarget(s.explicitTargetID); err != nil {
-		return routedCtx, operation, route, &providerRequestError{statusCode: http.StatusBadRequest, err: err}
+		return &providerRequestError{statusCode: http.StatusBadRequest, err: err}
 	}
 	operation.setCommitment(downstreamCommitmentProtocolFrame)
-	return routedCtx, operation, route, nil
+	return nil
 }
 
 func (s *responsesWebSocketSession) pinExplicitRouteTarget(route *modelRoute, operation *routeOperation) error {
@@ -1358,23 +1367,20 @@ func prepareExplicitResponsesWebSocketResponse(h *ProxyHandler, resp *http.Respo
 	return nil
 }
 
-func isLocalResponsesWebSocketCompactionResponse(plan responsesWebSocketRequestPlan, operation *routeOperation) bool {
-	if operation == nil || !plan.hasCompactionTrigger() || operation.pinnedTarget() != "" {
-		return false
-	}
-	sends, _, _ := operation.snapshot()
-	return sends == 0
-}
-
-func (s *responsesWebSocketSession) prepareExplicitRouteSuccessResponse(h *ProxyHandler, resp *http.Response, route *modelRoute, operation *routeOperation, plan responsesWebSocketRequestPlan) error {
+func (s *responsesWebSocketSession) prepareExplicitRouteSuccessResponse(h *ProxyHandler, resp *http.Response, route *modelRoute, operation *routeOperation) error {
 	if resp == nil || operation == nil || resp.StatusCode != http.StatusOK {
 		return nil
 	}
-	if isLocalResponsesWebSocketCompactionResponse(plan, operation) {
+	authored := resp.Request == proxyAuthoredRequest
+	if authored && operation.pinnedTarget() == "" {
 		return nil
 	}
 	if err := s.pinExplicitRouteTarget(route, operation); err != nil {
 		return err
+	}
+	if authored {
+		resp.Body = normalizeResponsesStreamBody(resp.Body, route.public.id, nil, nil)
+		return nil
 	}
 	return prepareExplicitResponsesWebSocketResponse(h, resp, route, operation)
 }
@@ -1710,7 +1716,7 @@ func (s *responsesWebSocketSession) handleCreateRequest(h *ProxyHandler, request
 		}
 	}()
 
-	if err := s.prepareExplicitRouteSuccessResponse(h, resp, explicitRoute, routeOperation, plan); err != nil {
+	if err := s.prepareExplicitRouteSuccessResponse(h, resp, explicitRoute, routeOperation); err != nil {
 		if s.nativeUpstream.started() {
 			s.nativeUpstream.close()
 		}
@@ -1857,6 +1863,7 @@ func (s *responsesWebSocketSession) recordTurnStats(h *ProxyHandler, model, prov
 func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *responsesWebSocketCreateRequest) (responsesWebSocketRequestPlan, error) {
 	plan := responsesWebSocketRequestPlan{
 		signature:         request.signature(),
+		contextFields:     request.upstreamFields,
 		currentInput:      request.Input,
 		compactionChecked: true,
 		compactionTrigger: responsesInputContainsCompactionTrigger(request.Input),
@@ -1877,7 +1884,7 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 		plan.fullReplaySegments = [][]json.RawMessage{request.Input}
 		return plan, nil
 	}
-	if migration && !strings.HasPrefix(request.PreviousResponseID, "vekil-ws-") {
+	if migration && !s.replaysProxyHistory(request.PreviousResponseID) {
 		snapshot, err := h.conversationHistory.lookupResponse(route.public.routeID, request.PreviousResponseID)
 		if err != nil {
 			return responsesWebSocketRequestPlan{}, conversationRequestError(err)
@@ -1886,17 +1893,21 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 		plan.conversationSourceID = snapshot.ResponseID
 		plan.currentInput = append(cloneRawMessages(snapshot.Input), request.Input...)
 		plan.fullReplaySegments = [][]json.RawMessage{plan.currentInput}
+		if plan.hasCompactionTrigger() {
+			plan.inheritSnapshot(request, snapshot)
+		}
 		return plan, nil
 	}
 	if request.PreviousResponseID != s.lastResponseID {
 		return responsesWebSocketRequestPlan{}, fmt.Errorf("unknown previous_response_id %q for websocket session", request.PreviousResponseID)
 	}
-	if plan.signature != s.lastSignature {
+	if plan.signature != s.lastSignature && (!migration || strings.HasPrefix(request.PreviousResponseID, "vekil-ws-")) {
 		return responsesWebSocketRequestPlan{}, fmt.Errorf("incremental websocket request changed non-input fields")
 	}
 
 	plan.fullReplaySegments = [][]json.RawMessage{s.historyItems, request.Input}
 	if migration {
+		plan.sessionReplay = true
 		plan.conversationSourceID = s.stagedConversationSourceID
 		plan.conversationComplete = s.stagedConversationComplete
 		catalogs, history := partitionResponsesAdditionalToolsInputItems(s.historyItems)
@@ -1907,6 +1918,14 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 		plan.currentInput = append(cloneRawMessages(catalogs), history...)
 		plan.currentInput = append(plan.currentInput, request.Input...)
 		plan.fullReplaySegments = [][]json.RawMessage{plan.currentInput}
+		plan.inheritContext(request, s.contextFields)
+		if plan.hasCompactionTrigger() && plan.conversationSourceID != "" {
+			snapshot, err := h.conversationHistory.lookupResponse(route.public.routeID, plan.conversationSourceID)
+			if err != nil {
+				return responsesWebSocketRequestPlan{}, conversationRequestError(err)
+			}
+			plan.inheritSnapshot(request, snapshot)
+		}
 	}
 	if s.planNativeDelta(&plan, request) {
 		return plan, nil
@@ -1914,6 +1933,35 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 	cfg := h.responsesWebSocketConfig()
 	plan.useTurnStateDelta = cfg.TurnStateDelta && s.turnState != "" && !plan.hasCompactionTrigger()
 	return plan, nil
+}
+
+func (p *responsesWebSocketRequestPlan) inheritContext(request *responsesWebSocketCreateRequest, saved []responsesWebSocketJSONField) {
+	for _, field := range saved {
+		inheritable := len(field.value) > 0 && (field.key == "instructions" || field.key == "tools")
+		if inheritable && !slices.ContainsFunc(request.upstreamFields, func(own responsesWebSocketJSONField) bool { return own.key == field.key }) {
+			request.upstreamFields = append(request.upstreamFields, field)
+		}
+	}
+	p.contextFields = request.upstreamFields
+}
+
+func (p *responsesWebSocketRequestPlan) inheritSnapshot(request *responsesWebSocketCreateRequest, snapshot *conversationSnapshot) {
+	p.inheritContext(request, []responsesWebSocketJSONField{{"instructions", snapshot.Instructions}, {"tools", snapshot.Tools}})
+	if catalogs, _ := partitionResponsesAdditionalToolsInputItems(p.currentInput); len(catalogs) == 0 {
+		p.currentInput = append(cloneRawMessages(snapshot.AdditionalTools), p.currentInput...)
+		p.fullReplaySegments = [][]json.RawMessage{p.currentInput}
+	}
+}
+
+func (s *responsesWebSocketSession) replaysProxyHistory(previousResponseID string) bool {
+	return strings.HasPrefix(previousResponseID, "vekil-ws-") ||
+		previousResponseID == s.lastResponseID && slices.ContainsFunc(s.historyItems, responsesInputItemIsProxyCheckpoint)
+}
+
+func responsesInputItemIsProxyCheckpoint(raw json.RawMessage) bool {
+	var item map[string]json.RawMessage
+	return bytes.Contains(raw, responsesCompactionMarkerBytes) && json.Unmarshal(raw, &item) == nil &&
+		rawJSONString(item["type"]) == "compaction" && isProxyOwnedEncryptedContent(rawJSONString(item["encrypted_content"]))
 }
 
 func (s *responsesWebSocketSession) planNativeDelta(plan *responsesWebSocketRequestPlan, request *responsesWebSocketCreateRequest) bool {
@@ -2172,6 +2220,7 @@ func (s *responsesWebSocketSession) rememberResponse(resetHistory bool, response
 func (s *responsesWebSocketSession) rememberPlannedResponse(plan responsesWebSocketRequestPlan, responseID string, outputItems []json.RawMessage) {
 	s.stagedConversationSourceID = ""
 	s.stagedConversationComplete = false
+	s.contextFields = plan.contextFields
 	if strings.HasPrefix(responseID, "vekil-ws-") {
 		s.stagedConversationSourceID = plan.conversationSourceID
 		s.stagedConversationComplete = plan.conversationComplete
@@ -2184,7 +2233,7 @@ func (s *responsesWebSocketSession) rememberPlannedResponse(plan responsesWebSoc
 }
 
 func (s *responsesWebSocketSession) maybeAutoCompactHistory(h *ProxyHandler, request *responsesWebSocketCreateRequest, metrics responsesWebSocketRequestMetrics, operation *routeOperation) (responsesWebSocketRequestMetrics, responsesUsage) {
-	if operation != nil && operation.conversation != nil {
+	if operation != nil && h.conversationMigrationEnabled(operation.route) {
 		return metrics, responsesUsage{}
 	}
 	if s == nil || s.isClosing() || (s.ctx != nil && s.ctx.Err() != nil) {
@@ -2192,6 +2241,7 @@ func (s *responsesWebSocketSession) maybeAutoCompactHistory(h *ProxyHandler, req
 	}
 	ctx, cancel := h.newInferenceUpstreamContext(false)
 	ctx = markRetryStatsTracked(ctx)
+	ctx = withCopilotRequestMetadata(ctx, s.requestHeaders(request, false))
 	if operation != nil {
 		if s.explicitTargetID != "" {
 			if err := operation.forcePinnedTarget(s.explicitTargetID); err != nil {

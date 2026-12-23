@@ -1625,17 +1625,13 @@ func normalizeGeminiFunctionResponse(raw json.RawMessage, unwrapCLITextOutput bo
 
 var errGeminiToolCall = errors.New("upstream returned a malformed function call")
 
-func geminiGenerationInterrupted(finishReason string) bool {
-	return finishReason == "length" || finishReason == "content_filter"
-}
-
 func geminiToolArguments(name, arguments, finishReason string) (json.RawMessage, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errGeminiToolCall
 	}
 	trimmed := strings.TrimSpace(arguments)
 	if trimmed == "" {
-		if geminiGenerationInterrupted(finishReason) {
+		if chatGenerationInterrupted(&finishReason) {
 			return nil, nil
 		}
 		return json.RawMessage(`{}`), nil
@@ -1644,7 +1640,7 @@ func geminiToolArguments(name, arguments, finishReason string) (json.RawMessage,
 		return nil, errGeminiToolCall
 	}
 	args, err := canonicalizeJSON(json.RawMessage(arguments))
-	if geminiGenerationInterrupted(finishReason) && errors.Is(err, io.ErrUnexpectedEOF) {
+	if chatGenerationInterrupted(&finishReason) && errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, nil
 	}
 	if err != nil {

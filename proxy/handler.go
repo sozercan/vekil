@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -854,6 +856,17 @@ func (h *ProxyHandler) recordLearnedCompactTarget(key compactLearnedTargetKey, t
 }
 
 type Option func(*ProxyHandler)
+
+func CopilotHeaderConfigFromEnvironment() CopilotHeaderConfig {
+	return CopilotHeaderConfig{
+		EditorVersion:       os.Getenv("COPILOT_EDITOR_VERSION"),
+		EditorPluginVersion: os.Getenv("COPILOT_PLUGIN_VERSION"),
+		UserAgent:           os.Getenv("COPILOT_USER_AGENT"),
+		IntegrationID:       os.Getenv("COPILOT_INTEGRATION_ID"),
+		GitHubAPIVersion:    os.Getenv("COPILOT_GITHUB_API_VERSION"),
+		OpenAIIntent:        os.Getenv("COPILOT_OPENAI_INTENT"),
+	}
+}
 
 func WithCopilotHeaderConfig(cfg CopilotHeaderConfig) Option {
 	return func(h *ProxyHandler) {
@@ -2061,6 +2074,20 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 			EffectiveContextWindowPct:   effectiveContextWindowPct,
 			ExperimentalSupportedTools:  []string{},
 			InputModalities:             modalities,
+		}
+		native := codexModel{Priority: cm.Priority, SupportsReasoningSummaries: cm.SupportsReasoningSummaries}
+		if _ = json.Unmarshal(raw, &native); native.Slug != "" && native.Slug == m.ID {
+			cm.Priority, cm.SupportsReasoningSummaries = native.Priority, native.SupportsReasoningSummaries
+			cm.SupportVerbosity, cm.BaseInstructions = native.SupportVerbosity, native.BaseInstructions
+			if level := native.DefaultReasoningLevel; level != nil && slices.Contains(m.Capabilities.Supports.ReasoningEffort, *level) {
+				cm.DefaultReasoningLevel = level
+			}
+			if native.ShellType != "" {
+				cm.ShellType = native.ShellType
+			}
+			if len(native.ExperimentalSupportedTools) > 0 {
+				cm.ExperimentalSupportedTools = native.ExperimentalSupportedTools
+			}
 		}
 		if overChat {
 			disabled := false

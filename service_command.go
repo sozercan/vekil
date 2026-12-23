@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -284,7 +285,27 @@ func runServiceInstall(args []string, deps serviceDeps, backend serviceBackend) 
 		}
 	}
 
-	providersCfg, err := deps.loadProvidersConfig(explicit["providers-config"])
+	setting := func(flagName, envName, fallback string) string {
+		if value, ok := explicit[flagName]; ok {
+			return value
+		}
+		value := fallback
+		for _, kv := range envVars {
+			if kv[0] == envName {
+				value = cmp.Or(strings.TrimSpace(kv[1]), fallback)
+			}
+		}
+		return value
+	}
+	_, policyErr := proxy.ParsePolicyRoutingMode(setting("policy-routing", "POLICY_ROUTING_MODE", "config"))
+	_, stateErr := proxy.ParseStateBindingsOverrides(setting("state-bindings-mode", "STATE_BINDINGS_MODE", "config"),
+		setting("state-bindings-file", "STATE_BINDINGS_FILE", ""), setting("state-bindings-max-entries", "STATE_BINDINGS_MAX_ENTRIES", ""))
+	if err := errors.Join(policyErr, stateErr); err != nil {
+		_, _ = fmt.Fprintf(deps.stderr, "error: invalid service settings: %v\n", err)
+		return 2
+	}
+
+	providersCfg, err := deps.loadProvidersConfig(setting("providers-config", "PROVIDERS_CONFIG", ""))
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.stderr, "error: providers config validation failed: %v\n", err)
 		return 1
@@ -320,7 +341,7 @@ func runServiceInstall(args []string, deps serviceDeps, backend serviceBackend) 
 	}
 
 	if providersCfg.UsesCopilot() {
-		warnIfServiceLacksCopilotLogin(deps, explicit["token-dir"], envFile, envVars)
+		warnIfServiceLacksCopilotLogin(deps, setting("token-dir", "TOKEN_DIR", ""), envFile, envVars)
 	}
 
 	location, _ := backend.location(deps)

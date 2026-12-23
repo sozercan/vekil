@@ -769,6 +769,7 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 	progress := upstreamProgressNone
 	sawDone := false
 	var streamReadErr error
+	var usage chatPassthroughUsage
 	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
 		result := inspectOpenAIChatStreamEvent(eventType, data)
@@ -788,6 +789,7 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 		if result.chunk == nil {
 			return true
 		}
+		usage.accumulate(data, result.chunk)
 		return onChunk == nil || onChunk(*result.chunk)
 	}
 
@@ -961,6 +963,12 @@ func (u *chatPassthroughUsage) observe(data string, chunk *models.OpenAIStreamCh
 		return nil
 	}
 	return u.report(fields.Usage, fields.CopilotUsage)
+}
+
+func (u *chatPassthroughUsage) accumulate(data string, chunk *models.OpenAIStreamChunk) {
+	if observed := u.observe(data, chunk); observed != nil {
+		chunk.Usage = observed.Usage
+	}
 }
 
 func (u *chatPassthroughUsage) report(raw, copilot json.RawMessage) *models.OpenAIStreamChunk {
@@ -1714,7 +1722,7 @@ func streamOpenAIToAnthropicWithLifecycle(
 			if onError != nil && !state.clientWriteFailed {
 				onError(streamErr.httpStatus())
 			}
-			state.emitError(streamErr.Error())
+			state.emitTypedError(mapAnthropicUpstreamStatus(streamErr.httpStatus()), streamErr.Error())
 			return
 		}
 		if handleLifecycleCancellation() {
@@ -2352,7 +2360,7 @@ func (a *openAIResponseAggregator) buildMessage(choice *aggregatedOpenAIChoice, 
 		if argumentBuilder := choice.toolCallArguments[toolIndex]; argumentBuilder != nil {
 			toolCall.Function.Arguments = argumentBuilder.String()
 		}
-		if !options.preserveInvalidToolArguments && !json.Valid([]byte(toolCall.Function.Arguments)) {
+		if !options.preserveInvalidToolArguments && !chatGenerationInterrupted(choice.finishReason) && !json.Valid([]byte(toolCall.Function.Arguments)) {
 			toolCall.Function.Arguments = "{}"
 		}
 		message.ToolCalls = append(message.ToolCalls, toolCall)

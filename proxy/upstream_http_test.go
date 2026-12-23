@@ -2239,3 +2239,79 @@ func TestHandleAnthropicMessagesHonorsGoogleCatalogImageLimit(t *testing.T) {
 		t.Fatalf("omission log entries = %d, want 1 for the Google request: %s", count, logs.String())
 	}
 }
+
+func TestPinnedCopilotRouteHonorsCatalogImageLimit(t *testing.T) {
+	images := make(chan int, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == providerEndpointModels {
+			_, _ = io.WriteString(w, `{"data":[{"id":"gemini-test","vendor":"Google","supported_endpoints":["/chat/completions"],"capabilities":{"limits":{"vision":{"max_prompt_images":1}}}}]}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		images <- strings.Count(string(body), `"type":"image_url"`)
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer upstream.Close()
+	h := newCatalogTestHandler(t, WithCopilotBaseURL(upstream.URL), WithProvidersConfig(ProvidersConfig{
+		SchemaVersion: ProvidersConfigSchemaVersion2,
+		StateBindings: &StateBindingsConfig{Mode: "memory"},
+		Providers:     []ProviderConfig{{ID: "copilot", Type: string(providerTypeCopilot), Default: true}},
+		ModelRoutes: []ModelRouteConfig{{
+			ID: "vision", PublicID: "vision-model", Endpoints: []string{providerEndpointChatCompletions},
+			Targets: []ModelRouteTargetConfig{{ID: "gemini", Provider: "copilot", UpstreamModel: "gemini-test"}},
+		}},
+	}))
+	recorder := httptest.NewRecorder()
+	h.HandleOpenAIChatCompletions(recorder, httptest.NewRequest(http.MethodPost, providerEndpointChatCompletions, strings.NewReader(
+		`{"model":"vision-model","messages":[{"role":"user","content":[`+chatImagePart(1)+`,`+chatImagePart(2)+`]}]}`)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if got := <-images; got != 1 {
+		t.Fatalf("upstream images = %d, want 1", got)
+	}
+}
+
+func newCatalogTestHandler(t *testing.T, options ...Option) *ProxyHandler {
+	t.Helper()
+	h, err := NewProxyHandler(auth.NewTestAuthenticator("fixture-token"), nil, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	return h
+}
+
+func TestDiscoveredModelsDoNotDuplicateRenamedDeployment(t *testing.T) {
+	provider := &providerRuntime{
+		id: "a", kind: providerTypeOpenAICompatible, staticOrder: []string{"small"},
+		staticConfigs: map[string]ProviderModelConfig{"small": {PublicID: "small", Deployment: "big", Endpoints: []string{providerEndpointChatCompletions}}},
+	}
+	for discovered, want := range map[string]string{"small big other": "small=big other=other", "big": "small=big", "small": "small=big"} {
+		var models []providerModel
+		for _, id := range strings.Fields(discovered) {
+			models = append(models, providerModel{publicID: id, upstreamModel: id, providerID: "a", raw: []byte(`{"id":"` + id + `"}`)})
+		}
+		var got []string
+		for _, model := range mergeDiscoveredProviderModelsWithStaticConfig(provider, models) {
+			got = append(got, model.publicID+"="+model.upstreamModel)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("discovering %q published %q, want %q", discovered, got, want)
+		}
+	}
+}
+
+func TestToolExecutionScopeRecognizesCodexThreadHeaders(t *testing.T) {
+	for want, headers := range map[string]http.Header{
+		"session:s":        {"Session-Id": {"s"}, "Thread-Id": {"t"}},
+		"session:legacy":   {"Session_id": {"legacy"}},
+		"thread:t":         {"Thread-Id": {"t"}, "X-Client-Request-Id": {"r"}},
+		"client-request:r": {"X-Client-Request-Id": {"r"}},
+	} {
+		if got := toolExecutionScopeFromHeaders(headers); got != want {
+			t.Errorf("scope for %v = %q, want %q", headers, got, want)
+		}
+	}
+}

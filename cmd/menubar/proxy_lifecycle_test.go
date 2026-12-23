@@ -3,8 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/sozercan/vekil/auth"
+	"github.com/sozercan/vekil/logger"
+	"github.com/sozercan/vekil/proxy"
+	"github.com/sozercan/vekil/server"
 )
 
 type fakeMenubarProxyServer struct {
@@ -202,5 +212,49 @@ func TestInitializeProxyPolicyRoutingCancellationStopsListener(t *testing.T) {
 	case <-current.stopped:
 	case <-t.Context().Done():
 		t.Fatal("canceled startup left the listener running")
+	}
+}
+
+func startMenubarTestProxy(ctx context.Context, t *testing.T, provider proxy.ProviderConfig) proxyStartResult {
+	t.Helper()
+	previous := log
+	log = logger.NewWithWriter(logger.LevelError, io.Discard)
+	t.Cleanup(func() { log = previous })
+	provider.ID, provider.Type, provider.Default, provider.AuthType = "local", "openai-compatible", true, "none"
+	return runProxyStartupAt(ctx, auth.NewTestAuthenticator("test-token"), proxy.ProvidersConfig{Providers: []proxy.ProviderConfig{provider}}, nil, "127.0.0.1", "0")
+}
+
+func TestMenubarStartupCanBeCanceledDuringProviderDiscovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	started := time.Now()
+	result := startMenubarTestProxy(ctx, t, proxy.ProviderConfig{BaseURL: upstream.URL, ModelDiscovery: "openai", IncludeModels: []string{"m"}})
+	if !errors.Is(result.err, context.Canceled) || time.Since(started) > 5*time.Second {
+		t.Fatalf("startup error = %v after %s, want prompt cancellation", result.err, time.Since(started))
+	}
+}
+
+func TestMenubarHonorsResponsesWebSocketEnvironment(t *testing.T) {
+	for _, enabled := range []string{"", "true"} {
+		t.Setenv("RESPONSES_WS_ENABLED", enabled)
+		result := startMenubarTestProxy(t.Context(), t, proxy.ProviderConfig{
+			BaseURL: "http://127.0.0.1:9", ModelDiscovery: "static", Models: []proxy.ProviderModelConfig{{PublicID: "m", Endpoints: []string{"/responses"}}},
+		})
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		srv := result.server.(*server.Server)
+		t.Cleanup(func() { _ = stopMenubarProxyServer(srv, 5*time.Second) })
+		conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws://"+srv.Addr()+"/v1/responses", nil)
+		if err == nil {
+			_ = conn.Close()
+		}
+		if (err == nil) != (enabled == "true") {
+			t.Fatalf("RESPONSES_WS_ENABLED=%q: websocket error = %v", enabled, err)
+		}
 	}
 }

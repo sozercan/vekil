@@ -160,6 +160,19 @@ func compilePolicyPublicModelEntries(cfg ProvidersConfig) ([]*publicModelEntry, 
 	return entries, nil
 }
 
+func StaticPolicyModelMetadata(cfg ProvidersConfig, modelID string) (json.RawMessage, error) {
+	if len(cfg.PolicyProfiles) == 0 {
+		return nil, nil
+	}
+	entries, err := compilePolicyPublicModelEntries(cfg)
+	for _, entry := range entries {
+		if entry.id == strings.TrimSpace(modelID) {
+			return entry.contract.raw, nil
+		}
+	}
+	return nil, err
+}
+
 func derivePolicyPublicModelContract(profile PolicyProfileConfig, lightweight, powerful *ModelRouteConfig) (publicModelContract, error) {
 	if lightweight == nil || powerful == nil {
 		return publicModelContract{}, fmt.Errorf("both terminal route configurations are required")

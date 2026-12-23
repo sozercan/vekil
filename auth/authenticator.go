@@ -704,7 +704,7 @@ func (a *Authenticator) performRefresh(ctx context.Context, envToken string, for
 			a.copilotSourceFingerprint = [32]byte{}
 			a.tokenExpiry = time.Time{}
 		}
-		if err := a.useGitHubCredential(ctx, envToken, true); err != nil {
+		if err := a.useGitHubCredential(ctx, envToken, false); err != nil {
 			return Credential{}, err
 		}
 		return a.credentialLocked(), nil
@@ -747,7 +747,7 @@ func isSupportedCopilotBearer(token string) bool {
 func (a *Authenticator) refreshToken(ctx context.Context, allowDeviceFlow bool) error {
 	if envToken, _ := lookupAccessTokenFromEnv(); envToken != "" {
 		a.accessToken = envToken
-		return a.useGitHubCredential(ctx, envToken, true)
+		return a.useGitHubCredential(ctx, envToken, false)
 	}
 
 	currentAccessToken := a.accessToken

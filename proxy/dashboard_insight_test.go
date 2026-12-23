@@ -314,3 +314,29 @@ func TestExtractOpenAIReplyText(t *testing.T) {
 		t.Fatalf("empty: got %q", got)
 	}
 }
+
+func TestDashboardInsightCancelsUpstreamWhenClientLeaves(t *testing.T) {
+	h := newCatalogTestHandler(t)
+	h.providersConfig.InsightModel = "gpt-5"
+	ctx, leave := context.WithCancel(t.Context())
+	canceled := make(chan struct{})
+	h.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[{"id":"gpt-5","supported_endpoints":["/chat/completions"]}]}`), nil
+		}
+		leave()
+		<-req.Context().Done()
+		close(canceled)
+		return nil, req.Context().Err()
+	})}
+	recorder := httptest.NewRecorder()
+	h.HandleDashboardInsight(recorder, httptest.NewRequest(http.MethodPost, "/dashboard/insight", strings.NewReader(`{}`)).WithContext(ctx))
+	if !strings.Contains(recorder.Body.String(), "request cancelled") {
+		t.Fatalf("body = %s", recorder.Body.String())
+	}
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream request outlived the client")
+	}
+}

@@ -1047,12 +1047,11 @@ func TestPrepareExplicitResponsesWebSocketSuccessResponse_ConcurrentCompactionWa
 		t.Fatalf("waiter operation = sends:%d target:%q, want local result with no selected target", waiterSends, waiterOperation.pinnedTarget())
 	}
 
-	plan := responsesWebSocketRequestPlan{compactionChecked: true, compactionTrigger: true}
 	t.Run("joined local response does not require target ownership", func(t *testing.T) {
 		resp := syntheticCompactionTriggerResponse(waiter.summary, true, zeroResponsesUsage())
 		defer func() { _ = resp.Body.Close() }()
 		session := &responsesWebSocketSession{}
-		if err := session.prepareExplicitRouteSuccessResponse(handler, resp, route, waiterOperation, plan); err != nil {
+		if err := session.prepareExplicitRouteSuccessResponse(handler, resp, route, waiterOperation); err != nil {
 			t.Fatalf("prepare local compaction response: %v", err)
 		}
 		if session.explicitRouteID != "" || session.explicitTargetID != "" {
@@ -1064,7 +1063,7 @@ func TestPrepareExplicitResponsesWebSocketSuccessResponse_ConcurrentCompactionWa
 		resp := syntheticCompactionTriggerResponse(leader.summary, true, zeroResponsesUsage())
 		defer func() { _ = resp.Body.Close() }()
 		session := &responsesWebSocketSession{}
-		if err := session.prepareExplicitRouteSuccessResponse(handler, resp, route, leaderOperation, plan); err != nil {
+		if err := session.prepareExplicitRouteSuccessResponse(handler, resp, route, leaderOperation); err != nil {
 			t.Fatalf("prepare upstream compaction response: %v", err)
 		}
 		if session.explicitRouteID != route.public.routeID || session.explicitTargetID != "primary" {

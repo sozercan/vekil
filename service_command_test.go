@@ -210,6 +210,45 @@ func TestServiceInstallPreservesEnvFileOnUpdate(t *testing.T) {
 	}
 }
 
+func TestServiceInstallValidatesEnvFileSettings(t *testing.T) {
+	flagSource := filepath.Join(t.TempDir(), "flag.yaml")
+	const files = "PROVIDERS_CONFIG=/etc/vekil/providers.yaml\nTOKEN_DIR=/var/vekil/tokens\n"
+	for _, tc := range []struct {
+		body, wantSource string
+		flags            []string
+		wantCode         int
+	}{
+		{body: files, wantSource: "/etc/vekil/providers.yaml"},
+		{body: files + "POLICY_ROUTING_MODE=bogus\n", wantSource: flagSource, flags: []string{"--providers-config", flagSource, "--policy-routing", "off"}},
+		{body: "POLICY_ROUTING_MODE=bogus\n", wantCode: 2},
+		{body: "STATE_BINDINGS_MODE=bogus\n", wantCode: 2},
+	} {
+		t.Setenv("PROVIDERS_CONFIG", "/shell/ignored.yaml")
+		env := newFakeServiceEnv(t, "linux")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(env.envFilePath()), 0o700), os.WriteFile(env.envFilePath(), []byte(tc.body), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		gotTokenDir := ""
+		env.deps.loadProvidersConfig = func(source string) (proxy.ProvidersConfig, error) {
+			env.gotSource = source
+			return proxy.ProvidersConfig{Providers: []proxy.ProviderConfig{{ID: "copilot", Type: "copilot"}}}, nil
+		}
+		env.deps.authStatus = func(tokenDir string) (auth.AuthStatus, error) {
+			gotTokenDir = tokenDir
+			return env.status, nil
+		}
+		if code := runServiceWithDeps(append([]string{"install"}, tc.flags...), env.deps); code != tc.wantCode || env.gotSource != tc.wantSource {
+			t.Fatalf("%q: exit = %d, validated providers=%q, stderr = %s", tc.body, code, env.gotSource, env.stderr)
+		}
+		if _, err := os.Stat(env.unitPath()); (err == nil) != (tc.wantCode == 0) {
+			t.Fatalf("%q: unit file error = %v", tc.body, err)
+		}
+		if tc.wantCode == 0 && gotTokenDir != "/var/vekil/tokens" {
+			t.Fatalf("checked login in %q", gotTokenDir)
+		}
+	}
+}
+
 func TestServiceInstallExplicitFiles(t *testing.T) {
 	env := newFakeServiceEnv(t, "darwin")
 	dir := t.TempDir()

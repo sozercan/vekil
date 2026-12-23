@@ -4,17 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 )
 
 func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandler, ctx context.Context, request *responsesWebSocketCreateRequest, plan responsesWebSocketRequestPlan) (*http.Response, error) {
 	operation := routeOperationFromContext(ctx)
 	input := [][]json.RawMessage{request.Input}
 	previousID := request.PreviousResponseID
-	if strings.HasPrefix(request.PreviousResponseID, "vekil-ws-") {
+	if plan.sessionReplay || plan.hasCompactionTrigger() {
 		previousID = ""
 		input = plan.fullReplaySegments
-		if plan.conversationSourceID != "" {
+		if plan.conversationSourceID != "" && !plan.hasCompactionTrigger() {
 			source, err := h.conversationHistory.lookupResponse(operation.route.public.routeID, plan.conversationSourceID)
 			if err != nil {
 				return nil, conversationRequestError(err)
@@ -54,8 +53,14 @@ func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandle
 	if turn := operation.conversation; turn != nil {
 		turn.bridged = true
 		turn.toolContexts, turn.toolScope = s.toolContexts, s.toolScope
+	} else if err := s.keepExplicitRouteTarget(operation.route, operation); err != nil {
+		return nil, err
 	}
 	body = h.rewriteResponsesRequestBodyWithToolOptimizersForModel(ctx, body, request.Model, "responses/websocket", true, s.toolContexts, s.toolScope)
+	if compactionResp, handled, _, err := h.maybeBuildResponsesCompactionTriggerResponse(ctx, body, headers, true); handled || err != nil {
+		attachResponsesWebSocketOperationID(compactionResp, operation)
+		return compactionResp, err
+	}
 	resp, err := h.postResponsesWithHeadersForModel(ctx, body, headers, request.Model)
 	attachResponsesWebSocketOperationID(resp, operation)
 	return resp, err
