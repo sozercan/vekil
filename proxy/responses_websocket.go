@@ -243,6 +243,7 @@ type responsesWebSocketSession struct {
 }
 
 type responsesWebSocketRequestPlan struct {
+	sessionReplay        bool
 	signature            string
 	resetHistory         bool
 	currentInput         []json.RawMessage
@@ -1874,7 +1875,7 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 		plan.fullReplaySegments = [][]json.RawMessage{request.Input}
 		return plan, nil
 	}
-	if migration && !strings.HasPrefix(request.PreviousResponseID, "vekil-ws-") {
+	if migration && !s.replaysProxyHistory(request.PreviousResponseID) {
 		snapshot, err := h.conversationHistory.lookupResponse(route.public.routeID, request.PreviousResponseID)
 		if err != nil {
 			return responsesWebSocketRequestPlan{}, conversationRequestError(err)
@@ -1894,6 +1895,7 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 
 	plan.fullReplaySegments = [][]json.RawMessage{s.historyItems, request.Input}
 	if migration {
+		plan.sessionReplay = true
 		plan.conversationSourceID = s.stagedConversationSourceID
 		plan.conversationComplete = s.stagedConversationComplete
 		catalogs, history := partitionResponsesAdditionalToolsInputItems(s.historyItems)
@@ -1911,6 +1913,32 @@ func (s *responsesWebSocketSession) planRequest(h *ProxyHandler, request *respon
 	cfg := h.responsesWebSocketConfig()
 	plan.useTurnStateDelta = cfg.TurnStateDelta && s.turnState != "" && !plan.hasCompactionTrigger()
 	return plan, nil
+}
+
+func (s *responsesWebSocketSession) replaysProxyHistory(previousResponseID string) bool {
+	if strings.HasPrefix(previousResponseID, "vekil-ws-") {
+		return true
+	}
+	if previousResponseID != s.lastResponseID {
+		return false
+	}
+	for _, raw := range s.historyItems {
+		if responsesInputItemIsProxyCheckpoint(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func responsesInputItemIsProxyCheckpoint(raw json.RawMessage) bool {
+	if !bytes.Contains(raw, responsesCompactionMarkerBytes) {
+		return false
+	}
+	var item struct {
+		Type             string `json:"type"`
+		EncryptedContent string `json:"encrypted_content"`
+	}
+	return json.Unmarshal(raw, &item) == nil && item.Type == "compaction" && isProxyOwnedEncryptedContent(item.EncryptedContent)
 }
 
 func (s *responsesWebSocketSession) planNativeDelta(plan *responsesWebSocketRequestPlan, request *responsesWebSocketCreateRequest) bool {

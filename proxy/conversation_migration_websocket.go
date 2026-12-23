@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 )
 
 func (s *responsesWebSocketSession) postConversationCreateRequest(h *ProxyHandler, ctx context.Context, request *responsesWebSocketCreateRequest, plan responsesWebSocketRequestPlan) (*http.Response, error) {
 	operation := routeOperationFromContext(ctx)
 	input := [][]json.RawMessage{request.Input}
 	previousID := request.PreviousResponseID
-	if strings.HasPrefix(request.PreviousResponseID, "vekil-ws-") {
+	if plan.hasCompactionTrigger() {
+		previousID = ""
+		input = plan.fullReplaySegments
+	} else if plan.sessionReplay {
 		previousID = ""
 		input = plan.fullReplaySegments
 		if plan.conversationSourceID != "" {

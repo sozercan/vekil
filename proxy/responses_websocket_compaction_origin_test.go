@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,28 +92,66 @@ func TestResponsesWebSocketCompactionTriggerIsNotProviderState(t *testing.T) {
 	}
 }
 
-func TestConversationMigrationWebSocketCompactionTriggerUsesShim(t *testing.T) {
+func TestConversationMigrationWebSocketCompactionContinues(t *testing.T) {
+	bodies := make(chan string, 8)
+	var sends atomic.Int32
 	transport := routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/models") {
 			return routeExecutorTestResponse(req, http.StatusOK, nil, `{"data":[]}`), nil
 		}
 		body, _ := io.ReadAll(req.Body)
-		if strings.Contains(string(body), "compaction_trigger") {
-			t.Error("compaction_trigger reached the upstream")
-		}
+		bodies <- string(body)
 		req.Body = io.NopCloser(strings.NewReader(string(body)))
-		return conversationResponse(t, req, "resp-summary", conversationText("short summary")), nil
+		text := "original answer"
+		if !strings.Contains(string(body), `"stream":true`) {
+			text = "checkpoint summary"
+		}
+		return conversationResponse(t, req, fmt.Sprintf("resp-%d", sends.Add(1)), conversationText(text)), nil
 	})
 	h, _ := newConversationAPIHandler(t, transport, nil)
 	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), http.Header{"Session_id": {"ws-compact"}})
 	defer func() { _ = conn.Close() }()
-	if err := conn.WriteJSON(map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{
-		map[string]any{"role": "user", "content": "fixture"}, map[string]any{"type": "compaction_trigger"},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	if id, compacted := readCompactionOriginTurn(t, conn); !compacted || !strings.HasPrefix(id, syntheticCompactionResponseIDPrefix) {
-		t.Fatalf("response id=%q compacted=%v, want a proxy checkpoint", id, compacted)
+
+	previous := ""
+	for _, turn := range []struct {
+		name       string
+		input      map[string]any
+		compacts   bool
+		want, omit []string
+	}{
+		{name: "first", input: map[string]any{"role": "user", "content": "first question"}, want: []string{"first question"}},
+		{name: "compact", input: map[string]any{"type": "compaction_trigger"}, compacts: true,
+			want: []string{"first question", "original answer"}, omit: []string{"compaction_trigger", "previous_response_id"}},
+		{name: "continue", input: map[string]any{"role": "user", "content": "second question"},
+			want: []string{"checkpoint summary", "second question"}, omit: []string{"first question", "previous_response_id"}},
+		{name: "continue again", input: map[string]any{"role": "user", "content": "third question"},
+			want: []string{"checkpoint summary", "second question", "third question"}, omit: []string{"previous_response_id"}},
+		{name: "compact again", input: map[string]any{"type": "compaction_trigger"}, compacts: true,
+			want: []string{"checkpoint summary", "third question"}, omit: []string{"compaction_trigger", "previous_response_id"}},
+	} {
+		request := map[string]any{"type": "response.create", "model": "coding", "store": false, "input": []any{turn.input}}
+		if previous != "" {
+			request["previous_response_id"] = previous
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		id, compacted := readCompactionOriginTurn(t, conn)
+		if compacted != turn.compacts || strings.HasPrefix(id, syntheticCompactionResponseIDPrefix) != turn.compacts {
+			t.Fatalf("%s: id=%q compacted=%v", turn.name, id, compacted)
+		}
+		previous = id
+		body := <-bodies
+		for _, want := range turn.want {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s: upstream request lost %q: %s", turn.name, want, body)
+			}
+		}
+		for _, omit := range turn.omit {
+			if strings.Contains(body, omit) {
+				t.Fatalf("%s: upstream request carries %q: %s", turn.name, omit, body)
+			}
+		}
 	}
 }
 
