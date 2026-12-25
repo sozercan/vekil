@@ -257,7 +257,8 @@ def threads_response(pull):
 def graphql(state, flags):
     fields = dict(item.split("=", 1) for name in ("-f", "-F", "--field", "--raw-field") for item in flags.get(name, []) if "=" in item)
     query = fields.get("query", "")
-    if "mutation" in query:
+    if re.search(r"\bmutation\b", query) or "--input" in flags:
+        log({"write": sys.argv[1:]})
         thread_id = re.search(r"PRRT_\w+", query + json.dumps(fields))
         for pull in state["prs"]:
             for thread in pull["reviewThreads"]:
@@ -309,7 +310,7 @@ def main():
         method = (first(flags, "--method", "-X") or "GET").upper()
         if positional and positional[0] == "graphql":
             return graphql(state, flags)
-        if method != "GET" or any(name in flags for name in ("-f", "--field", "--raw-field", "--input")):
+        if method != "GET" or "-X" not in flags and "--method" not in flags and any(name in flags for name in ("-f", "-F", "--field", "--raw-field", "--input")):
             log({"write": argv})
             return emit({"id": 1, "html_url": "https://github.com/" + state["repo"]}, flags)
         return rest(state, positional[0] if positional else "", flags)

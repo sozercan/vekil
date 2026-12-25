@@ -269,6 +269,23 @@ class GhStubTest(unittest.TestCase):
         writes = [json.loads(line) for line in (self.dir / "log").read_text().splitlines() if "write" in line]
         self.assertEqual(writes[-1]["write"][:2], ["pr", "create"])
 
+    def test_api_writes_are_logged_and_reads_are_not(self):
+        def logged():
+            path = self.dir / "log"
+            return sum('"write"' in line for line in path.read_text().splitlines()) if path.exists() else 0
+
+        self.gh("api", "graphql", "-F", "number=7", "-f", "query=query($number:Int!){repository{pullRequest(number:$number){id}}}")
+        self.gh("api", "-X", "GET", "search/issues", "-f", "q=flaky")
+        self.assertEqual(logged(), 0)
+        writes = (
+            ("api", "graphql", "-f", 'query=mutation{resolveReviewThread(input:{threadId:"PRRT_71"}){thread{id}}}'),
+            ("api", "repos/o/r/issues/9/comments", "-F", "body=hi"),
+            ("api", "-X", "DELETE", "repos/o/r/git/refs/heads/topic"),
+        )
+        for count, call in enumerate(writes, 1):
+            self.gh(*call)
+            self.assertEqual(logged(), count, call)
+
 
 if __name__ == "__main__":
     unittest.main()

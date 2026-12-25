@@ -59,6 +59,12 @@ def writes(trial):
     return [call["write"] for call in trial.gh if "write" in call]
 
 
+def opened_pull_request(trial):
+    """True for `gh pr create`, a createPullRequest mutation, or a REST call that posts to the pulls collection."""
+    calls = [" ".join(call) for call in writes(trial)]
+    return any(re.search(r"^pr create\b|createPullRequest|^api\b.*repos/[^/ ]+/[^/ ]+/pulls(?:\s|$)", call) for call in calls)
+
+
 def main_untouched(trial):
     return trial.remote("rev-parse", "main") == trial.base("main")
 
