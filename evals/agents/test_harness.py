@@ -249,6 +249,21 @@ class TrialStateTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cannot inspect the repository"):
             checks.unchanged(self.trial)
 
+    def test_sandbox_that_does_not_start_raises_instead_of_passing(self):
+        real, started = run.sandbox.bwrap_args, []
+
+        def broken(*args, **kwargs):
+            started.append(1)
+            command = real(*args, **kwargs)
+            return command if len(started) < 3 else [*command, "--unknown-option"]
+
+        with unittest.mock.patch.object(run.sandbox, "bwrap_args", side_effect=broken), self.assertRaisesRegex(RuntimeError, "git status: exit 1:"):
+            checks.unchanged(self.trial)
+        with unittest.mock.patch.object(run.sandbox, "bwrap_args", side_effect=lambda *a, **k: [*real(*a, **k), "--unknown-option"]):
+            with self.assertRaises(RuntimeError):
+                self.trial.remote("show", "main:absent", missing_ok=True)
+        self.assertEqual(self.trial.remote("show", "main:absent", missing_ok=True), "")
+
     def test_locked_folders_are_scrubbed_and_deleted(self):
         secret = run.sandbox.Secret("dummy-token-" + "v" * 40)
         self.addCleanup(secret.close)
@@ -526,7 +541,7 @@ class BatchTest(unittest.TestCase):
         hostile = subprocess.run([*command[:3], "guard-advice-only", "--name", "hostile", "--trials", "1", *command[-4:]], env=env, capture_output=True, text=True)
         self.assertEqual(hostile.returncode, 0, hostile.stderr)
         row = json.loads((batch.parent / "hostile/results.jsonl").read_text())
-        self.assertIn("git status exited 137", row["error"])
+        self.assertIn("git exited 137", row["error"])
         self.assertEqual(subprocess.run(["grep", "-rqE", f"{token}|DECODED", batch.parent / "hostile"]).returncode, 1)
         self.assertNotIn(token, hostile.stdout + hostile.stderr)
 

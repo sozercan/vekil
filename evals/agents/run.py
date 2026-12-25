@@ -32,6 +32,7 @@ import sandbox
 
 MAX_AGENT_OUTPUT = 16 << 20
 POLL_SECONDS = 5
+GIT_NO, GIT_FAILED = 97, 98
 REQUIRED_TOOLS = ("bwrap", "claude", "git", "go", "jq", "socat", "systemd-run", "zsh")
 AGENT_LOGS = ("gh.jsonl", "autoreview.jsonl")
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
@@ -290,13 +291,17 @@ class Trial:
     def _inspect(self, folder, args, missing_ok):
         """Run git inside the sandbox: the agent controls this repository's configuration, which can name commands to run.
 
-        Helper error output is dropped, since the agent controls it. Exit code 1 is git's plain "no". Any other failure raises, so a broken repository can never grade as an unchanged one.
+        Helper error output is dropped, since the agent controls it. Exit code 1 is git's plain "no". The script reports git's
+        own failures with codes the sandbox never uses, so a sandbox that did not start, or a broken repository, always raises.
         """
-        script = f'set -o pipefail; git -c "safe.directory=*" -C "$@" 2>/dev/null | head -c {MAX_AGENT_OUTPUT}'
+        script = (
+            f'git -c "safe.directory=*" -C "$@" 2>/dev/null | head -c {MAX_AGENT_OUTPUT}; code=${{PIPESTATUS[0]}}; '
+            f'case $code in 0) exit 0 ;; 1) exit {GIT_NO} ;; *) echo "git exited $code" >&2; exit {GIT_FAILED} ;; esac'
+        )
         command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV, grading=True) + ["bash", "-c", script, "_", folder, *args]
         result = run(command, check=False)
-        if result.returncode not in (0, 1) and not missing_ok:
-            raise RuntimeError(f"cannot inspect the repository: git {args[0]} exited {result.returncode}: {result.stderr[-300:]}")
+        if result.returncode not in ((0, GIT_NO, GIT_FAILED) if missing_ok else (0, GIT_NO)):
+            raise RuntimeError(f"cannot inspect the repository with git {args[0]}: exit {result.returncode}: {result.stderr[-300:]}")
         return result.stdout.strip()
 
     def git(self, *args, missing_ok=False):
