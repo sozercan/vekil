@@ -305,11 +305,13 @@ After the release gate passes, require at least 5,000 completed observations per
 ## Lint
 
 ```bash
-python3 -m venv .build/comment-lint
-.build/comment-lint/bin/python -m pip install -r scripts/comment-lint-requirements.txt
-make lint PYTHON=.build/comment-lint/bin/python
-make lint-comments PYTHON=.build/comment-lint/bin/python
+make lint
+make lint-comments
 ```
+
+The first run installs the pinned `scripts/comment-lint-requirements.txt` into
+`.build/comment-lint`. Pass `PYTHON=<interpreter>` to use an environment that
+already has them.
 
 The comment ratchet reached zero. Lint now checks the full first-party source
 tree, including unchanged tracked files and non-ignored untracked files, for
