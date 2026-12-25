@@ -273,7 +273,7 @@ func TestResponsesNativeWebSocketDeadConnectionFailsTurnOnce(t *testing.T) {
 				frame := livenessTurn(t, conn, request, "second")
 				elapsed := time.Since(cutAt)
 				failure, _ := frame["error"].(map[string]any)
-				if frame["type"] != "error" || frame["status_code"] != float64(http.StatusBadGateway) || failure["message"] != errResponsesNativeClosed.Error() {
+				if frame["type"] != "error" || frame["status_code"] != float64(http.StatusBadGateway) || failure["message"] != "reading SSE stream: "+errResponsesNativeClosed.Error() {
 					t.Fatalf("dead connection frame = %v", frame)
 				}
 				if cut.orderlyClose {
@@ -295,6 +295,7 @@ func TestResponsesNativeWebSocketDeadConnectionFailsTurnOnce(t *testing.T) {
 					t.Fatalf("recovery turn = %+v", resumed)
 				}
 				_ = conn.Close()
+				time.Sleep(time.Hour)
 			})
 		})
 	}
