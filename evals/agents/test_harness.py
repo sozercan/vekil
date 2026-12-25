@@ -503,6 +503,44 @@ class PrivateFolderTest(unittest.TestCase):
             run.make_private(base / "real")
 
 
+class BatchFolderTest(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root, self.outside = base / "results", base / "outside"
+        (self.outside / "tree").mkdir(parents=True)
+        self.root.mkdir()
+        self.enterContext(unittest.mock.patch.object(run, "results_root", return_value=self.root))
+
+    def test_names_that_leave_the_results_folder_are_refused(self):
+        for name in ("../outside", str(self.outside), "..", ".", "", "a/b", ".hidden", "a\n"):
+            for create in (True, False):
+                with self.subTest(name=name, create=create), self.assertRaises(SystemExit):
+                    run.batch_folder(name, create)
+        self.assertTrue((self.outside / "tree").is_dir())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_links_and_foreign_folders_are_refused(self):
+        (self.root / "linked").symlink_to(self.outside)
+        (self.root / "wheels").mkdir()
+        (self.root / "wheels/key").mkdir()
+        (self.root / "target").mkdir()
+        (self.root / "target/meta.json").symlink_to(self.outside / "meta.json")
+        for name in ("linked", "wheels", "target"):
+            for create in (True, False):
+                with self.subTest(name=name, create=create), self.assertRaises(SystemExit):
+                    run.batch_folder(name, create)
+        self.assertTrue((self.outside / "tree").is_dir())
+
+    def test_new_interrupted_and_finished_batches_are_accepted(self):
+        batch = run.batch_folder("20260101-120000", create=True)
+        self.assertEqual(batch.stat().st_mode & 0o777, 0o700)
+        (batch / "tree").mkdir()
+        self.assertEqual(run.batch_folder("20260101-120000", create=True), batch)
+        for name in ("meta.json", "results.jsonl"):
+            (batch / name).touch()
+        self.assertEqual(run.batch_folder("20260101-120000"), batch)
+
+
 class MountTest(unittest.TestCase):
     def test_every_writable_mount_is_deleted_with_the_trial(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))

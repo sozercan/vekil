@@ -610,6 +610,24 @@ def resume(batch, meta, current=None):
     return rows
 
 
+def batch_folder(name, create=False):
+    """The folder of a batch. The runner deletes and overwrites inside it, so it must be one that the runner made in the results folder."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        sys.exit(f"{name!r} is not a valid batch name; use letters, digits, dots, dashes, and underscores")
+    batch = results_root() / name
+    if create:
+        make_private(batch)
+    if batch.is_symlink() or not batch.is_dir():
+        sys.exit(f"there is no batch named {name!r}")
+    contents = {path.name for path in batch.iterdir()}
+    if contents - {"tree", "warm"} and not (batch / "meta.json").is_file():
+        sys.exit(f"{batch} was not created by this runner; choose another --name")
+    for path in (batch / "meta.json", batch / "results.jsonl"):
+        if path.is_symlink():
+            sys.exit(f"{path} is a link; remove it first")
+    return batch
+
+
 def command_run(args):
     missing = [name for name in REQUIRED_TOOLS if not shutil.which(name)]
     if missing:
@@ -620,8 +638,7 @@ def command_run(args):
     cases = load_cases(args.cases, args.split)
     for folder in filter(None, (results_root(), SCRATCH)):
         make_private(folder)
-    batch = results_root() / args.name
-    batch.mkdir(mode=0o700, exist_ok=True)
+    batch = batch_folder(args.name, create=True)
     remove(batch / "tree")
     remove_trial(batch / "warm")
     export_source(args.source, batch / "tree")
@@ -662,7 +679,7 @@ def command_run(args):
 
 
 def command_regrade(args):
-    batch = results_root() / args.batch
+    batch = batch_folder(args.batch)
     cases = {case["id"]: case for case in load_cases([], "all")}
     rows = [row for row in read_rows(batch) if row["case"] in cases]
     kept = 0
