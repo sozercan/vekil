@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +22,13 @@ import (
 	"github.com/sozercan/vekil/logger"
 )
 
-const responsesNativeMaxPendingItems = 4096
+const (
+	responsesNativeMaxPendingItems = 4096
+
+	responsesNativePingInterval         = 5 * time.Second
+	responsesNativeMaxSilentIntervals   = 5
+	responsesNativeUploadBytesPerSecond = 32 << 10
+)
 
 var errResponsesNativeClosed = errors.New("native upstream websocket closed; resend the turn to continue from the proxy's history")
 
@@ -46,21 +54,27 @@ type responsesNativeTurn struct {
 	frames chan responsesNativeFrame
 	done   chan struct{}
 	once   sync.Once
+	pingID string
+	ponged bool
 }
 
 type responsesNativeUpstream struct {
-	ctx         context.Context
-	mu          sync.Mutex
-	conn        *websocket.Conn
-	binding     string
-	credential  [32]byte
-	model       string
-	publicModel string
-	responseID  string
-	requestID   string
-	turn        *responsesNativeTurn
-	closed      bool
-	done        chan struct{}
+	ctx          context.Context
+	mu           sync.Mutex
+	conn         *websocket.Conn
+	binding      string
+	credential   [32]byte
+	model        string
+	publicModel  string
+	responseID   string
+	requestID    string
+	turn         *responsesNativeTurn
+	turnCount    uint64
+	answersPings bool
+	heard        atomic.Bool
+	delivering   atomic.Bool
+	closed       bool
+	done         chan struct{}
 }
 
 func newResponsesNativeUpstream(ctx context.Context) *responsesNativeUpstream {
@@ -141,9 +155,19 @@ func (u *responsesNativeUpstream) close() {
 
 func (u *responsesNativeUpstream) readPump(conn *websocket.Conn) {
 	defer u.close()
+	conn.SetPongHandler(func(id string) error {
+		u.recordPong(id)
+		return nil
+	})
+	message := responsesNativeMessageReader{heard: &u.heard}
 	for {
-		messageType, payload, err := conn.ReadMessage()
+		messageType, reader, err := conn.NextReader()
 		if err != nil || messageType != websocket.TextMessage {
+			return
+		}
+		message.Reader = reader
+		payload, err := io.ReadAll(&message)
+		if err != nil {
 			return
 		}
 		var envelope struct {
@@ -167,6 +191,7 @@ func (u *responsesNativeUpstream) readPump(conn *websocket.Conn) {
 		if turn == nil {
 			return
 		}
+		u.delivering.Store(true)
 		select {
 		case turn.frames <- frame:
 		case <-turn.done:
@@ -174,7 +199,81 @@ func (u *responsesNativeUpstream) readPump(conn *websocket.Conn) {
 		case <-u.done:
 			return
 		}
+		u.heard.Store(true)
+		u.delivering.Store(false)
 		if envelope.Type == "response.failed" || envelope.Type == "response.cancelled" || envelope.Type == "response.canceled" || envelope.Type == "error" {
+			return
+		}
+	}
+}
+
+type responsesNativeMessageReader struct {
+	io.Reader
+	heard *atomic.Bool
+}
+
+func (r *responsesNativeMessageReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.heard.Store(true)
+	}
+	return n, err
+}
+
+func (u *responsesNativeUpstream) recordPong(id string) {
+	u.mu.Lock()
+	if u.turn != nil && u.turn.pingID == id {
+		u.turn.ponged = true
+		u.answersPings = true
+	}
+	u.mu.Unlock()
+	u.heard.Store(true)
+}
+
+func (u *responsesNativeUpstream) watchTurn(conn *websocket.Conn, turn *responsesNativeTurn, uploadBytes int) {
+	u.heard.Store(false)
+	uploadTime := time.Duration(uploadBytes) * time.Second / responsesNativeUploadBytesPerSecond
+	maxSilent := responsesNativeMaxSilentIntervals + int(uploadTime/responsesNativePingInterval)
+	ticker := time.NewTicker(responsesNativePingInterval)
+	defer ticker.Stop()
+	silent, awaitingPong := 0, false
+	for {
+		if !awaitingPong {
+			deadline := time.Now().Add(time.Duration(maxSilent) * responsesNativePingInterval)
+			if err := conn.WriteControl(websocket.PingMessage, []byte(turn.pingID), deadline); err != nil {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					u.close()
+				}
+				return
+			}
+			awaitingPong = true
+		}
+		select {
+		case <-ticker.C:
+		case <-turn.done:
+			return
+		case <-u.done:
+			return
+		}
+		u.mu.Lock()
+		active, ponged, answersPings := u.turn == turn, turn.ponged, u.answersPings
+		turn.ponged = false
+		u.mu.Unlock()
+		if !active {
+			return
+		}
+		if ponged {
+			awaitingPong = false
+			maxSilent = responsesNativeMaxSilentIntervals
+		}
+		if u.delivering.Load() || u.heard.Swap(false) {
+			silent = 0
+			continue
+		}
+		silent++
+		if answersPings && silent >= maxSilent {
+			u.close()
 			return
 		}
 	}
@@ -362,7 +461,8 @@ func (h *ProxyHandler) maybeSendNativeResponses(req *http.Request) (response *ht
 		}
 		return responsesNativeErrorResponse(req, http.StatusConflict, errResponsesNativeClosed.Error()), true, nil
 	}
-	turn := &responsesNativeTurn{frames: make(chan responsesNativeFrame, 1), done: make(chan struct{})}
+	u.turnCount++
+	turn := &responsesNativeTurn{frames: make(chan responsesNativeFrame, 1), done: make(chan struct{}), pingID: strconv.FormatUint(u.turnCount, 10)}
 	u.turn = turn
 	u.mu.Unlock()
 	if operation := routeOperationFromContext(req.Context()); operation != nil {
@@ -389,6 +489,8 @@ func (h *ProxyHandler) maybeSendNativeResponses(req *http.Request) (response *ht
 	marker.dispatched.Store(true)
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		u.close()
+	} else {
+		go u.watchTurn(conn, turn, len(payload))
 	}
 	return resp, true, nil
 }

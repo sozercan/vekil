@@ -123,6 +123,24 @@ credential. Once a create has been sent, Vekil does not resend it or fail over
 after a failure. The failed turn returns an error; the client's next request
 continues from Vekil's history on a new connection.
 
+While a turn is active, Vekil checks that the native connection still works, so
+a network change that silently drops packets does not leave the client waiting
+for the operating system to give up. It sends a WebSocket ping right after the
+create and another about every 5 seconds once the previous one is answered. If
+nothing arrives for 25 seconds, it closes the connection and the turn fails like
+any other upstream disconnect. A connection lost mid-turn is therefore noticed
+within about 30 seconds. Some healthy connections also look quiet, so:
+
+- the limit applies only after the upstream has answered a ping during a turn on
+  that connection; an upstream that ignores pings keeps the operating system's
+  timeouts;
+- a turn that uploads a large create waits longer, by one second per 32 KiB,
+  until its first ping is answered;
+- time spent waiting for a slow client to read does not count.
+
+Idle connections between turns are not pinged. A connection that died while idle
+is noticed by the next turn.
+
 A native frame holds at most 4,096 input items and 10 MiB of input. A turn that
 would exceed either limit uses HTTP with the full history. Downstream messages
 retain the 10 MiB limit; upstream messages must fit below 8 MiB including SSE
