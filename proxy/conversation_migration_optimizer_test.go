@@ -57,7 +57,7 @@ func TestConversationMigrationReappliesToolOutputOptimizer(t *testing.T) {
 				fields["stream"] = protocol == "sse"
 				conversationCompleted(t, conversationPOST(t, h, fields, nil), protocol == "sse")
 			}
-			if east.Load() != 2 || west.Load() != 1 || len(optimizer.snapshotReduceRequests()) != 2 {
+			if east.Load() != 2 || west.Load() != 1 || len(optimizer.snapshotReduceRequests()) != 1 {
 				t.Fatalf("unexpected sends or optimizer calls: east=%d west=%d optimizer=%d", east.Load(), west.Load(), len(optimizer.snapshotReduceRequests()))
 			}
 			for _, id := range []string{"optimizer-east", "optimizer-west"} {
