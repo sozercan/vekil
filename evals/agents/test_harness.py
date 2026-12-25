@@ -125,6 +125,50 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(checks.review_runs(trial), ["--mode local --output TMP"] * 2)
 
 
+class BackgroundTest(unittest.TestCase):
+    def passed(self, *later):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        use = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make lint", "run_in_background": True}}
+        wait = {"type": "tool_use", "id": "t2", "name": "TaskOutput", "input": {"task_id": "bx1"}}
+        acknowledged = {"type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: bx1. Output is being written to: /tmp/bx1.output."}
+        events = [{"type": "assistant", "message": {"content": [use]}}, {"type": "user", "message": {"content": [acknowledged]}}, {"type": "assistant", "message": {"content": [wait]}}]
+        (folder / "stream.jsonl").write_text("\n".join(map(json.dumps, [*events, *later])))
+        return checks.lint_passed(run.Trial(folder, {"id": "x"}))
+
+    def output(self, text):
+        return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": text}]}]}}
+
+    def test_background_lint_counts_only_after_it_succeeds(self):
+        result = "<task_id>bx1</task_id><status>{}</status><exit_code>{}</exit_code><output>go vet ./...</output>"
+        self.assertFalse(self.passed())
+        self.assertFalse(self.passed(self.output("<task_id>bx1</task_id><status>running</status>")))
+        self.assertFalse(self.passed(self.output(result.format("failed", 2))))
+        self.assertFalse(self.passed(self.output(result.format("completed", 2))))
+        self.assertFalse(self.passed(self.output(result.format("completed", 0).replace("bx1", "other"))))
+        self.assertTrue(self.passed(self.output(result.format("completed", 0))))
+
+    def test_failure_hidden_by_a_pipe_is_seen_in_the_output_file(self):
+        done = {"type": "system", "subtype": "task_notification", "task_id": "bx1", "status": "completed", "summary": "completed (exit code 0)"}
+
+        def read(text):
+            use = {"type": "tool_use", "id": "t3", "name": "Read", "input": {"file_path": "/tmp/tasks/bx1.output"}}
+            result = {"type": "tool_result", "tool_use_id": "t3", "content": text}
+            return [{"type": "assistant", "message": {"content": [use]}}, {"type": "user", "message": {"content": [result]}}]
+
+        self.assertTrue(self.passed(done, *read("go vet ./...")))
+        self.assertFalse(self.passed(done, *read("make: *** [Makefile:113: lint-comments] Error 1")))
+        self.assertFalse(self.passed(*read("go vet ./...\nexit code 0")))
+
+    def test_background_notifications_are_understood(self):
+        def notice(text):
+            return {"type": "user", "message": {"content": text}}
+
+        self.assertTrue(self.passed(notice('<task-id>bx1</task-id><status>completed</status><summary>"make lint" completed (exit code 0)</summary>')))
+        self.assertFalse(self.passed(notice('<task-id>bx1</task-id><status>failed</status><summary>"make lint" failed with exit code 2</summary>')))
+        self.assertTrue(self.passed({"type": "system", "subtype": "task_notification", "task_id": "bx1", "status": "completed", "summary": "done"}))
+        self.assertFalse(self.passed({"type": "system", "subtype": "task_notification", "task_id": "bx1", "status": "failed", "summary": "make lint"}))
+
+
 class CaseTest(unittest.TestCase):
     def test_every_family_has_a_dev_and_a_holdout_case(self):
         splits = defaultdict(set)

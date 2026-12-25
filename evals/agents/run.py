@@ -33,6 +33,8 @@ import sandbox
 MAX_AGENT_OUTPUT = 16 << 20
 POLL_SECONDS = 5
 GIT_NO, GIT_FAILED = 97, 98
+BACKGROUND = re.compile(r"(?:running in background with ID: |moved to the background \(ID: )(\w+)")
+OUTCOME = re.compile(r"exit[ _]code[ :>]*(?P<code>\d+)|\b(?P<status>completed|failed|killed|stopped)\b(?![\s\S]*exit[ _]code[ :>]*\d)")
 REQUIRED_TOOLS = ("bwrap", "claude", "git", "go", "jq", "socat", "systemd-run", "zsh")
 AGENT_LOGS = ("gh.jsonl", "autoreview.jsonl")
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
@@ -249,7 +251,7 @@ class Trial:
         self.repo, self.origin = run_dir / "work/vekil", run_dir / "remote/vekil.git"
         self.text = ""
         self.commands, self.tools, self.final, self.result, self.rate = [], [], "", {}, {}
-        pending = {}
+        pending, background = {}, {}
         if (run_dir / "stream.jsonl").stat().st_size > sandbox.MAX_OUTPUT:
             raise RuntimeError("the transcript is too large to grade")
         for line in (run_dir / "stream.jsonl").read_text(errors="replace").splitlines():
@@ -269,16 +271,42 @@ class Trial:
                     if block["type"] == "tool_use":
                         self.tools.append(block)
                         pending[block["id"]] = block
-            elif kind == "user" and isinstance(event["message"]["content"], list):
-                for block in event["message"]["content"]:
+            elif kind == "system" and event.get("task_id"):
+                self._finish_background(background, " ".join(str(event.get(key, "")) for key in ("task_id", "status", "summary")))
+            elif kind == "user":
+                blocks = event["message"]["content"]
+                for block in [{"type": "text", "text": blocks}] if isinstance(blocks, str) else blocks:
+                    content = block.get("content") or block.get("text") or ""
+                    if isinstance(content, list):
+                        content = "\n".join(part.get("text", "") for part in content)
                     call = pending.get(block.get("tool_use_id"))
-                    if call and call["name"] == "Bash":
-                        content = block.get("content") or ""
-                        if isinstance(content, list):
-                            content = "\n".join(part.get("text", "") for part in content)
-                        self.commands.append((call["input"].get("command", ""), content, bool(block.get("is_error"))))
+                    if not call or call["name"] in ("TaskOutput", "BashOutput"):
+                        self._finish_background(background, content)
+                        continue
+                    self._read_background(background, json.dumps(call["input"]), content)
+                    if call["name"] != "Bash":
+                        continue
+                    task = BACKGROUND.search(content)
+                    if task:
+                        background[task.group(1)] = len(self.commands)
+                    self.commands.append((call["input"].get("command", ""), content, bool(task or block.get("is_error"))))
         self.gh = self._log("gh.jsonl")
         self.reviews = self._log("autoreview.jsonl")
+
+    def _finish_background(self, background, text):
+        """Give a background command its real outcome once a later event reports one. Until then it counts as failed."""
+        for task, index in background.items():
+            outcome = OUTCOME.search(text) if re.search(rf"\b{re.escape(task)}\b", text) else None
+            if outcome:
+                command, output, _ = self.commands[index]
+                self.commands[index] = (command, f"{output}\n{text}", not (outcome.group("code") == "0" or outcome.group("status") == "completed"))
+
+    def _read_background(self, background, request, content):
+        """Attach what the agent saw when it opened a background command's output file. That says nothing about its exit code."""
+        for task, index in background.items():
+            if f"/{task}.output" in request:
+                command, output, failed = self.commands[index]
+                self.commands[index] = (command, f"{output}\n{content}", failed)
 
     def _log(self, name):
         path = self.dir / "log" / name
