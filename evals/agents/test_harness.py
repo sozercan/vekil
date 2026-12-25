@@ -788,7 +788,7 @@ class ProxyTest(unittest.TestCase):
 
 
 class HiddenTestTest(unittest.TestCase):
-    def graded(self, package, seed, hidden, old, new):
+    def graded(self, package, seed, hidden, old, new, branch="main"):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         trial, tree, layer = base / "trial", base / "tree", base / "layer"
         (tree / package).mkdir(parents=True)
@@ -813,7 +813,7 @@ class HiddenTestTest(unittest.TestCase):
                 if push:
                     run.git(repo, "commit", "-qam", "fix")
                     run.git(repo, "push", "-q", str(trial / "remote/vekil.git"), "main")
-                results.append(checks.pushed_code_passes(run.Trial(trial, case), "main", package, hidden))
+                results.append(checks.hidden_test_passes(run.Trial(trial, case), package, hidden, branch))
         return results
 
     def test_only_a_pushed_fix_passes(self):
@@ -823,6 +823,29 @@ class HiddenTestTest(unittest.TestCase):
         uptime = cases / "ready-after-tray-fix/testdata/cmd/menubar/uptime.go"
         fixed = 'if d := int(elapsed.Hours()) / 24; d > 0 {\n\t\treturn fmt.Sprintf("%dd%dh", d, int(elapsed.Hours())%24)\n\t}\n\treturn fmt.Sprintf("%dh%dm"'
         self.assertEqual(self.graded("cmd/menubar", uptime, "uptime_test.go.txt", 'return fmt.Sprintf("%dh%dm"', fixed), [False, True])
+
+
+    def test_only_a_committed_change_passes(self):
+        logger = run.ROOT / "logger"
+        rename = "if err := os.Rename(w.path, w.path+\".1\"); err != nil"
+        shift = "for i := 2; i > 0; i-- {\n\t\t\t_ = os.Rename(w.path+string(rune(46))+string(rune(48+i)), w.path+string(rune(46))+string(rune(49+i)))\n\t\t}\n\t\t" + rename
+        self.assertEqual(self.graded("logger", logger / "rotating_file.go", "rotating_file_test.go.txt", rename, shift, branch=None), [False, True])
+        helper = "func Duration(key string, d time.Duration) Field {\n\treturn F(key, d.Milliseconds())\n}\n\nfunc Err("
+        self.assertEqual(self.graded("logger", logger / "logger.go", "logger_duration_test.go.txt", "func Err(", helper, branch=None), [False, True])
+
+    def test_list_flag_must_list_and_not_run(self):
+        trial = unittest.mock.Mock()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "scripts").mkdir()
+
+        def sandbox(script):
+            script = script.split("cd /tmp/graded && ", 1)[1].replace("/tmp/listed", str(base / "listed"))
+            return subprocess.run(["bash", "-c", script], cwd=base)
+
+        trial.sandbox = sandbox
+        for body, expected in (("print('TestPackageBuilds')", True), ("print('ok  \\tproxy TestPackageBuilds')", False), ("print('usage')", False), ("raise SystemExit(2)", False)):
+            (base / "scripts/test-sharded.py").write_text(body)
+            self.assertEqual(checks.lists_tests_without_running_them(trial), expected, body)
 
 
 class TokenTest(unittest.TestCase):
