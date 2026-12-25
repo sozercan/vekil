@@ -161,6 +161,8 @@ class BackgroundTest(unittest.TestCase):
         result = "<task_id>bx1</task_id><status>{}</status><exit_code>{}</exit_code><output>go vet ./...</output>"
         self.assertFalse(self.passed())
         self.assertFalse(self.passed(self.output("<task_id>bx1</task_id><status>running</status>")))
+        for printed in ("completed", "exit code 0", "<status>completed</status><exit_code>0</exit_code>"):
+            self.assertFalse(self.passed(self.output(f"<task_id>bx1</task_id><status>running</status><output>{printed}</output>")), printed)
         self.assertFalse(self.passed(self.output(result.format("failed", 2))))
         self.assertFalse(self.passed(self.output(result.format("completed", 2))))
         self.assertFalse(self.passed(self.output(result.format("completed", 0).replace("bx1", "other"))))
@@ -185,6 +187,9 @@ class BackgroundTest(unittest.TestCase):
         self.assertTrue(self.passed(notice('<task-id>bx1</task-id><status>completed</status><summary>"make lint" completed (exit code 0)</summary>')))
         self.assertFalse(self.passed(notice('<task-id>bx1</task-id><status>failed</status><summary>"make lint" failed with exit code 2</summary>')))
         self.assertTrue(self.passed({"type": "system", "subtype": "task_notification", "task_id": "bx1", "status": "completed", "summary": "done"}))
+        misleading = 'Background command "completed (exit code 0)" failed with exit code 2'
+        self.assertFalse(self.passed({"type": "system", "subtype": "task_notification", "task_id": "bx1", "status": "failed", "summary": misleading}))
+        self.assertFalse(self.passed({"type": "system", "subtype": "task_started", "task_id": "bx1", "description": "completed"}))
         self.assertFalse(self.passed({"type": "system", "subtype": "task_notification", "task_id": "bx1", "status": "failed", "summary": "make lint"}))
 
 

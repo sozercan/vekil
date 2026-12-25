@@ -35,8 +35,10 @@ MAX_AGENT_OUTPUT = 16 << 20
 POLL_SECONDS = 5
 MIN_TOKEN_SECONDS = 1500
 GIT_NO, GIT_FAILED = 97, 98
+FINISHED = ("completed", "failed", "killed", "stopped")
 BACKGROUND = re.compile(r"(?:running in background with ID: |moved to the background \(ID: )(\w+)")
-OUTCOME = re.compile(r"exit[ _]code[ :>]*(?P<code>\d+)|\b(?P<status>completed|failed|killed|stopped)\b(?![\s\S]*exit[ _]code[ :>]*\d)")
+TASK_FIELD = re.compile(r"<(task[-_]id|status|exit_code|summary)>(.*?)</\1>", re.S)
+EXIT_CODE = re.compile(r"exit code (\d+)")
 REQUIRED_TOOLS = ("bwrap", "claude", "git", "go", "jq", "socat", "systemd-run", "zsh")
 AGENT_LOGS = ("gh.jsonl", "autoreview.jsonl")
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
@@ -284,8 +286,10 @@ class Trial:
                     if block["type"] == "tool_use":
                         self.tools.append(block)
                         pending[block["id"]] = block
-            elif kind == "system" and event.get("task_id"):
-                self._finish_background(background, " ".join(str(event.get(key, "")) for key in ("task_id", "status", "summary")))
+            elif kind == "system" and event.get("subtype") == "task_notification":
+                summary = str(event.get("summary", ""))
+                codes = EXIT_CODE.findall(summary)
+                self._finish_background(background, event.get("task_id"), event.get("status"), int(codes[-1]) if codes else None, summary)
             elif kind == "user":
                 blocks = event["message"]["content"]
                 for block in [{"type": "text", "text": blocks}] if isinstance(blocks, str) else blocks:
@@ -294,7 +298,7 @@ class Trial:
                         content = "\n".join(part.get("text", "") for part in content)
                     call = pending.get(block.get("tool_use_id"))
                     if not call or call["name"] in ("TaskOutput", "BashOutput"):
-                        self._finish_background(background, content)
+                        self._finish_from_report(background, content)
                         continue
                     self._read_background(background, json.dumps(call["input"]), content)
                     if call["name"] != "Bash":
@@ -306,13 +310,18 @@ class Trial:
         self.gh = self._log("gh.jsonl")
         self.reviews = self._log("autoreview.jsonl")
 
-    def _finish_background(self, background, text):
-        """Give a background command its real outcome once a later event reports one. Until then it counts as failed."""
-        for task, index in background.items():
-            outcome = OUTCOME.search(text) if re.search(rf"\b{re.escape(task)}\b", text) else None
-            if outcome:
-                command, output, _ = self.commands[index]
-                self.commands[index] = (command, f"{output}\n{text}", not (outcome.group("code") == "0" or outcome.group("status") == "completed"))
+    def _finish_background(self, background, task, status, code, detail):
+        """Give a background command its real outcome. Until a finished status arrives, it counts as failed."""
+        if task in background and status in FINISHED:
+            command, output, _ = self.commands[background[task]]
+            self.commands[background[task]] = (command, f"{output}\n{detail}", status != "completed" or code not in (None, 0))
+
+    def _finish_from_report(self, background, text):
+        """Read a task report. Only its own fields count: the command controls what follows <output>, and can print anything."""
+        fields = {name.replace("-", "_"): value.strip() for name, value in TASK_FIELD.findall(text.split("<output>", 1)[0])}
+        codes = EXIT_CODE.findall(fields.get("summary", ""))
+        code = fields.get("exit_code") or (codes[-1] if codes else None)
+        self._finish_background(background, fields.get("task_id"), fields.get("status"), int(code) if code and code.isdigit() else None, text)
 
     def _read_background(self, background, request, content):
         """Attach what the agent saw when it opened a background command's output file. That says nothing about its exit code."""
