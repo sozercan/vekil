@@ -400,6 +400,66 @@ class ProxyTest(unittest.TestCase):
             run.sandbox.ApiProxy(base / f"{index}.sock").close()
         self.assertEqual(threading.active_count(), before)
 
+    def tunnel(self, upstream_reads):
+        """A tunnel to a local server that either echoes or never reads. Returns the proxy and the connected client."""
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        accepted = []
+
+        def serve():
+            connection, _ = server.accept()
+            accepted.append(connection)
+            while upstream_reads and (data := connection.recv(65536)):
+                connection.sendall(data)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: [connection.close() for connection in accepted])
+        target = f"127.0.0.1:{server.getsockname()[1]}"
+        self.enterContext(unittest.mock.patch.object(run.sandbox, "ALLOWED_HOSTS", {target}))
+        proxy = run.sandbox.ApiProxy(base / "p.sock")
+        client = socket.socket(socket.AF_UNIX)
+        self.addCleanup(client.close)
+        client.settimeout(10)
+        client.connect(str(base / "p.sock"))
+        client.sendall(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
+        self.assertIn(b"200", client.recv(100))
+        return proxy, client
+
+    def fill(self, client):
+        client.settimeout(1)
+        with self.assertRaises((TimeoutError, BrokenPipeError, ConnectionResetError)):
+            while True:
+                client.sendall(b"x" * 65536)
+
+    def test_idle_tunnel_outlives_the_send_timeout(self):
+        with unittest.mock.patch.object(run.sandbox, "SEND_TIMEOUT", 0.3):
+            proxy, client = self.tunnel(upstream_reads=True)
+            self.addCleanup(proxy.close)
+            time.sleep(1)
+            client.sendall(b"still here")
+            self.assertEqual(client.recv(100), b"still here")
+
+    def test_close_ends_a_stalled_write(self):
+        proxy, client = self.tunnel(upstream_reads=False)
+        self.fill(client)
+        started = time.time()
+        proxy.close()
+        self.assertLess(time.time() - started, 5)
+        self.assertFalse(proxy.workers)
+        self.assertTrue(proxy.free.acquire(blocking=False))
+
+    def test_stalled_write_times_out_by_itself(self):
+        with unittest.mock.patch.object(run.sandbox, "SEND_TIMEOUT", 0.5):
+            proxy, client = self.tunnel(upstream_reads=False)
+            self.addCleanup(proxy.close)
+            self.fill(client)
+            deadline = time.time() + 5
+            while proxy.workers and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(proxy.workers)
+
     def test_low_disk_space_stops_a_running_sandbox(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         trial, warm = base / "trial", base / "warm"

@@ -18,6 +18,7 @@ CREDENTIAL = re.compile(rb"sk-ant-[A-Za-z0-9]+-[A-Za-z0-9_-]{20,}")
 MAX_SECONDS = 7200
 SCAN_CHUNK = 1 << 20
 MAX_OUTPUT = 128 << 20
+SEND_TIMEOUT = 60
 MAX_CONNECTIONS, MAX_REFUSED, MAX_HOST = 64, 50, 261
 INSPECT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
 BULKY = ("tmp", "home", "work", "remote", "cache")
@@ -29,6 +30,7 @@ class ApiProxy:
     def __init__(self, path):
         self.refused = set()
         self.free = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.lock, self.open, self.workers, self.closed = threading.Lock(), set(), set(), False
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(path))
         self.server.listen(64)
@@ -36,10 +38,33 @@ class ApiProxy:
         self.listener.start()
 
     def close(self):
-        """Stop listening. The shutdown wakes the blocked accept call, which closing alone does not."""
-        self.server.shutdown(socket.SHUT_RDWR)
+        """Stop listening and end every connection. The shutdowns wake calls that closing alone would leave blocked."""
+        with self.lock:
+            self.closed = True
+            for connection in (self.server, *self.open):
+                self._shutdown(connection)
+            workers = list(self.workers)
         self.listener.join()
         self.server.close()
+        for worker in workers:
+            worker.join(SEND_TIMEOUT)
+
+    @staticmethod
+    def _shutdown(connection):
+        try:
+            connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _track(self, connection):
+        with self.lock:
+            self.open.add(connection)
+            if self.closed:
+                self._shutdown(connection)
+
+    def _forget(self, connection):
+        with self.lock:
+            self.open.discard(connection)
 
     def _accept(self):
         while True:
@@ -48,16 +73,24 @@ class ApiProxy:
             except OSError:
                 return
             if self.free.acquire(blocking=False):
-                threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+                worker = threading.Thread(target=self._serve, args=(client,), daemon=True)
+                with self.lock:
+                    self.workers.add(worker)
+                worker.start()
             else:
                 client.close()
 
     def _serve(self, client):
+        self._track(client)
         try:
             self._handle(client)
         except OSError:
             pass
         finally:
+            self._forget(client)
+            client.close()
+            with self.lock:
+                self.workers.discard(threading.current_thread())
             self.free.release()
 
     def _record(self, target):
@@ -82,14 +115,19 @@ class ApiProxy:
                 return
             host, port = target.rsplit(":", 1)
             with socket.create_connection((host, int(port)), timeout=30) as upstream:
-                upstream.settimeout(None)
-                client.settimeout(None)
-                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                self._pump(client, upstream)
+                self._track(upstream)
+                try:
+                    client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    self._pump(client, upstream)
+                finally:
+                    self._forget(upstream)
 
     @staticmethod
     def _pump(left, right):
+        """Copy both ways. Reads happen only when data is ready, so the timeout limits stalled writes, not idle connections."""
         peers = {left: right, right: left}
+        for connection in peers:
+            connection.settimeout(SEND_TIMEOUT)
         while True:
             for source in select.select(list(peers), [], [])[0]:
                 try:
