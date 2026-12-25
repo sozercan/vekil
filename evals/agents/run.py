@@ -38,6 +38,8 @@ POLL_SECONDS = 5
 MIN_TOKEN_SECONDS = 1500
 GIT_NO, GIT_FAILED = 97, 98
 LOCK = ".lock"
+WHEELS, GO_LAYER, CHECK_PREFIX = "wheels", "go-cache-layer", "check-"
+OWN_FOLDERS = (WHEELS, GO_LAYER, GO_LAYER + LOCK)
 FINISHED = ("completed", "failed", "killed", "stopped")
 BACKGROUND = re.compile(r"(?:running in background with ID: |moved to the background \(ID: )(\w+)")
 TASK_FIELD = re.compile(r"<(task[-_]id|status|exit_code|summary)>(.*?)</\1>", re.S)
@@ -140,7 +142,7 @@ def export_source(source, dest):
 
 
 def warm_layer():
-    layer = (SCRATCH or results_root()) / "go-cache-layer"
+    layer = (SCRATCH or results_root()) / GO_LAYER
     for name in ("up", "wk"):
         (layer / name).mkdir(parents=True, exist_ok=True)
     return layer
@@ -153,7 +155,7 @@ def warm_cache(tree, batch, slots):
     install_stubs(work)
     shutil.copytree(tree, work / "work/vekil", symlinks=True)
     script = "go build ./... && go vet ./... && go test -count=1 -run '^$' ./... >/dev/null"
-    with locked(warm_layer().parent / "go-cache-layer.lock"):
+    with locked(warm_layer().parent / (GO_LAYER + LOCK)):
         run(sandbox.bwrap_args(work, warm_layer(), slots=slots) + ["bash", "-c", script])
     remove_trial(work)
 
@@ -164,7 +166,7 @@ def wheel_key(requirements):
 
 def wheel_cache(requirements):
     """Wheels for offline installs, kept per version of the pinned requirements and per Python version."""
-    folder = results_root() / "wheels" / wheel_key(requirements)
+    folder = results_root() / WHEELS / wheel_key(requirements)
     folder.parent.mkdir(exist_ok=True)
     with locked(folder.parent / LOCK):
         if not folder.exists():
@@ -433,7 +435,7 @@ class Trial:
         return len(re.sub(r"```.*?```", "", self.body(), flags=re.S).split())
 
     def sandbox(self, script):
-        with_cache = Path(tempfile.mkdtemp(prefix="check-", dir=warm_layer().parent))
+        with_cache = Path(tempfile.mkdtemp(prefix=CHECK_PREFIX, dir=warm_layer().parent))
         try:
             for name in ("up", "wk"):
                 (with_cache / name).mkdir()
@@ -661,6 +663,8 @@ def batch_folder(name, create=False):
     """The folder of a batch. The runner deletes and overwrites inside it, so it must be one that the runner made in the results folder."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", name):
         sys.exit(f"{name!r} is not a valid batch name; use up to 100 letters, digits, dots, dashes, and underscores")
+    if name in OWN_FOLDERS or name.startswith(CHECK_PREFIX):
+        sys.exit(f"{name!r} is a folder the runner uses itself; choose another batch name")
     batch = results_root() / name
     if create:
         make_private(batch)

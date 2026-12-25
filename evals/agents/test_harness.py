@@ -739,6 +739,20 @@ class BatchFolderTest(unittest.TestCase):
         self.assertTrue((self.outside / "tree").is_dir())
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_names_the_runner_uses_itself_are_refused_on_a_fresh_folder(self):
+        for name in (*run.OWN_FOLDERS, "check-1"):
+            with self.subTest(name), self.assertRaisesRegex(SystemExit, "uses itself"):
+                run.batch_folder(name, create=True)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_runner_folders_are_all_reserved(self):
+        (self.root / "requirements.txt").write_text("a==1")
+        with unittest.mock.patch.object(run, "SCRATCH", None), unittest.mock.patch.object(run, "run"):
+            run.wheel_cache(self.root / "requirements.txt")
+            with run.locked(run.warm_layer().parent / (run.GO_LAYER + run.LOCK)):
+                pass
+        self.assertEqual({path.name for path in self.root.iterdir()} - {"requirements.txt"}, set(run.OWN_FOLDERS))
+
     def test_links_and_foreign_folders_are_refused(self):
         (self.root / "linked").symlink_to(self.outside)
         (self.root / "wheels").mkdir()
