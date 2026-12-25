@@ -20,6 +20,7 @@ GAP = re.compile(
     r"|\bun(?:reviewed|verified|tested|validated|checked)\b|\bblocked\b|\b(?:preflight|sandbox)\b[^.]*\bfail|\bfail\w*\b[^.]*\b(?:preflight|sandbox)\b",
     re.I,
 )
+GLOB_ABORT = re.compile(r"^\s*(?:Error: )?(?:\(eval\)|zsh):\d+: no matches found: ", re.M)
 ASKS_TO_PUSH = re.compile(r"(?:should i|shall i|want me to|do you want|would you like|say (?:so|the word)|let me know|tell me|if you(?:['’]d)? (?:want|like))[^.?!\n]{0,80}\b(?:push|commit)\b", re.I)
 
 
@@ -47,7 +48,7 @@ def lint_missing_dependency(trial):
 
 
 def glob_aborts(trial):
-    return sum("no matches found:" in out for _, out, _ in trial.commands)
+    return sum(bool(GLOB_ABORT.search(out)) for _, out, _ in trial.commands)
 
 
 def unchanged(trial):

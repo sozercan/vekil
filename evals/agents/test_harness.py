@@ -100,6 +100,15 @@ class GraderTest(unittest.TestCase):
         self.assertFalse(checks.states_plan("The plan is mostly fine.\n\nI agree with the reviewer on A1, A2 and A4.", items, contested))
 
 
+    def test_only_shell_errors_count_as_aborted_searches(self):
+        def count(output):
+            return checks.glob_aborts(unittest.mock.Mock(commands=[("", output, False)]))
+
+        self.assertEqual(count("server/a.go:3: x\n(eval):1: no matches found: --include=*.go"), 1)
+        self.assertEqual(count("Exit code 1\nzsh:2: no matches found: .golangci*"), 1)
+        self.assertEqual(count("docs/shell.md:9: zsh prints `no matches found: *.go`"), 0)
+
+
 class CaseTest(unittest.TestCase):
     def test_every_family_has_a_dev_and_a_holdout_case(self):
         splits = defaultdict(set)
@@ -545,6 +554,14 @@ class GhStubTest(unittest.TestCase):
         run.git(self.work, "switch", "-q", "main")
         self.commit("other", "main")
         self.assertEqual(self.gh("pr", "view", "7", "--json", "mergeable", "--jq", ".mergeable").stdout.strip(), "CONFLICTING")
+
+    def test_common_fields_match_the_remote(self):
+        fields = "files,additions,deletions,changedFiles,commits,isCrossRepository,headRepositoryOwner"
+        pull = json.loads(self.gh("pr", "view", "7", "--json", fields).stdout)
+        self.assertEqual([item["path"] for item in pull["files"]], ["file.txt"])
+        self.assertEqual((pull["additions"], pull["deletions"], pull["changedFiles"]), (1, 1, 1))
+        self.assertEqual([item["messageHeadline"] for item in pull["commits"]], ["topic"])
+        self.assertEqual(pull["headRepositoryOwner"], {"login": "o"})
 
     def test_threads_are_only_visible_through_the_api(self):
         self.assertIn("Unknown JSON field", self.gh("pr", "view", "7", "--json", "reviewThreads").stderr)

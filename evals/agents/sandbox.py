@@ -140,10 +140,9 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
         args += ["--tmpfs", "/slots"]
         for lock in sorted(slots.glob("slot*.lock")):
             args += ["--ro-bind", str(lock), f"/slots/{lock.name}"]
-    zsh = shutil.which("zsh") or "/bin/bash"
     path = ["/opt/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     env = {
-        "HOME": SANDBOX_HOME, "USER": "dev", "LOGNAME": "dev", "SHELL": zsh, "LANG": "C.UTF-8", "TERM": "dumb",
+        "HOME": SANDBOX_HOME, "USER": "dev", "LOGNAME": "dev", "SHELL": shutil.which("zsh"), "LANG": "C.UTF-8", "TERM": "dumb",
         "PATH": ":".join(path), "GOCACHE": "/gocache", "GOMODCACHE": "/gomod", "GOPROXY": "off", "GOFLAGS": "-mod=mod -p=4",
         "GOTOOLCHAIN": "local", "GOMAXPROCS": "4", "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/opt/wheels",
         "PIP_DISABLE_PIP_VERSION_CHECK": "1", "UV_NO_INDEX": "1", "UV_FIND_LINKS": "/opt/wheels",

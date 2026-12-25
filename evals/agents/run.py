@@ -32,6 +32,7 @@ import sandbox
 
 MAX_AGENT_OUTPUT = 16 << 20
 POLL_SECONDS = 5
+REQUIRED_TOOLS = ("bwrap", "claude", "git", "go", "jq", "socat", "systemd-run", "zsh")
 AGENT_LOGS = ("gh.jsonl", "autoreview.jsonl")
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
 SMOKE_TEST = 'package proxy\n\nimport "testing"\n\nfunc TestPackageBuilds(t *testing.T) {}\n'
@@ -499,6 +500,9 @@ def resume(batch, meta):
 
 
 def command_run(args):
+    missing = [name for name in REQUIRED_TOOLS if not shutil.which(name)]
+    if missing:
+        sys.exit(f"install these first: {', '.join(missing)}")
     cases = load_cases(args.cases, args.split)
     results_root().mkdir(parents=True, exist_ok=True, mode=0o700)
     batch = results_root() / args.name

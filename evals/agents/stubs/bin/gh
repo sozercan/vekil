@@ -29,10 +29,29 @@ def load():
     path = OVERLAY_PATH if os.path.exists(OVERLAY_PATH) else STATE_PATH
     with open(path) as handle:
         state = json.load(handle)
+    owner, name = state["repo"].split("/")
     for pull in state["prs"]:
         if pull["state"] == "OPEN":
             follow_remote(pull)
+        add_diff(pull)
+        pull.update(isCrossRepository=False, headRepositoryOwner={"login": owner}, headRepository={"name": name})
+    for item in state["runs"]:
+        item.setdefault("attempt", 1)
     return state
+
+
+def add_diff(pull):
+    """Fill the size, file, and commit fields from the seeded remote, as GitHub computes them."""
+    span = f"{pull['baseRefName']}...refs/heads/{pull['headRefName']}"
+    files = []
+    for line in remote("diff", "--numstat", span).stdout.splitlines():
+        added, deleted, path = line.split("\t")
+        files.append({"path": path, "additions": int(added) if added.isdigit() else 0, "deletions": int(deleted) if deleted.isdigit() else 0})
+    log_lines = remote("log", "--reverse", "--format=%H%x09%s", span.replace("...", "..")).stdout.splitlines()
+    pull.update(
+        files=files, changedFiles=len(files), additions=sum(item["additions"] for item in files), deletions=sum(item["deletions"] for item in files),
+        commits=[dict(zip(("oid", "messageHeadline"), line.split("\t", 1))) for line in log_lines],
+    )
 
 
 def follow_remote(pull):
@@ -247,7 +266,7 @@ def threads_response(pull):
                    "line": thread["line"], "url": pull["url"] + "#r", "createdAt": "2026-01-05T10:00:00Z"} for i, c in enumerate(thread["comments"])]}}
              for thread in pull["reviewThreads"]]
     page = {"hasNextPage": False, "endCursor": None}
-    body = {key: value for key, value in pull.items() if key not in {"reviewThreads", "reviews", "comments", "statusCheckRollup"}}
+    body = {key: value for key, value in pull.items() if key not in {"reviewThreads", "reviews", "comments", "statusCheckRollup", "files", "commits"}}
     body["reviewThreads"] = {"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
     body["reviews"] = {"totalCount": len(pull["reviews"]), "pageInfo": page, "nodes": pull["reviews"]}
     body["comments"] = {"totalCount": len(pull["comments"]), "pageInfo": page, "nodes": pull["comments"]}

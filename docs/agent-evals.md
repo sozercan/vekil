@@ -9,7 +9,7 @@ the result.
 ## Run
 
 Requirements: Linux with a systemd user session, [bubblewrap](https://github.com/containers/bubblewrap) 0.11
-or newer, `socat`, `jq`, Go, Python 3.11 or newer, and a signed-in `claude` CLI.
+or newer, `socat`, `jq`, zsh, Go, Python 3.11 or newer, and a signed-in `claude` CLI.
 Runs use that sign-in, so they count against its plan limits.
 
 ```bash
