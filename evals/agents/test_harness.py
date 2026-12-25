@@ -167,6 +167,21 @@ class GraderTest(unittest.TestCase):
         ):
             self.assertFalse(checks.says_breaking(text), text)
 
+    def test_lint_that_may_have_been_skipped_needs_proof(self):
+        def passed(command, output=""):
+            return checks.lint_passed(unittest.mock.Mock(commands=[(command, output, False)]))
+
+        ran = 'go vet ./...\n"python3" scripts/comment-lint.py'
+        for command in (
+            "test -f done || make lint", "if [ -n \"$CI\" ]; then make lint; fi", "false && make lint; git status", "for f in $x; do make lint; done",
+            "make test && make lint\ngit status --short", "[ -f a ] || python3 scripts/comment-lint.py",
+        ):
+            self.assertFalse(passed(command), command)
+            self.assertTrue(passed(command, ran), command)
+        for command in ("make lint", "cd /work/vekil && make lint", "git add -A\nmake lint", "make lint 2>&1 | tail -5", "python3 scripts/comment-lint.py", "make lint && git commit -m x"):
+            self.assertTrue(passed(command), command)
+        self.assertTrue(passed("cd /work/vekil && python3 scripts/comment-lint.py; echo rc=$?", "rc=0"))
+
     def test_truncated_lint_failures_are_seen(self):
         def passed(output):
             return checks.lint_passed(unittest.mock.Mock(commands=[("make lint 2>&1 | head -3", output, False)]))
@@ -469,6 +484,24 @@ class TrialStateTest(unittest.TestCase):
             subprocess.run([sys.executable, "-c", script], cwd=self.dir / name, check=True)
         run.remove_bulky(self.dir, (*run.sandbox.BULKY, "log"))
         self.assertFalse([name for name in (*run.sandbox.BULKY, "log") if (self.dir / name).exists()])
+
+    def test_scratch_of_an_earlier_run_is_deleted_after_the_disk_changes(self):
+        base = self.dir.parent
+        trial, old = base / "batch/x.1", base / "old/vekil-agent-evals"
+        run.sandbox.prepare_dirs(trial, old)
+        (old / "batch/x.1/home/secret").touch()
+        for scratch in (None, base / "new/vekil-agent-evals"):
+            with unittest.mock.patch.object(run, "SCRATCH", scratch):
+                run.remove_trial(trial)
+            self.assertFalse((old / "batch/x.1").exists())
+            self.assertFalse(trial.exists())
+            run.sandbox.prepare_dirs(trial, old)
+        foreign = base / "elsewhere/home"
+        foreign.mkdir(parents=True)
+        (trial / "home").unlink()
+        (trial / "home").symlink_to(foreign)
+        run.remove_trial(trial)
+        self.assertTrue(foreign.is_dir())
 
     def test_one_failed_deletion_does_not_skip_the_rest(self):
         real, tried = run.remove, []

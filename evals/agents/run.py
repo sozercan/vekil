@@ -198,15 +198,21 @@ def remove(path):
 
 
 def remove_bulky(run_dir, names=sandbox.BULKY):
-    """Delete a trial's bulky folders, including the scratch folders that the runner linked. One failure never skips the rest."""
+    """Delete a trial's bulky folders, including the scratch folders that the runner linked. One failure never skips the rest.
+
+    The links are the runner's own, because an agent can write inside these folders but not replace them. They are followed
+    wherever they point, so a batch resumed with another scratch disk still cleans up the first one.
+    """
     failures = []
     for name in names:
         link = run_dir / name
         paths = [link]
         if link.is_symlink():
             target = Path(os.readlink(link))
-            if SCRATCH and target == SCRATCH / run_dir.parent.name / run_dir.name / name:
+            if target.parts[-4:] == ("vekil-agent-evals", run_dir.parent.name, run_dir.name, name):
                 paths = [target, link]
+                if not target.parent.exists():
+                    print(f"warning: {target} is out of reach; if that disk still exists, delete the folder yourself", file=sys.stderr)
         for path in paths:
             try:
                 remove(path)

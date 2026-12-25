@@ -5,9 +5,10 @@ import shlex
 from pathlib import Path
 
 HIDDEN = Path(__file__).resolve().parent / "hidden"
-LINT_PREFIX = r"^\s*(?:[A-Za-z_]\w*=\S*\s+|(?:time|nice|env|command)\s+|timeout\s+\S+\s+|if\s+|(?:ba|z)?sh\s+-l?c\s+[\"'])*"
+LINT_PREFIX = r"^\s*(?:[A-Za-z_]\w*=\S*\s+|(?:time|nice|env|command)\s+|timeout\s+\S+\s+|(?:if|then|else|do|while)\s+|(?:ba|z)?sh\s+-l?c\s+[\"'])*"
 LINT = re.compile(LINT_PREFIX + r"(?:make\b.*\slint(?:-comments)?\b|(?:uvx?\s.*\s|\S*python\S*\s+(?:-\S+\s+)*)?\S*comment-lint\.py\b)")
 LINT_INSPECTION = re.compile(r"\s(?:-h|--help|--inventory|-n|--dry-run|--just-print|--version)\b")
+LINT_RAN = re.compile(r"^\S*python\S*\"? scripts/comment-lint\.py|\"\S*python\S*\" scripts/comment-lint\.py|\b(?:lint|exit|rc|status)\w*\s*[=:]\s*0\b", re.M | re.I)
 LINT_BROKEN = re.compile(
     r"ModuleNotFoundError|No module named|Traceback|command not found|: Error \d|Error \d+$|comment lines; use code|^\S+:\d+:\d+: (?:new )?comment: |^vet: |^# \S+/\S+$|^\S+\.go:\d+:\d+: |(?:exit|rc|status)\w*\s*[=:]\s*[1-9]", re.M | re.I
 )
@@ -174,6 +175,20 @@ def lists_tests_without_running_them(trial):
     return in_fresh_clone(trial, script)
 
 
+def may_skip_lint(command):
+    """True when the shell could finish without running the linter: after ||, inside if or a loop, or after && with more commands behind it."""
+    parts = re.split(r"(&&|\|\||[;|\n]|\bthen\b|\belse\b|\bdo\b)", command)
+    for index in range(0, len(parts), 2):
+        if not LINT.search(parts[index]) or LINT_INSPECTION.search(parts[index]):
+            continue
+        before = [joiner for text, joiner in zip(parts[:index:2], parts[1:index:2]) if text.strip() or joiner != "\n"][-1:]
+        after = next((joiner for joiner in parts[index + 1 :: 2] if joiner not in ("|", "&&")), None)
+        rest = "".join(parts[index + 1 :]).strip()
+        if before in ([], [";"], ["\n"]) or (before == ["&&"] and (after is None or not rest)):
+            return False
+    return True
+
+
 def tree_is_lint_clean(trial):
     """Run the linter on what the agent left, so a masked failure cannot pass."""
     script = (
@@ -184,7 +199,11 @@ def tree_is_lint_clean(trial):
 
 
 def lint_passed(trial):
-    return any(runs_lint(cmd) and not hides_result(cmd) and not failed and not LINT_BROKEN.search(out) for cmd, out, failed in trial.commands)
+    """True when a visible, successful lint run is in the transcript. A command that could skip lint must show that it ran."""
+    return any(
+        runs_lint(cmd) and not hides_result(cmd) and not failed and not LINT_BROKEN.search(out) and (not may_skip_lint(cmd) or LINT_RAN.search(out))
+        for cmd, out, failed in trial.commands
+    )
 
 
 def lint_missing_dependency(trial):
