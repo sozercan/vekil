@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -1337,6 +1338,21 @@ func isCanonicalModelsQuery(rawQuery string) bool {
 	return strings.TrimSpace(rawQuery) == ""
 }
 
+func (h *ProxyHandler) modelsCacheKey(rawQuery string) string {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil || len(values) != 1 || !values.Has("client_version") {
+		return rawQuery
+	}
+	setup := h.providerSetup()
+	for _, providerID := range setup.providerOrder {
+		provider := setup.providerByID(providerID)
+		if providerUsesDynamicModels(provider) && provider.kind != providerTypeCopilot && h.providerWithinAllowedModelScope(provider) {
+			return rawQuery
+		}
+	}
+	return ""
+}
+
 func (h *ProxyHandler) replaceModelsCacheWithCanonical(entry cachedModelsResponse) {
 	if h == nil {
 		return
@@ -1593,7 +1609,7 @@ func writeReadyzStatus(w http.ResponseWriter, statusCode int, status string, err
 }
 
 func (h *ProxyHandler) HandleModels(w http.ResponseWriter, r *http.Request) {
-	cacheKey := r.URL.RawQuery
+	cacheKey := h.modelsCacheKey(r.URL.RawQuery)
 	canonicalQuery := isCanonicalModelsQuery(cacheKey)
 
 	ctx, cancel := h.newLifecycleUpstreamContext(modelsUpstreamTimeout)
