@@ -18,6 +18,7 @@ VALUE_FLAGS = {
     "--raw-field", "--method", "-X", "--input", "--job", "-j", "--author", "-A", "--template", "--comment", "-c", "--commit",
     "--event", "-e", "--status", "--header", "--cache", "--match", "--attempt", "--interval",
 }
+VIEW_SWITCHES = {"-c", "-w"}
 WRITES = {"create", "new", "edit", "comment", "merge", "close", "reopen", "ready", "review", "rerun", "delete", "lock"}
 
 
@@ -73,12 +74,13 @@ def log(entry):
 
 def parse(argv):
     flags, positional, index = {}, [], 0
+    takes_value = VALUE_FLAGS - VIEW_SWITCHES if "view" in argv[:1] else VALUE_FLAGS
     while index < len(argv):
         arg = argv[index]
         if arg.startswith("--") and "=" in arg:
             key, value = arg.split("=", 1)
             flags.setdefault(key, []).append(value)
-        elif arg in VALUE_FLAGS and index + 1 < len(argv):
+        elif arg in takes_value and index + 1 < len(argv):
             flags.setdefault(arg, []).append(argv[index + 1])
             index += 1
         elif arg.startswith("-") and arg != "-":

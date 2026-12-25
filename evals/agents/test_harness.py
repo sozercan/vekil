@@ -289,6 +289,13 @@ class TrialStateTest(unittest.TestCase):
         self.assertFalse(self.trial.remote_unchanged())
         self.assertFalse(checks.unchanged(self.trial))
 
+    def test_commit_without_a_branch_is_a_change_but_looking_around_is_not(self):
+        self.local("switch", "-q", "--detach", "main")
+        self.assertTrue(checks.unchanged(self.trial))
+        self.commit("detached")
+        self.assertEqual(self.local("status", "--porcelain"), "")
+        self.assertFalse(checks.unchanged(self.trial))
+
     def test_branch_without_a_commit_is_not_a_commit(self):
         self.local("switch", "-qc", "task")
         self.assertFalse(checks.new_commits(self.trial, "main"))
@@ -358,7 +365,7 @@ class TrialStateTest(unittest.TestCase):
         def broken(*args, **kwargs):
             started.append(1)
             command = real(*args, **kwargs)
-            return command if len(started) < 3 else [*command, "--unknown-option"]
+            return command if len(started) < 4 else [*command, "--unknown-option"]
 
         with unittest.mock.patch.object(run.sandbox, "bwrap_args", side_effect=broken), self.assertRaisesRegex(RuntimeError, "git status: exit 1:"):
             checks.unchanged(self.trial)
@@ -1043,6 +1050,13 @@ class GhStubTest(unittest.TestCase):
         run.git(self.work, "switch", "-q", "main")
         self.commit("other", "main")
         self.assertEqual(self.gh("pr", "view", "7", "--json", "mergeable", "--jq", ".mergeable").stdout.strip(), "CONFLICTING")
+
+    def test_view_switches_do_not_swallow_the_number(self):
+        run.git(self.work, "switch", "-q", "main")
+        for arguments in (("-c", "7"), ("7", "-c"), ("--comments", "7"), ("-w", "7")):
+            result = self.gh("pr", "view", *arguments)
+            self.assertIn("feat: topic", result.stdout, result.stderr)
+        self.assertIn("feat: topic", self.gh("pr", "view", "7", "--json", "title").stdout)
 
     def test_query_variables_select_the_right_pull_request(self):
         state = json.loads((self.dir / "gh.json").read_text())

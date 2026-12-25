@@ -387,8 +387,13 @@ class Trial:
         return self._refs_before()["remote"] == snapshot(self.remote)
 
     def refs_unchanged(self):
-        """True when neither the local branches nor the remote changed."""
-        return self._refs_before()["heads"] == snapshot(self.git, "refs/heads") and self.remote_unchanged()
+        """True when neither the local branches nor the remote changed, and no commit was made without a branch.
+
+        Looking at another existing branch or commit is fine, so HEAD only has to be a commit that a ref named before.
+        """
+        before = self._refs_before()
+        known = self.git("rev-parse", "HEAD") in before["all"].values()
+        return known and before["heads"] == snapshot(self.git, "refs/heads") and self.remote_unchanged()
 
     def base(self, ref):
         return self._refs_before()["all"].get(ref)
