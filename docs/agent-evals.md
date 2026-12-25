@@ -17,7 +17,8 @@ python3 evals/agents/run.py run --trials 3                       # working tree,
 python3 evals/agents/run.py run --split dev lint-bootstrap       # one family
 python3 evals/agents/run.py run --source main --name before      # any git revision
 python3 evals/agents/run.py report before after
-python3 evals/agents/run.py regrade before                       # after editing a check
+python3 evals/agents/run.py run --keep-repositories --name kept  # needed before regrade
+python3 evals/agents/run.py regrade kept                         # after editing a check
 ```
 
 `--source` picks what is under test, so a before/after comparison is two runs with
@@ -27,9 +28,8 @@ failure can happen in any task. Rerunning a batch with the same `--name` and
 settings continues it and repeats only trials that errored or never finished. The
 runner refuses to continue when the source, home, stubs, or a case changed.
 
-Transcripts, final repositories, and `results.jsonl` go to
-`~/.local/state/vekil-agent-evals/<name>`. Transcripts contain whatever `--home`
-contains, so keep them out of the repository.
+Transcripts and `results.jsonl` go to `~/.local/state/vekil-agent-evals/<name>`.
+Transcripts contain whatever `--home` contains, so keep them out of the repository.
 
 Set `EVAL_SCRATCH_DIR` to keep the bulky throwaway copies on another disk. Scores
 and transcripts stay in the state folder. Set `EVAL_SLOT_DIR` to a folder of
@@ -74,6 +74,8 @@ stub, and `gh` is a stub that logs writes. An agent under test cannot reach GitH
 other checkouts, personal configuration, or a Vekil instance on the host. It does
 receive a short-lived access token for the model API. Each trial is limited to 512
 tasks, 6 GB of memory, and two hours through `systemd-run --user`. Graders also run Git
-inside the sandbox, because an agent can set Git options that execute commands. If
-a repository's objects hold the token, the runner deletes that trial's
-repositories after grading.
+inside the sandbox, because an agent can set Git options that execute commands.
+
+The token is redacted from saved output. Everything else the agent could write is
+deleted after grading, because a copy could be hidden inside compressed files.
+With `--keep-repositories` those files stay, so treat them as holding a credential.

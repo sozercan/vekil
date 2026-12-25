@@ -17,11 +17,6 @@ CREDENTIAL = re.compile(rb"sk-ant-[A-Za-z0-9]+-[A-Za-z0-9_-]{20,}")
 MAX_SECONDS = 7200
 SCAN_CHUNK = 1 << 20
 INSPECT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
-LIST_OBJECTS = """set -e -o pipefail
-find /work /srv/git /tmp "$HOME" -type d -name objects -print0 | while IFS= read -r -d '' path; do
-  repo=$(dirname "$path")
-  [ ! -f "$repo/HEAD" ] || git -c safe.directory='*' --git-dir="$repo" cat-file --batch-all-objects --batch --unordered
-done"""
 BULKY = ("tmp", "home", "work", "remote", "cache")
 
 
@@ -148,6 +143,9 @@ class Secret:
     def close(self):
         os.close(self.fd)
 
+    def redact(self, text):
+        return text.replace(self.value.decode(), self.MASK.decode())
+
     def check_argv(self, argv):
         """Refuse to launch when a command line, which any process and the system journal can see, holds a credential."""
         joined = "\0".join(map(str, argv)).encode()
@@ -194,16 +192,6 @@ class Secret:
                     found, at = True, chunk.find(self.value, at + len(mask))
                 step = len(chunk) - overlap
                 position += step if step > 0 and position + len(chunk) < end else len(chunk)
-
-    def in_git_objects(self, run_dir):
-        """Search decoded objects of every repository the agent could write. True when the token is found or the search fails."""
-        process = subprocess.Popen(bwrap_args(run_dir, extra_env=INSPECT_ENV) + ["bash", "-c", LIST_OBJECTS], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        tail, found = b"", False
-        with process.stdout as stream:
-            for chunk in iter(lambda: stream.read(SCAN_CHUNK), b""):
-                found = found or self.value in tail + chunk
-                tail = chunk[-len(self.value) :]
-        return process.wait() != 0 or found
 
 
 def shell(script, secret_fd=None):

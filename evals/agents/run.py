@@ -31,6 +31,7 @@ import checks
 import sandbox
 
 MAX_AGENT_OUTPUT = 16 << 20
+AGENT_LOGS = ("gh.jsonl", "autoreview.jsonl")
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
 SMOKE_TEST = 'package proxy\n\nimport "testing"\n\nfunc TestPackageBuilds(t *testing.T) {}\n'
 GITHUB_URL = "git@github.com:sozercan/vekil.git"
@@ -306,8 +307,14 @@ def graded(trial):
     return {"checks": grade(trial), "words": trial.words(), "aborted_searches": checks.glob_aborts(trial)}
 
 
-def run_agent(run_dir, warm, command, script, token, prompt):
-    secret = sandbox.Secret(token)
+def keep_known_logs(folder):
+    """Drop everything the agent left in the writable log folder except the stubs' own plain log files."""
+    for path in folder.iterdir():
+        if path.name not in AGENT_LOGS or path.is_symlink() or not path.is_file():
+            remove(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
+
+def run_agent(run_dir, warm, command, script, secret, prompt):
     env = {"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": str(secret.fd)}
     prefix = sandbox.bwrap_args(run_dir, warm, run_dir / "cache", SLOTS, env)
     argv = prefix + sandbox.shell(script, secret.fd) + ["_"] + command
@@ -326,7 +333,8 @@ def run_agent(run_dir, warm, command, script, token, prompt):
         process.stdout.close()
         process.stderr.close()
     secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
-    return code, secret.in_git_objects(run_dir)
+    keep_known_logs(run_dir / "log")
+    return code
 
 
 def run_trial(case, index, args, batch, stop):
@@ -367,21 +375,13 @@ def run_trial(case, index, args, batch, stop):
             return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
         return {**row, **graded(trial)}
 
+    secret = sandbox.Secret(oauth_token())
     try:
-        return run_then_grade(run_dir, lambda: run_agent(run_dir, warm_layer(), command, script, oauth_token(), case["prompt"].strip()), finish)
+        row = finish(run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip()))
+        return json.loads(secret.redact(json.dumps(row)))
     finally:
         proxy.close()
-
-
-def run_then_grade(run_dir, agent, finish):
-    """Delete the trial's repositories unless the token scan came back clean, even when the agent run or grading raises."""
-    leaked = True
-    try:
-        code, leaked = agent()
-        row = finish(code)
-        return {**row, "repositories_deleted": "a Git object held the token or could not be read"} if leaked else row
-    finally:
-        if leaked:
+        if not args.keep_repositories:
             remove_bulky(run_dir)
 
 
@@ -513,7 +513,7 @@ def command_regrade(args):
             row["family"], row["split"] = trial.case["family"], trial.case["split"]
     (batch / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
     if kept:
-        print(f"{kept} trials keep their old grades because their repositories were deleted")
+        print(f"{kept} trials keep their old grades because their repositories were not kept")
     summarize(rows)
 
 
@@ -537,6 +537,7 @@ def main():
     runner.add_argument("--system-append", type=Path, default=HERE / "env/system-append.md")
     runner.add_argument("--model", default="claude-opus-5-6")
     runner.add_argument("--effort", default="high")
+    runner.add_argument("--keep-repositories", action="store_true", help="keep the agent's files, so regrade can repeat checks that need them")
     runner.add_argument("--min-free-gb", type=float, default=10)
     runner.add_argument("--min-disk-gb", type=float, default=40)
     runner.set_defaults(handler=command_run)
