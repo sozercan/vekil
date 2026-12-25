@@ -156,7 +156,7 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
     args += ["--description=vekil agent eval sandbox", *limits]
     args += ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     args += ["--tmpfs", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run", "--bind", str(run_dir / "tmp"), "/tmp"]
-    for name in ("usr", "etc", "bin", "sbin", "lib", "lib64", "home/linuxbrew"):
+    for name in ("usr", "etc", "bin", "sbin", "lib", "lib64", "home/linuxbrew/.linuxbrew"):
         path = Path("/", name)
         if path.is_symlink():
             args += ["--symlink", os.readlink(path), str(path)]
@@ -179,7 +179,7 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
         for lock in sorted(slots.glob("slot*.lock")):
             args += ["--ro-bind", str(lock), f"/slots/{lock.name}"]
     go_root = go_env("GOROOT")
-    if not go_root.startswith(("/usr/", "/home/linuxbrew/")):
+    if not go_root.startswith(("/usr/", "/home/linuxbrew/.linuxbrew/")):
         args += ["--ro-bind", go_root, go_root]
     path = ["/opt/bin", "/home/linuxbrew/.linuxbrew/bin", f"{go_root}/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     env = {

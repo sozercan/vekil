@@ -398,6 +398,29 @@ class TrialStateTest(unittest.TestCase):
         self.assertTrue((outside / "keep").exists())
 
 
+class HomeTest(unittest.TestCase):
+    def test_links_that_leave_the_home_template_are_refused(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        home, real = base / "home", base / "real/autoreview/scripts"
+        real.mkdir(parents=True)
+        (real / "autoreview").write_text("original")
+        (home / ".agents/skills/own/scripts").mkdir(parents=True)
+        (home / ".claude").mkdir()
+        (home / ".claude/skills").symlink_to("../.agents/skills")
+        self.assertEqual(run.outside_links(home), [])
+        for target in (base / "real/autoreview", home.resolve() / ".agents/skills/own", Path("../../../real/autoreview")):
+            link = home / ".agents/skills/autoreview"
+            link.symlink_to(target)
+            self.assertEqual(run.outside_links(home), [home.resolve() / ".agents/skills/autoreview"], target)
+            with self.assertRaisesRegex(RuntimeError, "leads outside"):
+                run.install_environment({}, unittest.mock.Mock(home=home), None, base / "trial")
+            link.unlink()
+        self.assertEqual((real / "autoreview").read_text(), "original")
+
+    def test_default_home_is_self_contained(self):
+        self.assertEqual(run.outside_links(HERE / "env/home"), [])
+
+
 class MountTest(unittest.TestCase):
     def test_every_writable_mount_is_deleted_with_the_trial(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -410,6 +433,12 @@ class MountTest(unittest.TestCase):
             self.assertGreaterEqual(len(writable), 6)
             for path in map(Path, writable):
                 self.assertTrue(any(path.is_relative_to(root) for root in deleted), path)
+
+    def test_no_folder_that_can_hold_a_home_is_mounted(self):
+        args = run.sandbox.bwrap_args(Path("/trial"))
+        sources = [Path(args[i + 1]) for i, value in enumerate(args) if value == "--ro-bind"]
+        for folder in (Path("/home"), Path("/home/linuxbrew"), Path.home(), Path("/root")):
+            self.assertFalse([source for source in sources if folder.is_relative_to(source)], folder)
 
     def test_check_cache_is_deleted_when_grading_times_out(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))

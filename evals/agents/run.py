@@ -203,7 +203,16 @@ def seed_repo(case, tree, run_dir):
     return repo
 
 
+def outside_links(home):
+    """Links in a home template that would lead out of a trial's copy, where the runner could write through them."""
+    top = home.resolve()
+    links = [path for path in top.rglob("*") if path.is_symlink()]
+    return [path for path in links if os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(top)]
+
+
 def install_environment(case, args, repo, run_dir):
+    if outside_links(args.home):
+        raise RuntimeError("--home gained a link that leads outside it")
     shutil.copytree(args.home, run_dir / "home", symlinks=True, dirs_exist_ok=True)
     install_stubs(run_dir)
     review = run_dir / "home/.agents/skills/autoreview/scripts/autoreview"
@@ -551,6 +560,9 @@ def command_run(args):
     missing = [name for name in REQUIRED_TOOLS if not shutil.which(name)]
     if missing:
         sys.exit(f"install these first: {', '.join(missing)}")
+    escaping = outside_links(args.home)
+    if escaping:
+        sys.exit(f"--home must be self-contained; replace these links with copies: {', '.join(map(str, escaping))}")
     cases = load_cases(args.cases, args.split)
     results_root().mkdir(parents=True, exist_ok=True, mode=0o700)
     batch = results_root() / args.name

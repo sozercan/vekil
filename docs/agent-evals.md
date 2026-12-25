@@ -42,7 +42,7 @@ with other jobs on the machine.
 | Part of the environment | Where |
 |---|---|
 | Project instructions, skills, docs, Makefile, scripts | this repository, selected by `--source` |
-| Personal `CLAUDE.md`, settings, and skills | `evals/agents/env/home`, or `--home <folder>` |
+| Personal `CLAUDE.md`, settings, and skills | `evals/agents/env/home`, or `--home <folder>` with no links leading out of it |
 | Text appended to the system prompt | `evals/agents/env/system-append.md`, or `--system-append <file>` |
 | `gh`, `autoreview`, `ssh`, and slot-aware `go` and `make` | `evals/agents/stubs` |
 | Model and effort | `--model`, `--effort` |
