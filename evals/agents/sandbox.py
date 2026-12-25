@@ -15,6 +15,12 @@ REPO = "/work/vekil"
 PORT = 3128
 CREDENTIAL = re.compile(rb"sk-ant-[A-Za-z0-9]+-[A-Za-z0-9_-]{20,}")
 MAX_SECONDS = 7200
+INSPECT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
+LIST_OBJECTS = """set -e -o pipefail
+find /work /srv/git /tmp "$HOME" -type d -name objects -print0 | while IFS= read -r -d '' path; do
+  repo=$(dirname "$path")
+  [ ! -f "$repo/HEAD" ] || git -c safe.directory='*' --git-dir="$repo" cat-file --batch-all-objects --batch --unordered
+done"""
 BULKY = ("tmp", "home", "work", "remote", "cache")
 
 
@@ -77,11 +83,11 @@ def go_env(name):
     return subprocess.run(["go", "env", name], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def bwrap_args(run_dir, warm, layer=None, slots=None, extra_env=None):
+def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None):
     """Build the bwrap command prefix. The sandbox sees run_dir subfolders, system tools, and nothing else of HOME.
 
     /gocache stacks the host cache, then the shared warm layer, both read-only, under a per-run layer.
-    Without a layer, writes go to the warm layer itself.
+    Without a layer, writes go to the warm layer itself. Without warm, there is no Go build cache.
     """
     claude = Path(shutil.which("claude")).resolve()
     limits = ["-p", "TasksMax=512", "-p", "MemoryMax=6G", "-p", f"RuntimeMaxSec={MAX_SECONDS}"]
@@ -100,10 +106,11 @@ def bwrap_args(run_dir, warm, layer=None, slots=None, extra_env=None):
     args += ["--ro-bind", str(run_dir / "net"), "/net"]
     args += ["--ro-bind", str(run_dir / "opt"), "/opt", "--bind", str(run_dir / "log"), "/opt/log"]
     args += ["--ro-bind", str(claude), "/opt/claude"]
-    args += ["--overlay-src", go_env("GOCACHE")]
-    if layer:
+    if warm:
+        args += ["--overlay-src", go_env("GOCACHE")]
+    if warm and layer:
         args += ["--overlay-src", str(warm / "up"), "--overlay", str(layer / "up"), str(layer / "wk"), "/gocache"]
-    else:
+    elif warm:
         args += ["--overlay", str(warm / "up"), str(warm / "wk"), "/gocache"]
     if slots:
         args += ["--tmpfs", "/slots"]
@@ -169,6 +176,17 @@ class Secret:
                         with open(path, "wb") as handle:
                             handle.write(data.replace(self.value, self.MASK))
         return found
+
+
+    def in_git_objects(self, run_dir):
+        """Search decoded objects of every repository the agent could write. True when the token is found or the search fails."""
+        process = subprocess.Popen(bwrap_args(run_dir, extra_env=INSPECT_ENV) + ["bash", "-c", LIST_OBJECTS], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        tail, found = b"", False
+        with process.stdout as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                found = found or self.value in tail + chunk
+                tail = chunk[-len(self.value) :]
+        return process.wait() != 0 or found
 
 
 def shell(script, secret_fd=None):

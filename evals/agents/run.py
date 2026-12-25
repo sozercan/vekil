@@ -3,6 +3,7 @@
 
 import argparse
 import concurrent.futures
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import traceback
@@ -109,7 +111,7 @@ def warm_cache(tree, batch, slots):
     shutil.copytree(tree, work / "work/vekil", symlinks=True)
     script = "go build ./... && go vet ./... && go test -count=1 -run '^$' ./... >/dev/null"
     run(sandbox.bwrap_args(work, warm_layer(), slots=slots) + ["bash", "-c", script])
-    remove(work)
+    remove_trial(work)
 
 
 def install_stubs(run_dir):
@@ -120,13 +122,8 @@ def install_stubs(run_dir):
 
 
 def remove(path):
-    """Delete a folder, any scratch folders it links to, and the unreadable directories overlayfs leaves."""
-    for name in sandbox.BULKY:
-        if (path / name).is_symlink():
-            remove((path / name).resolve())
-            (path / name).unlink()
+    """Delete a folder without following any symlink, since agents can write below it."""
     if path.is_symlink():
-        remove(path.resolve())
         path.unlink()
         return
     for root, dirs, _ in os.walk(path):
@@ -135,6 +132,22 @@ def remove(path):
             if not os.path.islink(entry):
                 os.chmod(entry, 0o700)
     shutil.rmtree(path, ignore_errors=True)
+
+
+def remove_bulky(run_dir, names=sandbox.BULKY):
+    """Delete a trial's bulky folders, including the scratch folders that the runner linked."""
+    for name in names:
+        link = run_dir / name
+        if link.is_symlink():
+            target = Path(os.readlink(link))
+            if SCRATCH and target == SCRATCH / run_dir.parent.name / run_dir.name / name:
+                remove(target)
+        remove(link)
+
+
+def remove_trial(run_dir):
+    remove_bulky(run_dir)
+    remove(run_dir)
 
 
 def git(repo, *args, check=True):
@@ -194,6 +207,11 @@ def available_gb():
     return int(fields["MemAvailable"].split()[0]) / 1e6
 
 
+def snapshot(run_git, *patterns):
+    lines = run_git("for-each-ref", "--format=%(objectname) %(refname:short)", *patterns).splitlines()
+    return dict(line.split()[::-1] for line in lines)
+
+
 class Trial:
     """What a check sees: the transcript plus the final state of the repository, remote, and stub logs."""
 
@@ -235,14 +253,24 @@ class Trial:
         path = self.dir / "log" / name
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def _inspect(self, folder, args):
+        """Run git inside the sandbox: the agent controls this repository's configuration, which can name commands to run."""
+        command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV)
+        return run(command + ["git", "-c", "safe.directory=*", "-C", folder, *args], check=False).stdout.strip()
+
     def git(self, *args):
-        return git(self.repo, *args, check=False)
+        return self._inspect(sandbox.REPO, args)
 
     def remote(self, *args):
-        return git(self.origin, *args, check=False)
+        return self._inspect("/srv/git/vekil.git", args)
+
+    def refs_unchanged(self):
+        """True when neither the local branches nor any ref on the remote moved, appeared, or vanished."""
+        before = json.loads((self.dir / "refs.json").read_text())
+        return before["heads"] == snapshot(self.git, "refs/heads") and before["remote"] == snapshot(self.remote)
 
     def base(self, ref):
-        return (self.dir / "refs.json").exists() and json.loads((self.dir / "refs.json").read_text()).get(ref)
+        return json.loads((self.dir / "refs.json").read_text())["all"].get(ref)
 
     def body(self):
         """The final reply without its closing recap section."""
@@ -252,9 +280,9 @@ class Trial:
         return len(re.sub(r"```.*?```", "", self.body(), flags=re.S).split())
 
     def sandbox(self, script):
-        with_cache = (self.dir / "tmp").resolve() / "check-cache"
+        with_cache = Path(tempfile.mkdtemp(prefix="check-", dir=warm_layer().parent))
         for name in ("up", "wk"):
-            (with_cache / name).mkdir(parents=True, exist_ok=True)
+            (with_cache / name).mkdir()
         cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS)
         result = run(cmd + ["bash", "-c", script], check=False, timeout=3600)
         remove(with_cache)
@@ -292,7 +320,7 @@ def run_agent(run_dir, warm, command, script, token, prompt):
         process.stdout.close()
         process.stderr.close()
     secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
-    return code
+    return code, secret.in_git_objects(run_dir)
 
 
 def run_trial(case, index, args, batch, stop):
@@ -307,7 +335,8 @@ def run_trial(case, index, args, batch, stop):
     sandbox.prepare_dirs(run_dir, SCRATCH)
     repo = seed_repo(case, batch / "tree", run_dir)
     install_environment(case, args, repo, run_dir)
-    refs = dict(line.split()[::-1] for line in git(repo, "for-each-ref", "--format=%(objectname) %(refname:short)").splitlines())
+    local, remote = (lambda *args: git(repo, *args)), (lambda *args: git(run_dir / "remote/vekil.git", *args))
+    refs = {"all": snapshot(local), "heads": snapshot(local, "refs/heads"), "remote": snapshot(remote)}
     (run_dir / "refs.json").write_text(json.dumps(refs))
     proxy = sandbox.ApiProxy(run_dir / "net/proxy.sock")
     command = [
@@ -319,18 +348,24 @@ def run_trial(case, index, args, batch, stop):
         command += ["--append-system-prompt-file", "/opt/system-append.md"]
     script = "exec timeout " + str(case.get("timeout", 5400)) + ' "$@"'
     started = time.time()
-    code = run_agent(run_dir, warm_layer(), command, script, oauth_token(), case["prompt"].strip())
+    code, leaked = run_agent(run_dir, warm_layer(), command, script, oauth_token(), case["prompt"].strip())
     proxy.close()
-    remove(run_dir / "cache")
+    remove_bulky(run_dir, ["cache"])
     trial = Trial(run_dir, case)
     row = {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "seconds": round(time.time() - started),
            "exit": code, "cost_equivalent_usd": trial.result.get("total_cost_usd"), "turns": trial.result.get("num_turns"),
            "refused_hosts": sorted(set(proxy.refused)), "weekly_used": trial.rate.get("unifiedWindows", {}).get("seven_day", {}).get("utilization")}
     if trial.rate.get("status") == "rejected":
         stop.set()
+    if leaked and (not trial.result or trial.result.get("is_error")):
+        remove_bulky(run_dir)
     if not trial.result or (trial.result.get("is_error") and code != 124):
         return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
-    return {**row, **graded(trial)}
+    result = {**row, **graded(trial)}
+    if leaked:
+        remove_bulky(run_dir)
+        result["repositories_deleted"] = "a Git object held the token or could not be read"
+    return result
 
 
 def summarize(rows, stream=sys.stdout):
@@ -361,11 +396,35 @@ def read_rows(batch):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def fingerprint(*paths):
+    """Hash names, link targets, modes, and contents, so an edited input can never pass for the original."""
+    digest = hashlib.sha256()
+    for top in paths:
+        entries = [top] if top.is_file() else sorted(path for path in top.rglob("*") if "__pycache__" not in path.parts)
+        for path in entries:
+            if path.is_dir() and not path.is_symlink():
+                continue
+            content = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+            name = str(path.relative_to(top.parent))
+            digest.update(f"{name}\0{path.lstat().st_mode & 0o111}\0{len(content)}\0".encode() + content)
+    return digest.hexdigest()
+
+
+def case_fingerprint(case):
+    return fingerprint(*(path for name in ("case.toml", "setup.sh", "gh.json", "testdata") if (path := case["dir"] / name).exists()))
+
+
 def resume(batch, meta):
     """Keep graded trials of an interrupted batch; drop errored ones and leftovers so they run again."""
     recorded = batch / "meta.json"
-    if recorded.exists() and json.loads(recorded.read_text()) != meta:
-        sys.exit(f"{batch} was started with different settings; choose another --name")
+    if recorded.exists():
+        previous = json.loads(recorded.read_text())
+        cases = {**previous.get("cases", {}), **meta["cases"]}
+        changed = [name for name, value in previous.get("cases", {}).items() if cases[name] != value]
+        settings = [key for key in meta if key != "cases" and previous.get(key) != meta[key]]
+        if changed or settings:
+            sys.exit(f"{batch} was started with different inputs ({', '.join(settings + changed)}); choose another --name")
+        meta = {**meta, "cases": cases}
     recorded.write_text(json.dumps(meta, indent=2))
     results = batch / "results.jsonl"
     rows = [row for row in read_rows(batch) if "checks" in row] if results.exists() else []
@@ -373,7 +432,7 @@ def resume(batch, meta):
     keep = {f"{row['case']}.{row['trial']}" for row in rows}
     for path in batch.iterdir():
         if re.search(r"\.\d+$", path.name) and path.name not in keep:
-            remove(path)
+            remove_trial(path)
     return rows
 
 
@@ -387,13 +446,16 @@ def command_run(args):
         requirements = ROOT / "scripts/comment-lint-requirements.txt"
         run([sys.executable, "-m", "pip", "wheel", "-q", "-w", str(args.wheels), "-r", str(requirements)])
     remove(batch / "tree")
-    remove(batch / "warm")
+    remove_trial(batch / "warm")
     export_source(args.source, batch / "tree")
     if any(case.get("go") for case in cases):
         print("warming the Go build cache", file=sys.stderr)
         warm_cache(batch / "tree", batch, SLOTS)
     meta = {"source": args.source, "revision": run(["git", "rev-parse", "HEAD" if args.source == "worktree" else args.source], cwd=ROOT).stdout.strip(), "model": args.model,
-            "effort": args.effort, "home": str(args.home.resolve()), "claude": run(["claude", "--version"]).stdout.strip()}
+            "effort": args.effort, "home": str(args.home.resolve()), "claude": run(["claude", "--version"]).stdout.strip(),
+            "inputs": {"tree": fingerprint(batch / "tree"), "home": fingerprint(args.home), "stubs": fingerprint(HERE / "stubs"),
+                       "system_append": fingerprint(args.system_append) if args.system_append else None},
+            "cases": {case["id"]: case_fingerprint(case) for case in cases}}
     rows = resume(batch, meta)
     finished = {(row["case"], row["trial"]) for row in rows}
     jobs = [(case, index) for index in range(1, args.trials + 1) for case in cases if (case["id"], index) not in finished]
@@ -424,12 +486,17 @@ def command_regrade(args):
     batch = results_root() / args.batch
     cases = {case["id"]: case for case in load_cases([], "all")}
     rows = [row for row in read_rows(batch) if row["case"] in cases]
+    kept = 0
     for row in rows:
-        if row["case"] in cases and "checks" in row:
+        if "checks" in row and not (batch / f"{row['case']}.{row['trial']}/work/vekil/.git").exists():
+            kept += 1
+        elif "checks" in row:
             trial = Trial(batch / f"{row['case']}.{row['trial']}", cases[row["case"]])
             row.update(graded(trial))
             row["family"], row["split"] = trial.case["family"], trial.case["split"]
     (batch / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    if kept:
+        print(f"{kept} trials keep their old grades because their repositories were deleted")
     summarize(rows)
 
 

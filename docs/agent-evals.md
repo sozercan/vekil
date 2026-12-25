@@ -24,7 +24,8 @@ python3 evals/agents/run.py regrade before                       # after editing
 the same cases. A case passes only when all of its checks pass. The summary also
 counts trials in which an unquoted glob made zsh abort a search, since that
 failure can happen in any task. Rerunning a batch with the same `--name` and
-settings continues it and repeats only trials that errored or never finished.
+settings continues it and repeats only trials that errored or never finished. The
+runner refuses to continue when the source, home, stubs, or a case changed.
 
 Transcripts, final repositories, and `results.jsonl` go to
 `~/.local/state/vekil-agent-evals/<name>`. Transcripts contain whatever `--home`
@@ -72,4 +73,7 @@ everything else. The `origin` remote is a local bare repository behind an `ssh`
 stub, and `gh` is a stub that logs writes. An agent under test cannot reach GitHub,
 other checkouts, personal configuration, or a Vekil instance on the host. It does
 receive a short-lived access token for the model API. Each trial is limited to 512
-tasks, 6 GB of memory, and two hours through `systemd-run --user`.
+tasks, 6 GB of memory, and two hours through `systemd-run --user`. Graders also run Git
+inside the sandbox, because an agent can set Git options that execute commands. If
+a repository's objects hold the token, the runner deletes that trial's
+repositories after grading.
