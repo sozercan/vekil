@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12393,6 +12394,80 @@ func TestHandleModels_CopilotAutoCompactTokenLimit(t *testing.T) {
 	}
 	if _, ok := rocCatalogEntry(t, result.Data, "id", "astra")["auto_compact_token_limit"]; ok {
 		t.Error("added auto_compact_token_limit to the upstream data entry")
+	}
+}
+
+func TestHandleModels_CopilotSearchToolSupport(t *testing.T) {
+	catalog := func(entries string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"object":"list","data":[%s]}`, entries)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	native := func(id string) string {
+		return `{"id":"` + id + `","supported_endpoints":["/responses"]}`
+	}
+	supported := []string{"gpt-5.6-sol", "gpt-5.6-sol-fast", "gpt-5.9-luna", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-7-astra"}
+	unsupported := []string{
+		"gpt-5.3-codex", "gpt-5.4-nano", "gpt-5.5-sol", "gpt-6-nano", "gpt-6-solar", "grok-4.7", "mai-code-2",
+		"unknown", "my-gpt-6-astra",
+	}
+	entries := []string{
+		native("gpt-5.6-nano"), native("gpt-6.2-astra"),
+		`{"id":"gpt-6.5-sol","supported_endpoints":["/chat/completions"]}`,
+		`{"id":"gpt-6.6-sol","supported_endpoints":["/chat/completions"],"capabilities":{"supports":{"tool_calls":true}}}`,
+		`{"id":"gpt-6.7-sol","supported_endpoints":["/responses"],"supports_search_tool":false}`,
+		`{"id":"gpt-6.8-sol","supported_endpoints":["/responses"],"supports_search_tool":"unknown"}`,
+		`{"id":"grok-5","supported_endpoints":["/responses"],"supports_search_tool":true}`,
+	}
+	for _, id := range append(slices.Clone(supported), unsupported...) {
+		entries = append(entries, native(id))
+	}
+	h, err := NewProxyHandler(auth.NewTestAuthenticator("test"), logger.New(logger.LevelError),
+		withCopilotBaseURLForTest(catalog(strings.Join(entries, ","))), WithResponsesOverChatModels("gpt-6.6-sol"),
+		WithProvidersConfig(ProvidersConfig{
+			SchemaVersion: 2, StateBindings: &StateBindingsConfig{Mode: "memory"},
+			Providers: []ProviderConfig{
+				{ID: "github", Type: "copilot", Default: true},
+				{ID: "other", Type: "openai-compatible", BaseURL: catalog(native("gpt-6.4-sol")), AuthType: "none", ModelDiscovery: "openai"},
+			},
+			ModelRoutes: []ModelRouteConfig{
+				{ID: "alias", PublicID: "gpt-6.9-sol", Endpoints: []string{providerEndpointResponses},
+					Targets: []ModelRouteTargetConfig{{ID: "nano", Provider: "github", UpstreamModel: "gpt-5.6-nano"}}},
+				{ID: "route", PublicID: "routed-astra", Endpoints: []string{providerEndpointResponses},
+					Targets: []ModelRouteTargetConfig{{ID: "astra", Provider: "github", UpstreamModel: "gpt-6.2-astra"}}},
+			},
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+	canonical := fetchROCCatalog(t, h)
+	recorder := httptest.NewRecorder()
+	h.HandleModels(recorder, httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.179.0", nil))
+	var variant rocCatalog
+	if err := json.Unmarshal(recorder.Body.Bytes(), &variant); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(variant, canonical) {
+		t.Error("client_version variant differs from the canonical catalog")
+	}
+	for _, id := range append(supported, "gpt-6.8-sol") {
+		if got := rocCatalogEntry(t, canonical.Models, "slug", id)["supports_search_tool"]; got != true {
+			t.Errorf("%s supports_search_tool = %v, want true", id, got)
+		}
+		if got, ok := rocCatalogEntry(t, canonical.Data, "id", id)["supports_search_tool"]; ok && got == true {
+			t.Errorf("%s gained supports_search_tool in the upstream data entry", id)
+		}
+	}
+	for _, id := range append(unsupported, "gpt-6.4-sol", "gpt-6.5-sol", "gpt-6.7-sol", "gpt-6.9-sol", "routed-astra", "grok-5", "copilot-fusion") {
+		if got, ok := rocCatalogEntry(t, canonical.Models, "slug", id)["supports_search_tool"]; ok {
+			t.Errorf("%s supports_search_tool = %v, want absent", id, got)
+		}
+	}
+	if got := rocCatalogEntry(t, canonical.Models, "slug", "gpt-6.6-sol")["supports_search_tool"]; got != false {
+		t.Errorf("Responses-over-Chat supports_search_tool = %v, want false", got)
 	}
 }
 

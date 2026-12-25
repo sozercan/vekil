@@ -1706,7 +1706,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 	canonicalRefresh := isCanonicalModelsQuery(rawQuery)
 	rawEntries := make([]json.RawMessage, 0)
 	owners := make(map[string]mergedModelReservation)
-	copilotModels := make(map[string]bool)
+	copilotUpstreamIDs := make(map[string]string)
 	if registry := setup.routeRegistry(); registry != nil {
 		for _, route := range registry.explicitRoutes() {
 			if route == nil {
@@ -1772,7 +1772,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 			if appendModel {
 				rawEntries = append(rawEntries, model.raw)
 				if provider.kind == providerTypeCopilot {
-					copilotModels[model.publicID] = true
+					copilotUpstreamIDs[model.publicID] = model.upstreamModel
 				}
 			}
 		}
@@ -1800,7 +1800,7 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 	}
 
 	annotated, responsesOverChat := h.annotateResponsesOverChatCatalog(body)
-	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat, copilotModels)
+	representation := transformModelsResponseWithCompatibility(annotated, responsesOverChat, copilotUpstreamIDs)
 	var responseETag string
 	if len(h.responsesOverChatModels) > 0 || !bytes.Equal(body, annotated) || fusionPlanned || (len(setup.providerOrder) > 1 && len(providerETags) > 0) {
 		responseETag = fmt.Sprintf(`"vekil-%x"`, sha256.Sum256(representation))
@@ -1861,6 +1861,8 @@ func reserveMergedModelOwner(owners map[string]mergedModelReservation, model pro
 	return true, nil
 }
 
+var copilotSearchToolModel = regexp.MustCompile(`^gpt-(?:5\.[6-9]|[6-9])(?:\.\d+)?-(?:sol|luna|terra|astra)(?:-|$)`)
+
 func transformModelsResponse(body []byte) []byte {
 	return transformModelsResponseWithCompatibility(body, nil, nil)
 }
@@ -1884,7 +1886,7 @@ func copilotAutoCompactTokenLimit(contextWindow, totalWindow *int64, maxOutputTo
 	return &limit
 }
 
-func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map[string]struct{}, copilotModels map[string]bool) []byte {
+func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map[string]struct{}, copilotUpstreamIDs map[string]string) []byte {
 	var upstream struct {
 		Data   []json.RawMessage `json:"data"`
 		Object string            `json:"object"`
@@ -1966,12 +1968,13 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 					ToolCalls         bool     `json:"tool_calls"`
 				} `json:"supports"`
 			} `json:"capabilities"`
-			ModelPickerEnabled        bool   `json:"model_picker_enabled"`
-			ModelPickerCategory       string `json:"model_picker_category"`
-			ContextWindow             *int64 `json:"context_window,omitempty"`
-			MaxContextWindow          *int64 `json:"max_context_window,omitempty"`
-			AutoCompactTokenLimit     *int64 `json:"auto_compact_token_limit,omitempty"`
-			EffectiveContextWindowPct *int64 `json:"effective_context_window_percent,omitempty"`
+			ModelPickerEnabled        bool            `json:"model_picker_enabled"`
+			ModelPickerCategory       string          `json:"model_picker_category"`
+			ContextWindow             *int64          `json:"context_window,omitempty"`
+			MaxContextWindow          *int64          `json:"max_context_window,omitempty"`
+			AutoCompactTokenLimit     *int64          `json:"auto_compact_token_limit,omitempty"`
+			EffectiveContextWindowPct *int64          `json:"effective_context_window_percent,omitempty"`
+			SupportsSearchTool        json.RawMessage `json:"supports_search_tool"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
@@ -2026,7 +2029,8 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 		if maxContextWindow == nil {
 			maxContextWindow = totalWindow
 		}
-		if m.AutoCompactTokenLimit == nil && supportsResponses && copilotModels[strings.TrimSpace(m.ID)] {
+		copilotUpstreamID, isCopilot := copilotUpstreamIDs[strings.TrimSpace(m.ID)]
+		if m.AutoCompactTokenLimit == nil && supportsResponses && isCopilot {
 			m.AutoCompactTokenLimit = copilotAutoCompactTokenLimit(ctxWindow, maxContextWindow, m.Capabilities.Limits.MaxOutputTokens)
 		}
 		if maxContextWindow == nil {
@@ -2088,6 +2092,10 @@ func transformModelsResponseWithCompatibility(body []byte, responsesOverChat map
 			if len(native.ExperimentalSupportedTools) > 0 {
 				cm.ExperimentalSupportedTools = native.ExperimentalSupportedTools
 			}
+		}
+		if supportsResponses && copilotSearchToolModel.MatchString(copilotUpstreamID) && string(m.SupportsSearchTool) != "false" {
+			enabled := true
+			cm.SupportsSearchTool = &enabled
 		}
 		if overChat {
 			disabled := false
