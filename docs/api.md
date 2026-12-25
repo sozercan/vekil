@@ -281,7 +281,7 @@ A passthrough for OpenAI Decisions requests (`input` plus `questions`, answered 
 
 A stateless, single-tool MCP server (Streamable HTTP with JSON responses) whose only tool, `web_search`, is backed by the `web_search` tool on GitHub's hosted MCP server (`https://api.githubcopilot.com/mcp/`). It exists only while Vekil uses a Copilot provider and returns `404` otherwise. Vekil calls GitHub with the Copilot provider's GitHub credential; clients authenticate to Vekil like any other route and never receive that credential. `GET` returns `405` because the server sends no unsolicited messages. Requests that carry an `Origin` header, which browsers always send, are rejected with `403` so web pages cannot spend the user's search.
 
-- `tools/list` offers `web_search` only while GitHub's server offers it to that credential; plan or organization policy can withhold it.
+- `tools/list` offers `web_search` only while GitHub's server offers it to that credential; plan or organization policy can withhold it. Vekil remembers a positive answer for up to 10 minutes per GitHub credential, so the tool can stay listed that long after GitHub stops offering it; calls still go to GitHub, and a failed call makes the next `tools/list` ask again.
 - `tools/call` forwards only the `query` argument and returns GitHub's result unchanged: a search agent's Bing-grounded answer with cited sources, not page text. Upstream failures become tool results with `isError: true`; any other tool name is rejected.
 
 GitHub does not document this tool, so treat it as best-effort. Calls are not counted in traffic dashboard totals. `vekil launch claude` registers this endpoint automatically; see [Agent launchers](agent-launchers.md#claude-code).

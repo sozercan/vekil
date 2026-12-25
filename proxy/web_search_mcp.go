@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sozercan/vekil/auth"
 	"github.com/sozercan/vekil/logger"
 )
 
@@ -23,6 +24,7 @@ const (
 	webSearchMCPRequestBodyLimit      = 64 << 10
 	webSearchMCPUpstreamBodyLimit     = 4 << 20
 	webSearchMCPUpstreamTimeout       = 2 * time.Minute
+	webSearchMCPOfferTTL              = 10 * time.Minute
 
 	jsonRPCInvalidRequest = -32600
 	jsonRPCMethodNotFound = -32601
@@ -38,6 +40,11 @@ var webSearchMCPProtocolVersions = map[string]bool{
 }
 
 var webSearchMCPTool = json.RawMessage(`{"name":"web_search","title":"Web search","description":"Search the web with GitHub Copilot's web search. Ask one focused, self-contained natural-language question per call; a search agent queries Bing and answers with cited sources. The answer is the agent's summary, not page text: fetch the cited URLs when exact details matter.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"A clear, self-contained question for the search agent."}},"required":["query"]},"annotations":{"readOnlyHint":true,"openWorldHint":true}}`)
+
+type webSearchOffer struct {
+	source [32]byte
+	expiry time.Time
+}
 
 type mcpMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -165,7 +172,15 @@ func writeMCPJSON(w http.ResponseWriter, status int, message mcpMessage) {
 func (h *ProxyHandler) webSearchUpstreamAvailable(ctx context.Context) (bool, error) {
 	ctx, cancel := h.webSearchMCPContext(ctx)
 	defer cancel()
-	session, err := h.openWebSearchUpstream(ctx)
+	credential, err := h.webSearchCredential(ctx)
+	if err != nil {
+		return false, err
+	}
+	now := h.models.nowTime()
+	if offer := h.webSearchOffered.Load(); offer != nil && offer.source == credential.SourceFingerprint && now.Before(offer.expiry) {
+		return true, nil
+	}
+	session, err := h.openWebSearchUpstream(ctx, credential.Token)
 	if err != nil {
 		return false, err
 	}
@@ -183,16 +198,26 @@ func (h *ProxyHandler) webSearchUpstreamAvailable(ctx context.Context) (bool, er
 	}
 	for _, tool := range listed.Tools {
 		if tool.Name == webSearchMCPToolName {
+			h.webSearchOffered.Store(&webSearchOffer{source: credential.SourceFingerprint, expiry: now.Add(webSearchMCPOfferTTL)})
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func (h *ProxyHandler) callWebSearchUpstream(ctx context.Context, query string) (json.RawMessage, error) {
+func (h *ProxyHandler) callWebSearchUpstream(ctx context.Context, query string) (_ json.RawMessage, err error) {
+	defer func() {
+		if err != nil {
+			h.webSearchOffered.Store(nil)
+		}
+	}()
 	ctx, cancel := h.webSearchMCPContext(ctx)
 	defer cancel()
-	session, err := h.openWebSearchUpstream(ctx)
+	credential, err := h.webSearchCredential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	session, err := h.openWebSearchUpstream(ctx, credential.Token)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +255,15 @@ type webSearchUpstreamSession struct {
 	nextID          int
 }
 
-func (h *ProxyHandler) openWebSearchUpstream(ctx context.Context) (*webSearchUpstreamSession, error) {
-	token, err := h.auth.GetTokenNonInteractive(ctx)
+func (h *ProxyHandler) webSearchCredential(ctx context.Context) (auth.Credential, error) {
+	credential, err := h.auth.GetCredentialNonInteractive(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("get GitHub credential: %w", err)
+		return auth.Credential{}, fmt.Errorf("get GitHub credential: %w", err)
 	}
+	return credential, nil
+}
+
+func (h *ProxyHandler) openWebSearchUpstream(ctx context.Context, token string) (*webSearchUpstreamSession, error) {
 	session := &webSearchUpstreamSession{h: h, url: strings.TrimRight(h.copilotURL, "/") + "/mcp/", token: token}
 	raw, err := session.call(ctx, "initialize", map[string]any{
 		"protocolVersion": webSearchMCPLatestProtocolVersion,
