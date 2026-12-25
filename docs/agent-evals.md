@@ -32,8 +32,8 @@ changed.
 Transcripts and `results.jsonl` go to `~/.local/state/vekil-agent-evals/<name>`.
 Transcripts contain whatever `--home` contains, so keep them out of the repository.
 
-Set `EVAL_SCRATCH_DIR` to keep the bulky throwaway copies on another disk. Scores
-and transcripts stay in the state folder. Set `EVAL_SLOT_DIR` to a folder of
+Set `EVAL_SCRATCH_DIR` to keep the bulky throwaway copies on another disk, in a
+subfolder that only you can open. Scores and transcripts stay in the state folder. Set `EVAL_SLOT_DIR` to a folder of
 `slot*.lock` files to make Go builds and tests inside the sandboxes take turns
 with other jobs on the machine.
 

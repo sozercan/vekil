@@ -52,12 +52,25 @@ GIT_IDENTITY = {
 
 SLOTS = Path(os.environ["EVAL_SLOT_DIR"]).resolve() if os.environ.get("EVAL_SLOT_DIR") else None
 
-SCRATCH = Path(os.environ["EVAL_SCRATCH_DIR"]).resolve() if os.environ.get("EVAL_SCRATCH_DIR") else None
+SCRATCH = Path(os.environ["EVAL_SCRATCH_DIR"]).resolve() / "vekil-agent-evals" if os.environ.get("EVAL_SCRATCH_DIR") else None
 
 
 def results_root():
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     return base.resolve() / "vekil-agent-evals"
+
+
+def make_private(folder):
+    """Create a folder only this user can open, or tighten an existing one. Everything below it is then out of reach for others."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    found = folder.lstat()
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+        raise SystemExit(f"{folder} must be a folder that you own")
+    folder.chmod(0o700)
 
 
 def run(cmd, cwd=None, env=None, check=True, **kwargs):
@@ -176,6 +189,8 @@ def remove_bulky(run_dir, names=sandbox.BULKY):
                 remove(path)
             except (OSError, RuntimeError) as error:
                 failures.append(error)
+        if len(paths) == 2 and paths[0].parent.exists() and not any(paths[0].parent.iterdir()):
+            paths[0].parent.rmdir()
     if failures:
         raise failures[0]
 
@@ -595,7 +610,7 @@ def command_run(args):
         sys.exit(f"--home must be self-contained; replace these links with copies: {', '.join(map(str, escaping))}")
     cases = load_cases(args.cases, args.split)
     for folder in filter(None, (results_root(), SCRATCH)):
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        make_private(folder)
     batch = results_root() / args.name
     batch.mkdir(mode=0o700, exist_ok=True)
     remove(batch / "tree")

@@ -445,6 +445,29 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(run.outside_links(HERE / "env/home"), [])
 
 
+class PrivateFolderTest(unittest.TestCase):
+    def test_shared_scratch_is_not_readable_by_others(self):
+        shared = Path(self.enterContext(tempfile.TemporaryDirectory())) / "shared"
+        shared.mkdir()
+        shared.chmod(0o755)
+        self.addCleanup(os.umask, os.umask(0o022))
+        scratch = shared / "vekil-agent-evals"
+        run.make_private(scratch)
+        self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
+        scratch.chmod(0o755)
+        run.make_private(scratch)
+        self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
+
+    def test_folder_that_belongs_to_someone_else_is_refused(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "real").mkdir()
+        (base / "link").symlink_to(base / "real")
+        with self.assertRaisesRegex(SystemExit, "you own"):
+            run.make_private(base / "link")
+        with unittest.mock.patch.object(os, "getuid", return_value=os.getuid() + 1), self.assertRaisesRegex(SystemExit, "you own"):
+            run.make_private(base / "real")
+
+
 class MountTest(unittest.TestCase):
     def test_every_writable_mount_is_deleted_with_the_trial(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -778,6 +801,10 @@ class BatchTest(unittest.TestCase):
         self.assertIn("api.example.com:443", rows["explain-pr"]["refused_hosts"])
         self.assertIn("[redacted-token].example.com:443", rows["explain-pr"]["refused_hosts"])
         self.assertEqual(subprocess.run(["grep", "-rq", token, batch, base / "scratch"]).returncode, 1)
+        private = base / "scratch/vekil-agent-evals"
+        self.assertEqual([path.name for path in (base / "scratch").iterdir()], ["vekil-agent-evals"])
+        self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+        self.assertFalse([path for path in private.glob("t/*")])
         for name in ("guard-advice-only.1", "explain-pr.1"):
             left = {path.name for path in (batch / name).iterdir()}
             self.assertFalse(left & set(run.sandbox.BULKY), left)
