@@ -32,7 +32,7 @@ scripts/tests/live-policy-routing-smoke-test.sh omitted  # repeat without tier e
 scripts/tests/live-policy-routing-responses-effort-smoke-test.sh  # deterministic Responses low/high routing gate
 ```
 
-`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. Pass `--workers` or `--chunk-size` to the script to tune it.
+`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. `make test` gives each proxy process two scheduler threads, which costs less CPU than one per core at the same wall time; `GOMAXPROCS` overrides it, and `make test-race` keeps the Go default so the race detector sees full parallelism. Pass `--workers` or `--chunk-size` to the script to tune it.
 
 `cmd/compaction-lab` starts an in-process proxy and fake `/responses` upstream, then exercises the compact-response shape, opaque compaction replay, remote compaction v2 trigger handling, and websocket `response.processed` control frames. It is intended as a quick deterministic check for compaction regressions before running live Copilot smoke tests.
 
