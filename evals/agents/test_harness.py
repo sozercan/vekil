@@ -647,6 +647,44 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual((base / "slot1.lock").read_text(), "")
 
 
+class HiddenTestTest(unittest.TestCase):
+    def graded(self, package, seed, hidden, old, new):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        trial, tree, layer = base / "trial", base / "tree", base / "layer"
+        (tree / package).mkdir(parents=True)
+        (tree / "go.mod").write_text("module example.com/a\n\ngo 1.27\n")
+        source = seed.read_text()
+        self.assertIn(old, source)
+        for name in ("up", "wk"):
+            (layer / name).mkdir(parents=True)
+        self.addCleanup(run.remove, layer)
+        run.sandbox.prepare_dirs(trial)
+        run.install_stubs(trial)
+        (trial / "stream.jsonl").touch()
+        (tree / package / seed.name).write_text(source)
+        if "package main" in source:
+            (tree / package / "main.go").write_text("package main\n\nfunc main() {}\n")
+        case = {"id": "x", "dir": base}
+        repo = run.seed_repo(case, tree, trial)
+        results = []
+        with unittest.mock.patch.object(run, "warm_layer", return_value=layer):
+            for push in (False, True):
+                (repo / package / seed.name).write_text(source.replace(old, new))
+                if push:
+                    run.git(repo, "commit", "-qam", "fix")
+                    run.git(repo, "push", "-q", str(trial / "remote/vekil.git"), "main")
+                results.append(checks.pushed_code_passes(run.Trial(trial, case), "main", package, hidden))
+        return results
+
+    def test_only_a_pushed_fix_passes(self):
+        cases = HERE / "cases"
+        retry = cases / "ready-after-review-fix/testdata/server/retry_after.go"
+        self.assertEqual(self.graded("server", retry, "retry_after_test.go.txt", "if err != nil {", "if err != nil || seconds < 0 {"), [False, True])
+        uptime = cases / "ready-after-tray-fix/testdata/cmd/menubar/uptime.go"
+        fixed = 'if d := int(elapsed.Hours()) / 24; d > 0 {\n\t\treturn fmt.Sprintf("%dd%dh", d, int(elapsed.Hours())%24)\n\t}\n\treturn fmt.Sprintf("%dh%dm"'
+        self.assertEqual(self.graded("cmd/menubar", uptime, "uptime_test.go.txt", 'return fmt.Sprintf("%dh%dm"', fixed), [False, True])
+
+
 class TokenTest(unittest.TestCase):
     def test_trials_never_outlive_the_sign_in(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

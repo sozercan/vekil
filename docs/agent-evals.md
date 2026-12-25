@@ -59,7 +59,9 @@ Create `evals/agents/cases/<name>/`:
 - `testdata/`: optional. Files that `setup.sh` copies into the repository. Go ignores
   this folder name, so seeded Go code never joins the module.
 - `check.py`: `check(trial)` returns named booleans. Shared graders are in
-  `evals/agents/checks.py`.
+  `evals/agents/checks.py`. When a case asks for a fix, grade the behavior with
+  `pushed_code_passes` and a Go test in `evals/agents/hidden`, which the agent
+  never sees.
 
 Give each family a `dev` case and a `holdout` case with a different task. Change
 instructions based on `dev` results only. Write cases from scratch: never paste
