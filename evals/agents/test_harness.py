@@ -197,6 +197,21 @@ class TrialStateTest(unittest.TestCase):
         self.assertEqual(dense.read_bytes().count(b"[redacted-token]"), 3)
         self.assertEqual(secret.scrub(self.dir / "tmp"), 0)
 
+    def test_scrub_finds_tokens_at_every_kind_of_boundary(self):
+        secret = run.sandbox.Secret("dummy-token-" + "r" * 40)
+        self.addCleanup(secret.close)
+        chunk, path = run.sandbox.SCAN_CHUNK, self.dir / "tmp/file"
+        for leading in (0, 1, 4096, chunk - 4096, chunk):
+            for start in (0, 4096, chunk - 51, chunk - 20, chunk - 1, chunk, 2 * chunk - 20, 3 * chunk - 100):
+                with self.subTest(leading=leading, start=start):
+                    with open(path, "wb") as handle:
+                        handle.write(b"a" * min(leading, start))
+                        handle.seek(start)
+                        handle.write(secret.value)
+                        handle.truncate(4 * chunk)
+                    self.assertEqual(secret.scrub(self.dir / "tmp"), 1)
+                    self.assertNotIn(secret.value, path.read_bytes())
+
     def test_planted_log_link_is_ignored(self):
         (self.dir / "log/gh.jsonl").symlink_to("/dev/zero")
         self.assertEqual(run.Trial(self.dir, self.trial.case).gh, [])

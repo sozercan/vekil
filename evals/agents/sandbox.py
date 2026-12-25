@@ -214,15 +214,16 @@ class Secret:
                 raise
             end = os.lseek(descriptor, position, os.SEEK_HOLE)
             while position < end:
-                chunk = os.pread(descriptor, SCAN_CHUNK, position)
+                chunk = os.pread(descriptor, min(SCAN_CHUNK, end - position), position)
                 if not chunk:
                     return found
                 at = chunk.find(self.value)
                 while at >= 0:
                     os.pwrite(descriptor, mask, position + at)
                     found, at = True, chunk.find(self.value, at + len(mask))
-                step = len(chunk) - overlap
-                position += step if step > 0 and position + len(chunk) < end else len(chunk)
+                position += len(chunk)
+                if position < end and len(chunk) > overlap:
+                    position -= overlap
 
 
 def shell(script, secret_fd=None):
