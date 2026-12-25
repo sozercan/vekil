@@ -259,6 +259,23 @@ jobs:
             new.unlink()
             self.assertEqual(lint('--base', 'HEAD^').returncode, 0)
 
+    def test_missing_dependencies_are_installed_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scripts = Path(directory, 'scripts')
+            scripts.mkdir()
+            linter = scripts / 'comment-lint.py'
+            linter.write_bytes(LINTER.read_bytes())
+            (scripts / 'comment-lint-requirements.txt').touch()
+
+            def run():
+                return subprocess.run([sys.executable, '-S', linter], capture_output=True, text=True)
+
+            first, second = run(), run()
+            self.assertIn('installing pinned dependencies', first.stderr)
+            self.assertNotIn('installing pinned dependencies', second.stderr)
+            self.assertIn("No module named 'pygments'", second.stderr)
+            self.assertNotEqual(second.returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

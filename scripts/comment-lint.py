@@ -10,10 +10,31 @@ import re
 import subprocess
 import sys
 
-from pygments.lexers import get_lexer_by_name
-from pygments.token import Comment, String, Text
-import yaml
-from yaml.nodes import MappingNode, ScalarNode, SequenceNode
+ROOT = Path(__file__).resolve().parent.parent
+VENV = ROOT / '.build/comment-lint'
+
+
+def rerun_in_venv():
+    python = VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    requirements = ROOT / 'scripts/comment-lint-requirements.txt'
+    installed = VENV / 'requirements.txt'
+    if not (installed.exists() and installed.read_bytes() == requirements.read_bytes()):
+        print(f'comment-lint: installing pinned dependencies in {VENV}', file=sys.stderr)
+        subprocess.run([sys.executable, '-m', 'venv', VENV], check=True)
+        subprocess.run([python, '-m', 'pip', 'install', '-q', '--disable-pip-version-check', '-r', requirements], check=True)
+        installed.write_bytes(requirements.read_bytes())
+    sys.exit(subprocess.run([python, __file__, *sys.argv[1:]]).returncode)
+
+
+try:
+    from pygments.lexers import get_lexer_by_name
+    from pygments.token import Comment, String, Text
+    import yaml
+    from yaml.nodes import MappingNode, ScalarNode, SequenceNode
+except ModuleNotFoundError:
+    if __name__ != '__main__' or Path(sys.prefix).resolve() == VENV.resolve():
+        raise
+    rerun_in_venv()
 
 
 LEXERS = {

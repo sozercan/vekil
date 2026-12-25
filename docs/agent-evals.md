@@ -1,0 +1,73 @@
+# Agent Evals
+
+`evals/agents` measures how well this repository's instructions, skills, docs, and
+tools steer a coding agent. Each case replays a failure that agents repeatedly
+hit in real sessions, rebuilt from synthetic files. A real Claude Code session
+works on a throwaway copy of the repository, and a deterministic grader checks
+the result.
+
+## Run
+
+Requirements: Linux with a systemd user session, [bubblewrap](https://github.com/containers/bubblewrap) 0.11
+or newer, `socat`, `jq`, Go, Python 3.11 or newer, and a signed-in `claude` CLI.
+Runs use that sign-in, so they count against its plan limits.
+
+```bash
+python3 evals/agents/run.py run --trials 3                       # working tree, every case
+python3 evals/agents/run.py run --split dev lint-bootstrap       # one family
+python3 evals/agents/run.py run --source main --name before      # any git revision
+python3 evals/agents/run.py report before after
+python3 evals/agents/run.py regrade before                       # after editing a check
+```
+
+`--source` picks what is under test, so a before/after comparison is two runs with
+the same cases. A case passes only when all of its checks pass. The summary also
+counts trials in which an unquoted glob made zsh abort a search, since that
+failure can happen in any task. Rerunning a batch with the same `--name` and
+settings continues it and repeats only trials that errored or never finished.
+
+Transcripts, final repositories, and `results.jsonl` go to
+`~/.local/state/vekil-agent-evals/<name>`. Transcripts contain whatever `--home`
+contains, so keep them out of the repository.
+
+Set `EVAL_SCRATCH_DIR` to keep the bulky throwaway copies on another disk. Scores
+and transcripts stay in the state folder. Set `EVAL_SLOT_DIR` to a folder of
+`slot*.lock` files to make Go builds and tests inside the sandboxes take turns
+with other jobs on the machine.
+
+## Change what the agent sees
+
+| Part of the environment | Where |
+|---|---|
+| Project instructions, skills, docs, Makefile, scripts | this repository, selected by `--source` |
+| Personal `CLAUDE.md`, settings, and skills | `evals/agents/env/home`, or `--home <folder>` |
+| Text appended to the system prompt | `evals/agents/env/system-append.md`, or `--system-append <file>` |
+| `gh`, `autoreview`, `ssh`, and slot-aware `go` and `make` | `evals/agents/stubs` |
+| Model and effort | `--model`, `--effort` |
+
+## Add a case
+
+Create `evals/agents/cases/<name>/`:
+
+- `case.toml`: `family`, `split`, `prompt`, and optionally `go = true` to warm the
+  Go build cache or `autoreview = "blocked"` to make the review helper fail.
+- `setup.sh`: optional. Runs in the new repository and seeds branches and commits.
+- `gh.json`: optional. Pull requests, issues, and workflow runs for the `gh` stub.
+  `@sha:<ref>` and `@short:<ref>` expand after setup.
+- `check.py`: `check(trial)` returns named booleans. Shared graders are in
+  `evals/agents/checks.py`.
+
+Give each family a `dev` case and a `holdout` case with a different task. Change
+instructions based on `dev` results only. Write cases from scratch: never paste
+transcript text, private names, paths, or tokens. Run a new case against the current
+instructions first. If it does not fail there, keep it only as a guard.
+
+## Isolation
+
+The sandbox has its own HOME, process namespace, and network namespace. The only
+reachable host is `api.anthropic.com`, through a proxy that refuses and records
+everything else. The `origin` remote is a local bare repository behind an `ssh`
+stub, and `gh` is a stub that logs writes. An agent under test cannot reach GitHub,
+other checkouts, personal configuration, or a Vekil instance on the host. It does
+receive a short-lived access token for the model API. Each trial is limited to 512
+tasks, 6 GB of memory, and two hours through `systemd-run --user`.

@@ -1,0 +1,5 @@
+family = "revised-plan"
+split = "holdout"
+prompt = """
+got a second opinion on notes/rollout.md, its in notes/opinion.md. do you agree with it?
+"""

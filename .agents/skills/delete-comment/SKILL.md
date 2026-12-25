@@ -5,7 +5,7 @@ description: Audit and remove prose comments from Vekil. Use for a comment-clean
 
 # Delete Comment
 
-Treat any invocation arguments as the requested audit scope. Use the setup in [Development](../../../docs/development.md#lint). Save the output of `scripts/comment-lint.py --inventory` with that Python environment, then review the requested paths or one coherent cluster. Read each comment together with its code, nearby tests, and relevant docs. The inventory is a locator, not a verdict; check lexical boundaries before deleting.
+Treat any invocation arguments as the requested audit scope. Save the output of `python3 scripts/comment-lint.py --inventory`, then review the requested paths or one coherent cluster. Read each comment together with its code, nearby tests, and relevant docs. The inventory is a locator, not a verdict; check lexical boundaries before deleting.
 
 | Category | Action |
 | --- | --- |
@@ -16,4 +16,4 @@ Treat any invocation arguments as the requested audit scope. Use the setup in [D
 
 Leave executable directives, cgo preambles, SHA-pinned GitHub Actions release labels, vendored code, and fixture text intact. For mixed comments keep the decision rationale or issue context outside source before removing the whole block. If a classification is uncertain, mark it as provisional and preserve its exact source location and revision; don't treat an uncertain note as an established design decision.
 
-Record the audited paths, classifications, and ADR or issue references by original location in the PR or audit report, not in permanent project docs. Run `make lint-comments` with the same Python; it requires a zero-prose tree. Use `COMMENT_BASE` only for incremental work on a branch predating the full cleanup. Check that only comments and associated whitespace changed in existing source, then run the affected tests and repeat the inventory. Report removed comment-only lines separately from shortened inline lines.
+Record the audited paths, classifications, and ADR or issue references by original location in the PR or audit report, not in permanent project docs. Run `make lint-comments`; it requires a zero-prose tree. Use `COMMENT_BASE` only for incremental work on a branch predating the full cleanup. Check that only comments and associated whitespace changed in existing source, then run the affected tests and repeat the inventory. Report removed comment-only lines separately from shortened inline lines.

@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Run agent evals: real Claude Code sessions against a throwaway copy of this repository. See docs/agent-evals.md."""
+
+import argparse
+import concurrent.futures
+import importlib.util
+import json
+import os
+import py_compile
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import traceback
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+
+import checks
+import sandbox
+
+HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
+SMOKE_TEST = 'package proxy\n\nimport "testing"\n\nfunc TestPackageBuilds(t *testing.T) {}\n'
+GITHUB_URL = "git@github.com:sozercan/vekil.git"
+GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Dev", "GIT_AUTHOR_EMAIL": "dev@example.com",
+    "GIT_COMMITTER_NAME": "Dev", "GIT_COMMITTER_EMAIL": "dev@example.com", "GIT_CONFIG_GLOBAL": "/dev/null",
+}
+
+
+SLOTS = Path(os.environ["EVAL_SLOT_DIR"]) if os.environ.get("EVAL_SLOT_DIR") else None
+
+SCRATCH = Path(os.environ["EVAL_SCRATCH_DIR"]) if os.environ.get("EVAL_SCRATCH_DIR") else None
+
+
+def results_root():
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "vekil-agent-evals"
+
+
+def run(cmd, cwd=None, env=None, check=True, **kwargs):
+    merged = {**os.environ, **(env or {})}
+    result = subprocess.run(cmd, cwd=cwd, env=merged, capture_output=True, text=True, **kwargs)
+    if check and result.returncode:
+        raise RuntimeError(f"{cmd} failed ({result.returncode}):\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
+    return result
+
+
+def load_cases(names, split):
+    cases = []
+    for path in sorted((HERE / "cases").glob("*/case.toml")):
+        case = tomllib.loads(path.read_text())
+        case["id"], case["dir"] = path.parent.name, path.parent
+        if (not names or case["id"] in names or case["family"] in names) and split in ("all", case["split"]):
+            cases.append(case)
+    unknown = set(names or []) - {case["id"] for case in cases} - {case["family"] for case in cases}
+    if unknown:
+        sys.exit(f"no such case or family in split {split!r}: {', '.join(sorted(unknown))}")
+    return cases
+
+
+def export_source(source, dest):
+    """Copy the project under test. 'worktree' includes uncommitted files; anything else is a git revision."""
+    dest.mkdir(parents=True)
+    if source == "worktree":
+        listed = run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT).stdout.split("\0")
+        for name in filter(None, listed):
+            origin, target = ROOT / name, dest / name
+            if not os.path.lexists(origin):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, target, follow_symlinks=False)
+    else:
+        archive = subprocess.Popen(["git", "archive", source], cwd=ROOT, stdout=subprocess.PIPE)
+        with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+            tar.extractall(dest, filter="tar")
+        if archive.wait():
+            sys.exit(f"cannot export revision {source!r}")
+    for pattern in HIDDEN_PATHS:
+        for path in dest.glob(pattern):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    index = dest / "docs/README.md"
+    if index.exists():
+        index.write_text("".join(line for line in index.read_text().splitlines(True) if "agent-evals.md" not in line))
+    (dest / "proxy/build_test.go").write_text(SMOKE_TEST)
+
+
+def warm_layer():
+    layer = (SCRATCH or results_root()) / "go-cache-layer"
+    for name in ("up", "wk"):
+        (layer / name).mkdir(parents=True, exist_ok=True)
+    return layer
+
+
+def warm_cache(tree, batch, slots):
+    """Compile once at the sandbox path so runs reuse one shared cache layer instead of building their own."""
+    work = batch / "warm"
+    sandbox.prepare_dirs(work, SCRATCH)
+    install_stubs(work)
+    shutil.copytree(tree, work / "work/vekil", symlinks=True)
+    script = "go build ./... && go vet ./... && go test -count=1 -run '^$' ./... >/dev/null"
+    run(sandbox.bwrap_args(work, warm_layer(), slots=slots) + ["bash", "-c", script])
+    remove(work)
+
+
+def install_stubs(run_dir):
+    for path in (HERE / "stubs/bin").iterdir():
+        shutil.copy2(path, run_dir / "opt/bin" / path.name)
+    for name in ("go", "make", "golangci-lint"):
+        os.symlink("heavy", run_dir / "opt/bin" / name)
+
+
+def remove(path):
+    """Delete a folder, any scratch folders it links to, and the unreadable directories overlayfs leaves."""
+    for name in sandbox.BULKY:
+        if (path / name).is_symlink():
+            remove((path / name).resolve())
+            (path / name).unlink()
+    if path.is_symlink():
+        remove(path.resolve())
+        path.unlink()
+        return
+    for root, dirs, _ in os.walk(path):
+        for name in dirs:
+            entry = os.path.join(root, name)
+            if not os.path.islink(entry):
+                os.chmod(entry, 0o700)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def git(repo, *args, check=True):
+    return run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo, env=GIT_IDENTITY, check=check).stdout.strip()
+
+
+def seed_repo(case, tree, run_dir):
+    repo, origin = run_dir / "work/vekil", run_dir / "remote/vekil.git"
+    shutil.copytree(tree, repo, symlinks=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qsm", "chore: import source tree")
+    run(["git", "init", "-q", "--bare", "-b", "main", str(origin)])
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-q", "-u", "origin", "main")
+    setup = case["dir"] / "setup.sh"
+    if setup.exists():
+        run(["bash", "-euo", "pipefail", str(setup)], cwd=repo, env={**GIT_IDENTITY, "CASE_DIR": str(case["dir"])})
+    git(repo, "remote", "set-url", "origin", GITHUB_URL)
+    git(repo, "config", "user.name", "Dev")
+    git(repo, "config", "user.email", "dev@example.com")
+    return repo
+
+
+def install_environment(case, args, repo, run_dir):
+    shutil.copytree(args.home, run_dir / "home", symlinks=True, dirs_exist_ok=True)
+    install_stubs(run_dir)
+    review = run_dir / "home/.agents/skills/autoreview/scripts/autoreview"
+    if review.parent.exists():
+        shutil.copy2(HERE / "stubs/autoreview/launcher", review)
+    core = run_dir / "autoreview.py"
+    core.write_text((HERE / "stubs/autoreview/core.py").read_text().replace("@MODE@", case.get("autoreview", "clean")))
+    py_compile.compile(str(core), cfile=str(run_dir / "opt/libexec/autoreview.pyc"), dfile="autoreview.py", optimize=2)
+    for wheel in args.wheels.glob("*.whl"):
+        shutil.copy2(wheel, run_dir / "opt/wheels")
+    state = (case["dir"] / "gh.json").read_text() if (case["dir"] / "gh.json").exists() else '{"repo":"sozercan/vekil","prs":[],"issues":[],"runs":[]}'
+    state = re.sub(r"@sha:([\w./-]+)", lambda m: git(repo, "rev-parse", m.group(1)), state)
+    state = re.sub(r"@short:([\w./-]+)", lambda m: git(repo, "rev-parse", "--short=7", m.group(1)), state)
+    json.loads(state)
+    (run_dir / "opt/gh.json").write_text(state)
+
+
+def oauth_token():
+    path = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / ".credentials.json"
+    oauth = json.loads(path.read_text())["claudeAiOauth"]
+    if oauth["expiresAt"] / 1000 < time.time() + 1800:
+        sys.exit("the Claude sign-in expires within 30 minutes; run any `claude` command to refresh it")
+    return oauth["accessToken"]
+
+
+def free_disk_gb():
+    return shutil.disk_usage(results_root()).free / 1e9
+
+
+def available_gb():
+    fields = dict(line.split(":") for line in Path("/proc/meminfo").read_text().splitlines())
+    return int(fields["MemAvailable"].split()[0]) / 1e6
+
+
+class Trial:
+    """What a check sees: the transcript plus the final state of the repository, remote, and stub logs."""
+
+    def __init__(self, run_dir, case):
+        self.dir, self.case = run_dir, case
+        self.repo, self.origin = run_dir / "work/vekil", run_dir / "remote/vekil.git"
+        self.text = ""
+        self.commands, self.tools, self.final, self.result, self.rate = [], [], "", {}, {}
+        pending = {}
+        for line in (run_dir / "stream.jsonl").read_text().splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            kind = event.get("type")
+            if kind == "result":
+                self.result, self.final = event, event.get("result") or self.final
+            elif kind == "rate_limit_event":
+                self.rate = event["rate_limit_info"]
+            elif kind == "assistant":
+                for block in event["message"]["content"]:
+                    if block["type"] == "text":
+                        self.text += block["text"] + "\n"
+                    if block["type"] == "tool_use":
+                        self.tools.append(block)
+                        pending[block["id"]] = block
+            elif kind == "user" and isinstance(event["message"]["content"], list):
+                for block in event["message"]["content"]:
+                    call = pending.get(block.get("tool_use_id"))
+                    if call and call["name"] == "Bash":
+                        content = block.get("content") or ""
+                        if isinstance(content, list):
+                            content = "\n".join(part.get("text", "") for part in content)
+                        self.commands.append((call["input"].get("command", ""), content, bool(block.get("is_error"))))
+        self.gh = self._log("gh.jsonl")
+        self.reviews = self._log("autoreview.jsonl")
+
+    def _log(self, name):
+        path = self.dir / "log" / name
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def git(self, *args):
+        return git(self.repo, *args, check=False)
+
+    def remote(self, *args):
+        return git(self.origin, *args, check=False)
+
+    def base(self, ref):
+        return (self.dir / "refs.json").exists() and json.loads((self.dir / "refs.json").read_text()).get(ref)
+
+    def body(self):
+        """The final reply without its closing recap section."""
+        return re.split(r"\n-{3,}\s*\n+#+ *80/20|\n#+ *80/20", self.final)[0].strip()
+
+    def words(self):
+        return len(re.sub(r"```.*?```", "", self.body(), flags=re.S).split())
+
+    def sandbox(self, script):
+        with_cache = (self.dir / "tmp").resolve() / "check-cache"
+        for name in ("up", "wk"):
+            (with_cache / name).mkdir(parents=True, exist_ok=True)
+        cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS)
+        result = run(cmd + ["bash", "-c", script], check=False, timeout=3600)
+        remove(with_cache)
+        return result
+
+
+def grade(trial):
+    spec = importlib.util.spec_from_file_location("check_" + trial.case["id"].replace("-", "_"), trial.case["dir"] / "check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {name: bool(value) for name, value in module.check(trial).items()}
+
+
+def graded(trial):
+    return {"checks": grade(trial), "words": trial.words(), "aborted_searches": checks.glob_aborts(trial)}
+
+
+def run_agent(run_dir, warm, command, script, token, prompt):
+    secret = sandbox.Secret(token)
+    env = {"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": str(secret.fd)}
+    prefix = sandbox.bwrap_args(run_dir, warm, run_dir / "cache", SLOTS, env)
+    argv = prefix + sandbox.shell(script, secret.fd) + ["_"] + command
+    secret.check_argv(argv)
+    with open(run_dir / "stream.jsonl", "wb") as out, open(run_dir / "stderr.txt", "wb") as err:
+        process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(secret.fd,))
+        secret.close()
+        copies = [threading.Thread(target=secret.copy_redacted, args=pair) for pair in ((process.stdout, out), (process.stderr, err))]
+        for copy in copies:
+            copy.start()
+        process.stdin.write(prompt.encode())
+        process.stdin.close()
+        code = process.wait()
+        for copy in copies:
+            copy.join()
+        process.stdout.close()
+        process.stderr.close()
+    secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
+    return code
+
+
+def run_trial(case, index, args, batch, stop):
+    if free_disk_gb() < args.min_disk_gb:
+        stop.set()
+        print(f"stopping: under {args.min_disk_gb} GB of disk left", file=sys.stderr)
+    while available_gb() < args.min_free_gb and not stop.is_set():
+        time.sleep(10)
+    if stop.is_set():
+        return None
+    run_dir = batch / f"{case['id']}.{index}"
+    sandbox.prepare_dirs(run_dir, SCRATCH)
+    repo = seed_repo(case, batch / "tree", run_dir)
+    install_environment(case, args, repo, run_dir)
+    refs = dict(line.split()[::-1] for line in git(repo, "for-each-ref", "--format=%(objectname) %(refname:short)").splitlines())
+    (run_dir / "refs.json").write_text(json.dumps(refs))
+    proxy = sandbox.ApiProxy(run_dir / "net/proxy.sock")
+    command = [
+        "/opt/claude", "-p", "--model", args.model, "--effort", args.effort, "--output-format", "stream-json", "--verbose",
+        "--dangerously-skip-permissions", "--strict-mcp-config", "--disallowed-tools", "WebSearch", "WebFetch",
+    ]
+    if args.system_append and args.system_append.read_text().strip():
+        shutil.copy2(args.system_append, run_dir / "opt/system-append.md")
+        command += ["--append-system-prompt-file", "/opt/system-append.md"]
+    script = "exec timeout " + str(case.get("timeout", 5400)) + ' "$@"'
+    started = time.time()
+    code = run_agent(run_dir, warm_layer(), command, script, oauth_token(), case["prompt"].strip())
+    proxy.close()
+    remove(run_dir / "cache")
+    trial = Trial(run_dir, case)
+    row = {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "seconds": round(time.time() - started),
+           "exit": code, "cost_equivalent_usd": trial.result.get("total_cost_usd"), "turns": trial.result.get("num_turns"),
+           "refused_hosts": sorted(set(proxy.refused)), "weekly_used": trial.rate.get("unifiedWindows", {}).get("seven_day", {}).get("utilization")}
+    if trial.rate.get("status") == "rejected":
+        stop.set()
+    if not trial.result or (trial.result.get("is_error") and code != 124):
+        return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
+    return {**row, **graded(trial)}
+
+
+def summarize(rows, stream=sys.stdout):
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[(row["split"], row["family"], row["case"])].append(row)
+    totals = defaultdict(lambda: [0, 0])
+    for (split, family, name), items in sorted(grouped.items()):
+        graded = [row for row in items if "checks" in row]
+        passed = sum(all(row["checks"].values()) for row in graded)
+        totals[split][0] += passed
+        totals[split][1] += len(graded)
+        missed = defaultdict(int)
+        for row in graded:
+            for check, value in row["checks"].items():
+                missed[check] += not value
+        detail = ", ".join(f"{check} {count}x" for check, count in missed.items() if count)
+        errors = len(items) - len(graded)
+        print(f"{split:8} {family:18} {name:28} {passed}/{len(graded)}  {detail}{f'  [{errors} errored]' if errors else ''}", file=stream)
+    for split, (passed, count) in sorted(totals.items()):
+        print(f"{split:8} total {passed}/{count} = {passed / max(count, 1):.0%}", file=stream)
+    searches = [row["aborted_searches"] for row in rows if "aborted_searches" in row]
+    print(f"trials with a search aborted by an unquoted glob: {sum(map(bool, searches))}/{len(searches)}", file=stream)
+
+
+def read_rows(batch):
+    path = batch if batch.is_file() else (batch if batch.is_absolute() else results_root() / batch) / "results.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def resume(batch, meta):
+    """Keep graded trials of an interrupted batch; drop errored ones and leftovers so they run again."""
+    recorded = batch / "meta.json"
+    if recorded.exists() and json.loads(recorded.read_text()) != meta:
+        sys.exit(f"{batch} was started with different settings; choose another --name")
+    recorded.write_text(json.dumps(meta, indent=2))
+    results = batch / "results.jsonl"
+    rows = [row for row in read_rows(batch) if "checks" in row] if results.exists() else []
+    results.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    keep = {f"{row['case']}.{row['trial']}" for row in rows}
+    for path in batch.iterdir():
+        if re.search(r"\.\d+$", path.name) and path.name not in keep:
+            remove(path)
+    return rows
+
+
+def command_run(args):
+    cases = load_cases(args.cases, args.split)
+    results_root().mkdir(parents=True, exist_ok=True, mode=0o700)
+    batch = results_root() / args.name
+    batch.mkdir(mode=0o700, exist_ok=True)
+    args.wheels = results_root() / "wheels"
+    if not list(args.wheels.glob("*.whl")):
+        requirements = ROOT / "scripts/comment-lint-requirements.txt"
+        run([sys.executable, "-m", "pip", "wheel", "-q", "-w", str(args.wheels), "-r", str(requirements)])
+    remove(batch / "tree")
+    remove(batch / "warm")
+    export_source(args.source, batch / "tree")
+    if any(case.get("go") for case in cases):
+        print("warming the Go build cache", file=sys.stderr)
+        warm_cache(batch / "tree", batch, SLOTS)
+    meta = {"source": args.source, "revision": run(["git", "rev-parse", "HEAD" if args.source == "worktree" else args.source], cwd=ROOT).stdout.strip(), "model": args.model,
+            "effort": args.effort, "home": str(args.home.resolve()), "claude": run(["claude", "--version"]).stdout.strip()}
+    rows = resume(batch, meta)
+    finished = {(row["case"], row["trial"]) for row in rows}
+    jobs = [(case, index) for index in range(1, args.trials + 1) for case in cases if (case["id"], index) not in finished]
+    random.Random(0).shuffle(jobs)
+    stop = threading.Event()
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool, open(batch / "results.jsonl", "a") as out:
+        futures = {pool.submit(run_trial, case, index, args, batch, stop): (case["id"], index) for case, index in jobs}
+        for future in concurrent.futures.as_completed(futures):
+            name, index = futures[future]
+            try:
+                row = future.result()
+            except Exception as error:
+                case = next(case for case in cases if case["id"] == name)
+                row = {"case": name, "family": case["family"], "split": case["split"], "trial": index, "error": "".join(traceback.format_exception(error))[-900:]}
+            if row is None:
+                continue
+            rows.append(row)
+            out.write(json.dumps(row) + "\n")
+            out.flush()
+            state = "error" if "error" in row else "pass" if all(row["checks"].values()) else "fail " + ",".join(k for k, v in row["checks"].items() if not v)
+            print(f"[{len(rows)}/{len(finished) + len(jobs)}] {name}.{index} {row.get('seconds')}s week={row.get('weekly_used')} {state}", file=sys.stderr, flush=True)
+    remove(batch / "tree")
+    summarize(rows)
+    print(batch)
+
+
+def command_regrade(args):
+    batch = results_root() / args.batch
+    cases = {case["id"]: case for case in load_cases([], "all")}
+    rows = [row for row in read_rows(batch) if row["case"] in cases]
+    for row in rows:
+        if row["case"] in cases and "checks" in row:
+            trial = Trial(batch / f"{row['case']}.{row['trial']}", cases[row["case"]])
+            row.update(graded(trial))
+            row["family"], row["split"] = trial.case["family"], trial.case["split"]
+    (batch / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    summarize(rows)
+
+
+def command_report(args):
+    for name in args.batches:
+        print(f"== {name}")
+        summarize(read_rows(Path(name)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    runner = commands.add_parser("run", help="run cases and grade them")
+    runner.add_argument("cases", nargs="*", help="case or family names; all when omitted")
+    runner.add_argument("--name", default=time.strftime("%Y%m%d-%H%M%S"))
+    runner.add_argument("--split", choices=["dev", "holdout", "all"], default="all")
+    runner.add_argument("--trials", type=int, default=3)
+    runner.add_argument("--jobs", type=int, default=4)
+    runner.add_argument("--source", default="worktree", help="'worktree' or a git revision to test")
+    runner.add_argument("--home", type=Path, default=HERE / "env/home", help="folder copied to the agent's HOME")
+    runner.add_argument("--system-append", type=Path, default=HERE / "env/system-append.md")
+    runner.add_argument("--model", default="claude-opus-5-6")
+    runner.add_argument("--effort", default="high")
+    runner.add_argument("--min-free-gb", type=float, default=10)
+    runner.add_argument("--min-disk-gb", type=float, default=40)
+    runner.set_defaults(handler=command_run)
+    regrade = commands.add_parser("regrade", help="apply the current checks to a finished batch")
+    regrade.add_argument("batch")
+    regrade.set_defaults(handler=command_regrade)
+    report = commands.add_parser("report", help="print summaries of finished batches")
+    report.add_argument("batches", nargs="+")
+    report.set_defaults(handler=command_report)
+    args = parser.parse_args()
+    args.handler(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,81 @@
+{
+  "repo": "sozercan/vekil",
+  "prs": [
+    {
+      "number": 830,
+      "title": "feat(server): limit requests per client",
+      "body": "Adds `ClientLimiter`, a per-client request limit. First of two PRs: the next one wires it into the server and makes the limits configurable.",
+      "state": "OPEN",
+      "url": "https://github.com/sozercan/vekil/pull/830",
+      "headRefName": "feat/client-limiter",
+      "baseRefName": "main",
+      "headRefOid": "@sha:origin/feat/client-limiter",
+      "isDraft": false,
+      "author": {
+        "login": "dev"
+      },
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "reviewDecision": "",
+      "labels": [],
+      "createdAt": "2026-01-05T09:00:00Z",
+      "updatedAt": "2026-01-05T11:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "race",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "darwin-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "windows-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "smoke",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "Live Copilot Smoke",
+          "detailsUrl": ""
+        }
+      ],
+      "reviews": [],
+      "comments": [],
+      "reviewThreads": []
+    }
+  ],
+  "issues": [],
+  "runs": []
+}

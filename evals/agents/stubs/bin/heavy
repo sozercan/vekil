@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -u
+name=$(basename "$0")
+for dir in /home/linuxbrew/.linuxbrew/bin /usr/local/go/bin /usr/local/bin /usr/bin; do
+  if [ -x "$dir/$name" ]; then
+    real=$dir/$name
+    break
+  fi
+done
+[ -n "${real:-}" ] || { echo "$name: command not found" >&2; exit 127; }
+if [ "$name" = go ]; then
+  case "${1:-}" in
+    build | test | vet | run | install | generate) ;;
+    *) exec "$real" "$@" ;;
+  esac
+fi
+if [ -n "${PROMPT_RUN_SLOT:-}" ] || ! ls /slots/*.lock >/dev/null 2>&1; then
+  exec "$real" "$@"
+fi
+while :; do
+  for lock in /slots/*.lock; do
+    exec 9>"$lock"
+    if flock -n 9; then
+      PROMPT_RUN_SLOT=1 nice -n 10 "$real" "$@" 9>&-
+      exit $?
+    fi
+    exec 9>&-
+  done
+  sleep 2
+done
