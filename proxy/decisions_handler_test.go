@@ -75,6 +75,7 @@ func newDecisionsTestHandler(t *testing.T, upstream *decisionsTestUpstream, opts
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.retryBaseDelay = time.Millisecond
 	t.Cleanup(h.BeginShutdown)
 	return h
 }
@@ -335,6 +336,7 @@ func TestDecisionsHonorsAllowedModels(t *testing.T) {
 }
 
 func TestDecisionsFailsClosedWithoutCatalog(t *testing.T) {
+	t.Parallel()
 	upstream := &decisionsTestUpstream{response: `{}`, noCatalog: true}
 	h := newDecisionsTestHandler(t, upstream)
 	rec := httptest.NewRecorder()

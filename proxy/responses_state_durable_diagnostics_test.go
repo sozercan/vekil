@@ -98,6 +98,7 @@ func TestDurableStateDiagnosticsOrdering(t *testing.T) {
 }
 
 func TestDurableResponsesStateDiagnostics(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"json", "stream", "compact", "websocket"} {
 		for _, tc := range responsesStateDiagnosticCases() {
 			t.Run(surface+"/"+tc.name, func(t *testing.T) {
@@ -140,6 +141,7 @@ func TestDurableResponsesStateDiagnostics(t *testing.T) {
 }
 
 func TestDurableResponsesStateDiagnosticsHeadersAndStorage(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"responses", "compact", "memory", "websocket"} {
 		for _, storageFailure := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/storage=%t", surface, storageFailure), func(t *testing.T) {
@@ -201,6 +203,7 @@ func TestDurableResponsesStateDiagnosticsHeadersAndStorage(t *testing.T) {
 }
 
 func TestDurableResponsesStateDiagnosticsPinnedWebSocket(t *testing.T) {
+	t.Parallel()
 	for _, conflicting := range []bool{false, true} {
 		for _, reverse := range []bool{false, true} {
 			t.Run(fmt.Sprintf("conflict=%t/reverse=%t", conflicting, reverse), func(t *testing.T) {

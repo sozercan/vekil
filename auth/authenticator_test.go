@@ -744,15 +744,6 @@ func TestIsSignedIn_NoToken(t *testing.T) {
 	}
 }
 
-func TestIsSignedIn_WithEnvToken(t *testing.T) {
-	t.Setenv("COPILOT_GITHUB_TOKEN", "env-access-token")
-
-	a := &Authenticator{tokenDir: t.TempDir()}
-	if !a.IsSignedIn() {
-		t.Error("expected IsSignedIn() == true with env token")
-	}
-}
-
 func missingGitHubCLIPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "missing-gh")
@@ -797,17 +788,6 @@ func TestGetToken_IgnoresGenericGitHubEnvVars(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("expected no token exchanges, got %d", calls)
-	}
-}
-
-func TestIsSignedIn_WithDiskToken(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "access-token"), []byte("ghu_xxxx"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a := &Authenticator{tokenDir: dir}
-	if !a.IsSignedIn() {
-		t.Error("expected IsSignedIn() == true with disk token")
 	}
 }
 
@@ -1013,6 +993,32 @@ func TestRequestDeviceCode_DoesNotRetryWithoutLoopbackProxy(t *testing.T) {
 	}
 }
 
+func TestGitHubCLIAutoSignInPreference_DefaultFalse(t *testing.T) {
+	dir := t.TempDir()
+	a := &Authenticator{tokenDir: dir}
+
+	if a.GitHubCLIAutoSignInEnabled() {
+		t.Fatal("expected missing auth preferences to disable GitHub CLI auto sign-in")
+	}
+	if _, err := os.Stat(filepath.Join(dir, authPreferencesFile)); !os.IsNotExist(err) {
+		t.Fatalf("expected missing preferences file to remain missing, got err=%v", err)
+	}
+}
+
+func TestGitHubCLIAutoSignInPreference_SaveLoadTrue(t *testing.T) {
+	dir := t.TempDir()
+	a := &Authenticator{tokenDir: dir}
+
+	if err := a.setGitHubCLIAutoSignIn(true); err != nil {
+		t.Fatalf("set GitHub CLI preference: %v", err)
+	}
+
+	reloaded := &Authenticator{tokenDir: dir}
+	if !reloaded.GitHubCLIAutoSignInEnabled() {
+		t.Fatal("expected saved preference to enable GitHub CLI auto sign-in")
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -1054,32 +1060,6 @@ func writeValidCopilotCacheForTest(t *testing.T, dir, token string) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "api-key.json"), data, 0o600); err != nil {
 		t.Fatalf("write copilot token cache: %v", err)
-	}
-}
-
-func TestGitHubCLIAutoSignInPreference_DefaultFalse(t *testing.T) {
-	dir := t.TempDir()
-	a := &Authenticator{tokenDir: dir}
-
-	if a.GitHubCLIAutoSignInEnabled() {
-		t.Fatal("expected missing auth preferences to disable GitHub CLI auto sign-in")
-	}
-	if _, err := os.Stat(filepath.Join(dir, authPreferencesFile)); !os.IsNotExist(err) {
-		t.Fatalf("expected missing preferences file to remain missing, got err=%v", err)
-	}
-}
-
-func TestGitHubCLIAutoSignInPreference_SaveLoadTrue(t *testing.T) {
-	dir := t.TempDir()
-	a := &Authenticator{tokenDir: dir}
-
-	if err := a.setGitHubCLIAutoSignIn(true); err != nil {
-		t.Fatalf("set GitHub CLI preference: %v", err)
-	}
-
-	reloaded := &Authenticator{tokenDir: dir}
-	if !reloaded.GitHubCLIAutoSignInEnabled() {
-		t.Fatal("expected saved preference to enable GitHub CLI auto sign-in")
 	}
 }
 

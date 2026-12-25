@@ -97,6 +97,7 @@ func TestPolicyAdmissionNonBlockingProfileAndGlobalCaps(t *testing.T) {
 }
 
 func TestPolicyAdmissionConcurrentNeverExceedsCaps(t *testing.T) {
+	t.Parallel()
 	admission := newPolicyAdmission(3, 2)
 	otherProfile := admission.forProfile(2)
 	var activeGlobal atomic.Int32

@@ -39,6 +39,7 @@ func passthroughTestRequest(ctx context.Context, h *ProxyHandler, payload string
 const passthroughStreamingRequest = `{"model":"public-model","stream":true,"input":"fixture"}`
 
 func TestResponsesStreamPassthroughOpaque429(t *testing.T) {
+	t.Parallel()
 	const canary = "opaque-fixture-marker"
 	const date = "Fri, 31 Dec 2094 23:59:59 GMT"
 	for _, timing := range []struct {
@@ -95,6 +96,7 @@ func TestResponsesStreamPassthroughOpaque429(t *testing.T) {
 }
 
 func TestResponsesStreamPassthroughRejectionBoundary(t *testing.T) {
+	t.Parallel()
 	const failed = "event: response.failed\ndata: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"quota"},"usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15}}}` + "\n\n"
 	const created = "event: response.created\ndata: " + `{"type":"response.created","response":{"id":"resp-fixture"}}` + "\n\n"
 	const delta = "event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","delta":"visible output"}` + "\n\n"
@@ -151,6 +153,7 @@ func TestResponsesStreamPassthroughRejectionBoundary(t *testing.T) {
 }
 
 func TestResponsesStreamPassthroughQueuedCancellation(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"cancel", "deadline"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())

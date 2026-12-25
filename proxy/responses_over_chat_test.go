@@ -89,6 +89,7 @@ func newROCHandler(t *testing.T, upstreamURL string, opts ...Option) *ProxyHandl
 	if err != nil {
 		t.Fatalf("NewProxyHandler() error = %v", err)
 	}
+	h.retryBaseDelay = time.Millisecond
 	t.Cleanup(h.BeginShutdown)
 	return h
 }
@@ -594,6 +595,7 @@ func TestResponsesOverChatPrematureEndFailsHonestly(t *testing.T) {
 }
 
 func TestResponsesOverChatUpstreamStreamErrorAndStatus(t *testing.T) {
+	t.Parallel()
 	upstream := newROCUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		writeROCChunk(t, w, `{"choices":[{"index":0,"delta":{"role":"assistant","content":"a"}}]}`)
@@ -1399,17 +1401,20 @@ func TestResponsesOverChatClientCancelRecords499(t *testing.T) {
 	})
 
 	t.Run("non-stream", func(t *testing.T) {
-		started := make(chan struct{})
-		upstream := newROCUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			writeROCChunk(t, w, `{"choices":[{"index":0,"delta":{"role":"assistant","content":"first"}}]}`)
-			close(started)
-			select {
-			case <-r.Context().Done():
-			case <-time.After(10 * time.Second):
-			}
+		readBlocked := make(chan struct{})
+		upstream := newROCUpstream(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("chat request bypassed the blocking body")
 		})
 		h := newROCHandler(t, upstream.server.URL)
+		baseTransport := h.client.Transport
+		h.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != providerEndpointChatCompletions {
+				return baseTransport.RoundTrip(req)
+			}
+			body := newSingleChunkTerminalThenCancelBody(req.Context(), `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"first"}}]}`+"\n\n")
+			body.blocked = readBlocked
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: req}, nil
+		})
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gemini-test","input":"hi"}`)).WithContext(ctx)
@@ -1419,8 +1424,11 @@ func TestResponsesOverChatClientCancelRecords499(t *testing.T) {
 			defer close(done)
 			h.HandleResponses(recorder, request)
 		}()
-		<-started
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-readBlocked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler never blocked on the upstream body")
+		}
 		cancel()
 		select {
 		case <-done:

@@ -81,6 +81,7 @@ func TestReasoningCarrierRejectsGarbageWithoutErroring(t *testing.T) {
 }
 
 func TestReasoningCarrierBoundsDecompression(t *testing.T) {
+	t.Parallel()
 	carrierOfDecodedSize := func(t *testing.T, delta int) string {
 		t.Helper()
 		overhead := len(`{"items":[{"type":"reasoning","encrypted_content":""}]}`)
@@ -342,6 +343,7 @@ func TestNonCarrierBlocksOmitThinkingOnTheWire(t *testing.T) {
 }
 
 func TestCarrierBudgetSpendsOnTheTurnsThatSurviveTheTrim(t *testing.T) {
+	t.Parallel()
 	route := responsesChatReplayRoute{ProviderID: "provider-a", PublicModel: "gpt-public"}
 	message := func(index int) models.AnthropicMessage {
 		id := "call_vekil_budget" + string(rune('a'+index))
@@ -449,6 +451,7 @@ func mustDecodeCarrier(t *testing.T, signature string) carriedReplay {
 }
 
 func TestCarrierExhaustingTheBudgetSaysSoEvenWhenItIsLast(t *testing.T) {
+	t.Parallel()
 	route := responsesChatReplayRoute{ProviderID: "provider-a", PublicModel: "gpt-public"}
 	message := func(index int) models.AnthropicMessage {
 		id := "call_vekil_exhaust" + string(rune('a'+index))

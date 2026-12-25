@@ -13,6 +13,7 @@ import (
 )
 
 func TestDurableRepeatedFinalHeaders(t *testing.T) {
+	t.Parallel()
 	const token = "repeated-turn-fixture"
 	for _, values := range [][]string{{token}, {token, token}, {"", token}, {token, ""}, {token + ", " + token}} {
 		for _, surface := range []string{"responses", "chat", "websocket", "websocket-trigger", "websocket-progress", "websocket-override"} {

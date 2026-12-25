@@ -741,6 +741,7 @@ func TestExplicitRouteAzureProbeLateThrottleDelaysLaterRequest(t *testing.T) {
 }
 
 func TestExplicitRouteAzureProbeWaitsForResponseCleanup(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name          string
 		stream        bool
@@ -759,9 +760,10 @@ func TestExplicitRouteAzureProbeWaitsForResponseCleanup(t *testing.T) {
 				releaseRead := func() { readOnce.Do(func() { close(readRelease) }) }
 				releaseClose := func() { closeOnce.Do(func() { close(closeRelease) }) }
 				t.Cleanup(func() { releaseRead(); releaseClose() })
+				abortBeforeSecondRead := scenario.stream && !scenario.headerFailure
 				if blockClose {
 					releaseRead()
-				} else {
+				} else if !abortBeforeSecondRead {
 					releaseClose()
 				}
 				payload := `{"error":{"code":"rate_limit_exceeded"}}`
@@ -815,12 +817,16 @@ func TestExplicitRouteAzureProbeWaitsForResponseCleanup(t *testing.T) {
 					return done
 				}
 				first := execute()
-				waiting := body.readBlocked
-				if blockClose {
-					waiting = body.closeStarted
+				var readBlocked, closeStarted <-chan struct{}
+				if !blockClose {
+					readBlocked = body.readBlocked
+				}
+				if blockClose || abortBeforeSecondRead {
+					closeStarted = body.closeStarted
 				}
 				select {
-				case <-waiting:
+				case <-readBlocked:
+				case <-closeStarted:
 				case <-time.After(3 * time.Second):
 					t.Fatal("probe never entered blocked cleanup")
 				}

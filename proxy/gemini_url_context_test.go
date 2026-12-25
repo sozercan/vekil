@@ -25,6 +25,7 @@ func allowLoopbackOnly(addr netip.Addr) bool {
 }
 
 func TestGeminiURLContextURLs(t *testing.T) {
+	t.Parallel()
 	text := func(role, value string) models.GeminiContent {
 		return models.GeminiContent{Role: role, Parts: []models.GeminiPart{{Text: stringPtr(value)}}}
 	}

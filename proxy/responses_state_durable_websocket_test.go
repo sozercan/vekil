@@ -78,6 +78,7 @@ func startDurableWebSocketChild(t *testing.T, config DurableStateBindingsConfig,
 }
 
 func TestDurableResponsesWebSocketCrashReconnect(t *testing.T) {
+	t.Parallel()
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%t", native), func(t *testing.T) {
 			var calls, connections atomic.Int32

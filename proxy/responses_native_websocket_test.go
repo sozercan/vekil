@@ -515,6 +515,7 @@ func TestResponsesNativeWebSocketCredentialBinding(t *testing.T) {
 }
 
 func TestResponsesNativeWebSocketOversizedTurnsUseHTTP(t *testing.T) {
+	t.Parallel()
 	inputItems := func(count int, text string) []any {
 		items := make([]any, count)
 		for i := range items {

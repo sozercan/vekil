@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sozercan/vekil/logger"
@@ -93,24 +94,26 @@ func (o *reliabilityToolOptimizer) wait(ctx context.Context) error {
 }
 
 func TestToolOptimizerTurnUsesOneStageDeadlineAcrossSixItems(t *testing.T) {
-	optimizer := &reliabilityToolOptimizer{delay: 40 * time.Millisecond}
-	handler := &ProxyHandler{toolOptimizers: reliabilityOutputManager(optimizer, 90)}
-	body := reliabilityResponsesTurnBody(t, 6)
+	synctest.Test(t, func(t *testing.T) {
+		optimizer := &reliabilityToolOptimizer{delay: 40 * time.Millisecond}
+		handler := &ProxyHandler{toolOptimizers: reliabilityOutputManager(optimizer, 90)}
+		body := reliabilityResponsesTurnBody(t, 6)
 
-	started := time.Now()
-	rewritten, changed := handler.maybeReduceResponsesToolOutputsInRequestBody(context.Background(), body, nil, "")
-	elapsed := time.Since(started)
+		started := time.Now()
+		rewritten, changed := handler.maybeReduceResponsesToolOutputsInRequestBody(context.Background(), body, nil, "")
+		elapsed := time.Since(started)
 
-	t.Logf("six 40ms stalls: elapsed=%v provider_calls=%d", elapsed, optimizer.calls.Load())
-	if changed != 0 || string(rewritten) != string(body) {
-		t.Fatalf("timed-out optimizer changed payload: count=%d body=%s", changed, rewritten)
-	}
-	if elapsed < 65*time.Millisecond || elapsed > 190*time.Millisecond {
-		t.Fatalf("six 40ms stalls completed in %v, want one roughly 90ms stage budget", elapsed)
-	}
-	if calls := optimizer.calls.Load(); calls < 2 || calls > 3 {
-		t.Fatalf("provider calls = %d, want only calls fitting in one stage budget", calls)
-	}
+		t.Logf("six 40ms stalls: elapsed=%v provider_calls=%d", elapsed, optimizer.calls.Load())
+		if changed != 0 || string(rewritten) != string(body) {
+			t.Fatalf("timed-out optimizer changed payload: count=%d body=%s", changed, rewritten)
+		}
+		if elapsed < 65*time.Millisecond || elapsed > 190*time.Millisecond {
+			t.Fatalf("six 40ms stalls completed in %v, want one roughly 90ms stage budget", elapsed)
+		}
+		if calls := optimizer.calls.Load(); calls < 2 || calls > 3 {
+			t.Fatalf("provider calls = %d, want only calls fitting in one stage budget", calls)
+		}
+	})
 }
 
 func TestToolOptimizerTurnStopsAtProviderCallLimit(t *testing.T) {
@@ -128,136 +131,142 @@ func TestToolOptimizerTurnStopsAtProviderCallLimit(t *testing.T) {
 }
 
 func TestToolOptimizerManagerBoundsConcurrentExternalCalls(t *testing.T) {
-	release := make(chan struct{})
-	optimizer := &reliabilityToolOptimizer{release: release}
-	manager := reliabilityOutputManager(optimizer, 2000)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		optimizer := &reliabilityToolOptimizer{release: release}
+		manager := reliabilityOutputManager(optimizer, 2000)
 
-	const callers = 64
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(callers)
-	for i := 0; i < callers; i++ {
-		go func(i int) {
-			defer wg.Done()
-			<-start
-			manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
-				CallID:  fmt.Sprintf("call-%d", i),
-				Command: "cat big.log",
-				Output:  "large output",
-			})
-		}(i)
-	}
-	close(start)
-	waitForAtomicAtLeast(t, &optimizer.active, testToolOptimizerExternalCallLimit, time.Second)
-	time.Sleep(50 * time.Millisecond)
-	peakBeforeRelease := optimizer.peak.Load()
-	close(release)
-	wg.Wait()
+		const callers = 64
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(callers)
+		for i := 0; i < callers; i++ {
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
+					CallID:  fmt.Sprintf("call-%d", i),
+					Command: "cat big.log",
+					Output:  "large output",
+				})
+			}(i)
+		}
+		close(start)
+		waitForAtomicAtLeast(t, &optimizer.active, testToolOptimizerExternalCallLimit, time.Second)
+		time.Sleep(50 * time.Millisecond)
+		peakBeforeRelease := optimizer.peak.Load()
+		close(release)
+		wg.Wait()
 
-	t.Logf("64 concurrent requests: peak external calls=%d", peakBeforeRelease)
-	if peakBeforeRelease > testToolOptimizerExternalCallLimit {
-		t.Fatalf("concurrent provider calls peaked at %d, want at most %d", peakBeforeRelease, testToolOptimizerExternalCallLimit)
-	}
-	if peak := optimizer.peak.Load(); peak > testToolOptimizerExternalCallLimit {
-		t.Fatalf("overall concurrent provider calls peaked at %d, want at most %d", peak, testToolOptimizerExternalCallLimit)
-	}
-	if calls := optimizer.calls.Load(); calls != callers {
-		t.Fatalf("provider calls = %d, want %d", calls, callers)
-	}
+		t.Logf("64 concurrent requests: peak external calls=%d", peakBeforeRelease)
+		if peakBeforeRelease > testToolOptimizerExternalCallLimit {
+			t.Fatalf("concurrent provider calls peaked at %d, want at most %d", peakBeforeRelease, testToolOptimizerExternalCallLimit)
+		}
+		if peak := optimizer.peak.Load(); peak > testToolOptimizerExternalCallLimit {
+			t.Fatalf("overall concurrent provider calls peaked at %d, want at most %d", peak, testToolOptimizerExternalCallLimit)
+		}
+		if calls := optimizer.calls.Load(); calls != callers {
+			t.Fatalf("provider calls = %d, want %d", calls, callers)
+		}
+	})
 }
 
 func TestToolOptimizerSemaphoreWithoutDeadlineFailsOpenWhenSaturated(t *testing.T) {
-	release := make(chan struct{})
-	optimizer := &reliabilityToolOptimizer{release: release}
-	manager := NewToolOptimizerManager(ToolOptimizersConfig{
-		Enabled: true,
-		OutputReduce: ToolOptimizerOutputConfig{
-			Enabled:       true,
-			TimeoutMS:     0,
-			MinInputBytes: 1,
-			timeoutMSSet:  true,
-		},
-	}, []stagedToolOptimizer{{optimizer: optimizer, outputReduce: true}})
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		optimizer := &reliabilityToolOptimizer{release: release}
+		manager := NewToolOptimizerManager(ToolOptimizersConfig{
+			Enabled: true,
+			OutputReduce: ToolOptimizerOutputConfig{
+				Enabled:       true,
+				TimeoutMS:     0,
+				MinInputBytes: 1,
+				timeoutMSSet:  true,
+			},
+		}, []stagedToolOptimizer{{optimizer: optimizer, outputReduce: true}})
 
-	var holders sync.WaitGroup
-	holders.Add(testToolOptimizerExternalCallLimit)
-	for i := 0; i < testToolOptimizerExternalCallLimit; i++ {
-		go func(i int) {
-			defer holders.Done()
-			manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
-				CallID:  fmt.Sprintf("no-deadline-holder-%d", i),
-				Command: "cat big.log",
-				Output:  "large output",
-			})
-		}(i)
-	}
-	waitForAtomicAtLeast(t, &optimizer.active, testToolOptimizerExternalCallLimit, time.Second)
+		var holders sync.WaitGroup
+		holders.Add(testToolOptimizerExternalCallLimit)
+		for i := 0; i < testToolOptimizerExternalCallLimit; i++ {
+			go func(i int) {
+				defer holders.Done()
+				manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
+					CallID:  fmt.Sprintf("no-deadline-holder-%d", i),
+					Command: "cat big.log",
+					Output:  "large output",
+				})
+			}(i)
+		}
+		waitForAtomicAtLeast(t, &optimizer.active, testToolOptimizerExternalCallLimit, time.Second)
 
-	started := time.Now()
-	result := manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
-		CallID:  "saturated-no-deadline",
-		Command: "cat big.log",
-		Output:  "large output",
+		started := time.Now()
+		result := manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
+			CallID:  "saturated-no-deadline",
+			Command: "cat big.log",
+			Output:  "large output",
+		})
+		elapsed := time.Since(started)
+		callsWhileSaturated := optimizer.calls.Load()
+
+		close(release)
+		holders.Wait()
+
+		if result.Changed {
+			t.Fatalf("saturated no-deadline call changed output: %+v", result)
+		}
+		if elapsed > 50*time.Millisecond {
+			t.Fatalf("saturated no-deadline call returned in %v, want immediate fail-open", elapsed)
+		}
+		if callsWhileSaturated != testToolOptimizerExternalCallLimit {
+			t.Fatalf("provider calls while saturated = %d, want %d holders only", callsWhileSaturated, testToolOptimizerExternalCallLimit)
+		}
 	})
-	elapsed := time.Since(started)
-	callsWhileSaturated := optimizer.calls.Load()
-
-	close(release)
-	holders.Wait()
-
-	if result.Changed {
-		t.Fatalf("saturated no-deadline call changed output: %+v", result)
-	}
-	if elapsed > 50*time.Millisecond {
-		t.Fatalf("saturated no-deadline call returned in %v, want immediate fail-open", elapsed)
-	}
-	if callsWhileSaturated != testToolOptimizerExternalCallLimit {
-		t.Fatalf("provider calls while saturated = %d, want %d holders only", callsWhileSaturated, testToolOptimizerExternalCallLimit)
-	}
 }
 
 func TestToolOptimizerSemaphoreWaitHonorsCancellation(t *testing.T) {
-	release := make(chan struct{})
-	optimizer := &reliabilityToolOptimizer{release: release}
-	manager := reliabilityOutputManager(optimizer, 2000)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		optimizer := &reliabilityToolOptimizer{release: release}
+		manager := reliabilityOutputManager(optimizer, 2000)
 
-	var holders sync.WaitGroup
-	holders.Add(testToolOptimizerExternalCallLimit)
-	for i := 0; i < testToolOptimizerExternalCallLimit; i++ {
-		go func(i int) {
-			defer holders.Done()
-			manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
-				CallID:  fmt.Sprintf("holder-%d", i),
-				Command: "cat big.log",
-				Output:  "large output",
-			})
-		}(i)
-	}
-	waitForAtomicAtLeast(t, &optimizer.active, testToolOptimizerExternalCallLimit, time.Second)
+		var holders sync.WaitGroup
+		holders.Add(testToolOptimizerExternalCallLimit)
+		for i := 0; i < testToolOptimizerExternalCallLimit; i++ {
+			go func(i int) {
+				defer holders.Done()
+				manager.ReduceOutput(context.Background(), ToolOutputReduceRequest{
+					CallID:  fmt.Sprintf("holder-%d", i),
+					Command: "cat big.log",
+					Output:  "large output",
+				})
+			}(i)
+		}
+		waitForAtomicAtLeast(t, &optimizer.active, testToolOptimizerExternalCallLimit, time.Second)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	result := manager.ReduceOutput(ctx, ToolOutputReduceRequest{
-		CallID:  "canceled-waiter",
-		Command: "cat big.log",
-		Output:  "large output",
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		result := manager.ReduceOutput(ctx, ToolOutputReduceRequest{
+			CallID:  "canceled-waiter",
+			Command: "cat big.log",
+			Output:  "large output",
+		})
+		elapsed := time.Since(started)
+		callsWhileSaturated := optimizer.calls.Load()
+
+		close(release)
+		holders.Wait()
+
+		if result.Changed {
+			t.Fatalf("canceled semaphore waiter changed output: %+v", result)
+		}
+		if elapsed < 25*time.Millisecond || elapsed > 200*time.Millisecond {
+			t.Fatalf("canceled semaphore wait returned in %v, want context-bounded wait", elapsed)
+		}
+		if callsWhileSaturated != testToolOptimizerExternalCallLimit {
+			t.Fatalf("provider calls while saturated = %d, want %d holders only", callsWhileSaturated, testToolOptimizerExternalCallLimit)
+		}
 	})
-	elapsed := time.Since(started)
-	callsWhileSaturated := optimizer.calls.Load()
-
-	close(release)
-	holders.Wait()
-
-	if result.Changed {
-		t.Fatalf("canceled semaphore waiter changed output: %+v", result)
-	}
-	if elapsed < 25*time.Millisecond || elapsed > 200*time.Millisecond {
-		t.Fatalf("canceled semaphore wait returned in %v, want context-bounded wait", elapsed)
-	}
-	if callsWhileSaturated != testToolOptimizerExternalCallLimit {
-		t.Fatalf("provider calls while saturated = %d, want %d holders only", callsWhileSaturated, testToolOptimizerExternalCallLimit)
-	}
 }
 
 type immediateTimeoutToolOptimizer struct {

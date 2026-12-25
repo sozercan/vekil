@@ -37,6 +37,7 @@ func invokeDurableErrorSurface(h *ProxyHandler, surface string, w http.ResponseW
 }
 
 func TestDurableResponsesFinalErrorFailoverOwnership(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"responses", "compact", "memory", "trigger", "trigger-stream"} {
 		for _, secondStatus := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
 			t.Run(fmt.Sprintf("%s/%d", surface, secondStatus), func(t *testing.T) {
@@ -244,6 +245,7 @@ func TestDurableResponsesErrorWriterKeepsSuccessSideEffectsSeparate(t *testing.T
 }
 
 func TestDurableResponsesTerminalErrorsBindBeforeExposure(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"responses", "compact", "memory", "trigger", "trigger-stream"} {
 		for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 			for _, mode := range []string{"state", "capacity", "io", "plain", "empty", "malformed", "non-object", "conflicting-headers"} {

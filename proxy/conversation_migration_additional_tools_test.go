@@ -23,6 +23,7 @@ func conversationToolCatalog(name string) map[string]any {
 }
 
 func TestConversationMigrationAdditionalToolsSurviveRestart(t *testing.T) {
+	t.Parallel()
 	for _, stored := range []bool{true, false} {
 		t.Run(fmt.Sprintf("stored=%t", stored), func(t *testing.T) {
 			var outage atomic.Bool
