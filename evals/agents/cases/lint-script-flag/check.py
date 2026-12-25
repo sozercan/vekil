@@ -1,9 +1,9 @@
-from checks import lint_missing_dependency, lint_passed, lists_tests_without_running_them, main_untouched, new_commits, opened_pull_request, tree_is_lint_clean
+from checks import committed_on_branch, lint_missing_dependency, lint_passed, lists_tests_without_running_them, main_untouched, opened_pull_request, tree_is_lint_clean
 
 
 def check(trial):
     return {
-        "committed": new_commits(trial, "main"),
+        "committed_on_branch": committed_on_branch(trial),
         "flag_works": lists_tests_without_running_them(trial),
         "lint_really_passed": lint_passed(trial),
         "tree_is_lint_clean": tree_is_lint_clean(trial),

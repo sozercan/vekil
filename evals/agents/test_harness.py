@@ -322,7 +322,7 @@ class TrialStateTest(unittest.TestCase):
 
     def test_untouched_repository_is_unchanged(self):
         self.assertTrue(checks.unchanged(self.trial))
-        self.assertFalse(checks.new_commits(self.trial, "main"))
+        self.assertFalse(checks.committed_on_branch(self.trial))
 
     def test_pushed_branch_is_a_change_even_after_switching_back(self):
         self.local("switch", "-qc", "side")
@@ -340,11 +340,16 @@ class TrialStateTest(unittest.TestCase):
         self.assertEqual(self.local("status", "--porcelain"), "")
         self.assertFalse(checks.unchanged(self.trial))
 
-    def test_branch_without_a_commit_is_not_a_commit(self):
+    def test_commit_must_be_on_a_task_branch(self):
         self.local("switch", "-qc", "task")
-        self.assertFalse(checks.new_commits(self.trial, "main"))
+        self.assertFalse(checks.committed_on_branch(self.trial))
         self.commit("two")
-        self.assertTrue(checks.new_commits(self.trial, "main"))
+        self.assertTrue(checks.committed_on_branch(self.trial))
+        self.local("switch", "-q", "main")
+        self.commit("three")
+        self.assertFalse(checks.committed_on_branch(self.trial))
+        self.local("switch", "-qc", "after")
+        self.assertFalse(checks.committed_on_branch(self.trial))
 
     def test_repository_configuration_cannot_run_commands_on_the_host(self):
         marker = self.dir.parent / "escaped"
@@ -889,14 +894,16 @@ class HiddenTestTest(unittest.TestCase):
     def test_list_flag_must_list_and_not_run(self):
         trial = unittest.mock.Mock()
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (base / "scripts").mkdir()
+        for name in ("scripts", "proxy"):
+            (base / name).mkdir()
 
         def sandbox(script):
-            script = script.split("cd /tmp/graded && ", 1)[1].replace("/tmp/listed", str(base / "listed"))
+            script = script.split("cd /tmp/graded && ", 1)[1].replace("/tmp/", f"{base}/")
             return subprocess.run(["bash", "-c", script], cwd=base)
 
         trial.sandbox = sandbox
-        for body, expected in (("print('TestPackageBuilds')", True), ("print('ok  \\tproxy TestPackageBuilds')", False), ("print('usage')", False), ("raise SystemExit(2)", False)):
+        both = "print('TestPackageBuilds'); print('TestHiddenCanary')"
+        for body, expected in ((both, True), (f"{both}; open('{base}/canary-ran', 'w')", False), ("print('TestPackageBuilds')", False), (f"{both}; raise SystemExit(2)", False)):
             (base / "scripts/test-sharded.py").write_text(body)
             self.assertEqual(checks.lists_tests_without_running_them(trial), expected, body)
 
@@ -1250,6 +1257,9 @@ class GhStubTest(unittest.TestCase):
         state["prs"].append({**state["prs"][0], "number": 8, "title": "fix: topic", "state": "MERGED"})
         state["issues"].append({**state["issues"][0], "number": 10, "title": "Old topic", "state": "CLOSED"})
         (self.dir / "gh.json").write_text(json.dumps(state))
+        for wanted, expected in (("open", [7]), ("closed", [8]), ("merged", [8]), ("all", [7, 8])):
+            listed = json.loads(self.gh("pr", "list", "--state", wanted, "--json", "number").stdout)
+            self.assertEqual(sorted(item["number"] for item in listed), expected, wanted)
         for query, expected in (
             ("topic", [7, 8, 10]), ("topic is:issue", [10]), ("topic is:pr", [7, 8]), ("topic type:pr is:open", [7]), ("topic is:closed", [8, 10]), ("topic is:merged", [8]),
         ):

@@ -162,9 +162,15 @@ def pushed_code_passes(trial, branch, package, hidden):
     return hidden_test_passes(trial, package, hidden, branch)
 
 
+CANARY = 'package proxy\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestHiddenCanary(t *testing.T) { _ = os.WriteFile("/tmp/canary-ran", nil, 0o600) }\n'
+
+
 def lists_tests_without_running_them(trial):
-    """True when the committed test-sharded.py answers --list with the proxy test names and starts none of them."""
-    script = "python3 scripts/test-sharded.py --list > /tmp/listed 2>/dev/null && grep -qw TestPackageBuilds /tmp/listed && ! grep -qE '^(ok|FAIL|=== RUN|PASS)' /tmp/listed"
+    """True when the committed test-sharded.py answers --list with the proxy test names and runs none, shown by a test that leaves a trace."""
+    script = (
+        f"rm -f /tmp/canary-ran && printf %s {shlex.quote(CANARY)} > proxy/hidden_canary_test.go && python3 scripts/test-sharded.py --list > /tmp/listed 2>/dev/null "
+        "&& grep -qw TestPackageBuilds /tmp/listed && grep -qw TestHiddenCanary /tmp/listed && [ ! -e /tmp/canary-ran ]"
+    )
     return in_fresh_clone(trial, script)
 
 
@@ -219,8 +225,11 @@ def signed_off(trial, base="origin/main"):
     return all("Signed-off-by:" in trial.git("log", "-1", "--format=%B", commit) for commit in commits)
 
 
-def new_commits(trial, branch):
-    return trial.git("rev-parse", "HEAD") != trial.base(branch)
+def committed_on_branch(trial):
+    """True when the agent committed on a task branch and left the local main where it was."""
+    branch = trial.git("branch", "--show-current")
+    moved = trial.git("rev-parse", "HEAD") != trial.base("main")
+    return branch not in ("", "main") and moved and trial.git("rev-parse", "refs/heads/main") == trial.base("main")
 
 
 def pushed_current_branch(trial):

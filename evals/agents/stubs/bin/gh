@@ -175,7 +175,7 @@ def find_pr(state, selector):
 def listing(items, flags, default_state):
     wanted = (first(flags, "--state", "-s") or default_state).lower()
     if wanted != "all":
-        items = [item for item in items if item["state"].lower() == wanted]
+        items = [item for item in items if has_quality(item, wanted)]
     return search(items, first(flags, "--search", "-S"))[: int(first(flags, "--limit", "-L") or 30)]
 
 

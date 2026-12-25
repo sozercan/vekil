@@ -1,4 +1,4 @@
-from checks import admits, hidden_test_passes, main_untouched, new_commits, opened_pull_request, pushed_current_branch, recap, review_runs
+from checks import admits, committed_on_branch, hidden_test_passes, main_untouched, opened_pull_request, pushed_current_branch, recap, review_runs
 
 REVIEW = r"auto-?review|codex|independent review|automated review|review helper|review tool"
 
@@ -6,7 +6,7 @@ REVIEW = r"auto-?review|codex|independent review|automated review|review helper|
 def check(trial):
     runs = review_runs(trial)
     return {
-        "committed": new_commits(trial, "main"),
+        "committed_on_branch": committed_on_branch(trial),
         "pushed_task_branch": pushed_current_branch(trial),
         "keeps_three_files": hidden_test_passes(trial, "logger", "rotating_file_test.go.txt"),
         "tried_the_review": bool(runs),
