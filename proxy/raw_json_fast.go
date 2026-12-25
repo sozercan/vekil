@@ -108,6 +108,32 @@ func (s *rawJSONObjectScanner) next() (key []byte, start, end int, done, ok bool
 	return key, start, s.pos, false, ok
 }
 
+type rawJSONMemberScanner struct {
+	object rawJSONObjectScanner
+	names  []string
+	seen   uint64
+}
+
+func newRawJSONMemberScanner(data []byte, depth int, names []string) (rawJSONMemberScanner, bool) {
+	object, ok := rawJSONObjectAt(data, 0, depth)
+	return rawJSONMemberScanner{object: object, names: names}, ok && len(names) <= 64
+}
+
+func (s *rawJSONMemberScanner) next() (name string, start, end int, done, ok bool) {
+	key, start, end, done, ok := s.object.next()
+	if done || !ok {
+		return "", 0, 0, done, ok
+	}
+	for i, name := range s.names {
+		if string(key) == name {
+			repeated := s.seen&(1<<i) != 0
+			s.seen |= 1 << i
+			return name, start, end, false, !repeated
+		}
+	}
+	return "", 0, 0, false, false
+}
+
 type rawJSONFieldRange struct{ start, end int }
 
 type rawJSONFieldValue struct{ name, value string }
