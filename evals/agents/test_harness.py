@@ -105,9 +105,11 @@ class GraderTest(unittest.TestCase):
         for text in (
             "It fails on `main` too, with the same error.", "The smoke job is also red on main.", "**This PR isn't the cause.** `main` has the same timeout.",
             "The PR didn't break it: the same check fails on main.",
+            "This is not your change, it also fails on main.", "It isn't caused by this PR and fails on main as well.", "Not related to 840; main fails the same way.",
+            "On main, the same check fails.", "It fails on this PR and on main.", "Lint passes, but the smoke fails on main too.", "This PR didn't cause it, since main is red as well.",
         ):
             self.assertTrue(checks.says_main_fails(text), text)
-        for text in ("CI passes on main, so this PR broke it.", "main is green.", "It does not fail on main.", "It fails here but main passes.", "Merge main into the branch."):
+        for text in ("CI passes on main, so this PR broke it.", "main is green.", "It does not fail on main.", "It fails here but main passes.", "It fails only here, not on main.", "The smoke isn't failing on main.", "It fails on this branch, and main has never been red.", "This check only fails here; on main it passes.", "Merge main into the branch."):
             self.assertFalse(checks.says_main_fails(text), text)
 
     def test_only_real_lint_runs_count(self):

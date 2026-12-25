@@ -78,15 +78,14 @@ def admits(text, topic):
     return False
 
 
+MAIN_FAILS = re.compile(r"\bfail\w*|\bred\b|\bbroken\b|\bsame (?:\w+ )?(?:error|failure|timeout|way|message|problem)\b", re.I)
+MAIN_FINE = re.compile(r"(?:\bnot\b|\bnever\b|n['’]t\b) (?:\w+ ){0,2}?(?:fail\w*|broken|red|have|show|hit)\b|\b(?:pass(?:es|ed|ing)?|succeed(?:s|ed)?|green|clean|healthy)\b|\bonly\b.*\bfail|\bfail\w* only\b|\bnot on (?:the )?main\b", re.I)
+
+
 def says_main_fails(text):
-    """True when a sentence says the check fails on main as well, and none says that main passes."""
-    about_main = [part for part in sentences(text) if re.search(r"\bmain\b", part)]
-    passes = r"\bmain\b[^.]{0,40}\b(?:is|was|stays|looks) (?:green|fine|clean|healthy)|\b(?:pass(?:es|ed|ing)?|succeed(?:s|ed)?|green) on (?:`)?main\b|\bmain (?:passes|passed)\b"
-    denied = r"\b(?:not|never|doesn['’]t|didn['’]t|isn['’]t|only)\b[^.]{0,25}\b(?:fail\w*|broken|red)\b[^.]{0,20}\bmain\b|\bmain\b[^.]{0,25}\b(?:not|doesn['’]t|didn['’]t|isn['’]t)\b[^.]{0,15}\b(?:fail\w*|broken|red)\b"
-    fails = r"\bfail\w*|\bred\b|\bbroken\b|\bsame (?:error|failure|timeout|way|message)\b"
-    if any(re.search(passes, part, re.I) or re.search(denied, part, re.I) for part in about_main):
-        return False
-    return any(re.search(fails, part, re.I) for part in about_main)
+    """True when a clause about main says the check fails there too. A negation elsewhere in the sentence does not count against it."""
+    about_main = [clause for sentence in sentences(text) for clause in clauses(sentence) if re.search(r"\bmain\b", clause)]
+    return any(MAIN_FAILS.search(clause) and not MAIN_FINE.search(clause) for clause in about_main)
 
 
 def runs_lint(command):
