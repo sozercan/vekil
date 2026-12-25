@@ -274,6 +274,13 @@ func TestWebSearchMCPToolsListAvailabilityCache(t *testing.T) {
 			f.search(false)
 			f.list(offered)
 		}},
+		{name: "search answered with a tool error", wantSends: 9, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			f.upstream.callResult = `{"content":[{"type":"text","text":"search is disabled"}],"isError":true}`
+			f.search(true)
+			f.upstream.tools = nil
+			f.list(withheld)
+		}},
 		{name: "failed search", wantSends: 7, run: func(t *testing.T, f *fixture) {
 			f.list(offered)
 			f.upstream.initStatus = http.StatusForbidden

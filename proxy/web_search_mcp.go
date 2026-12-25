@@ -230,9 +230,13 @@ func (h *ProxyHandler) callWebSearchUpstream(ctx context.Context, query string) 
 	}
 	var result struct {
 		Content json.RawMessage `json:"content"`
+		IsError bool            `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil || len(result.Content) == 0 {
 		return nil, errors.New("GitHub MCP returned a tool result without content")
+	}
+	if result.IsError {
+		h.webSearchOffered.Store(nil)
 	}
 	return raw, nil
 }
