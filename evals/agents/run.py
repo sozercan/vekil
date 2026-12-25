@@ -124,24 +124,36 @@ def install_stubs(run_dir):
 
 
 def remove(path):
-    """Delete a path without following any symlink, since agents can write below it. Raises if anything is left."""
+    """Delete a path without following any symlink, since agents can write below it. Raises if anything is left.
+
+    The system tools walk relative to open folders, so they also handle nesting beyond PATH_MAX or the open file limit.
+    """
     if path.is_symlink() or path.is_file():
         path.unlink()
     elif path.exists():
-        for _ in sandbox.walk_unlocked(path):
-            pass
-        shutil.rmtree(path)
+        for command in (["chmod", "-R", "u+rwx"], ["rm", "-rf"]):
+            subprocess.run([shutil.which(command[0], path="/usr/bin:/bin"), *command[1:], "--", path], capture_output=True)
+        if os.path.lexists(path):
+            raise RuntimeError(f"could not delete {path}, which may hold a credential")
 
 
 def remove_bulky(run_dir, names=sandbox.BULKY):
-    """Delete a trial's bulky folders, including the scratch folders that the runner linked."""
+    """Delete a trial's bulky folders, including the scratch folders that the runner linked. One failure never skips the rest."""
+    failures = []
     for name in names:
         link = run_dir / name
+        paths = [link]
         if link.is_symlink():
             target = Path(os.readlink(link))
             if SCRATCH and target == SCRATCH / run_dir.parent.name / run_dir.name / name:
-                remove(target)
-        remove(link)
+                paths = [target, link]
+        for path in paths:
+            try:
+                remove(path)
+            except (OSError, RuntimeError) as error:
+                failures.append(error)
+    if failures:
+        raise failures[0]
 
 
 def remove_trial(run_dir):
@@ -400,8 +412,7 @@ def run_trial(case, index, args, batch, stop):
     finally:
         proxy.close()
         if not (scrubbed and args.keep_repositories):
-            remove(run_dir / "log")
-            remove_bulky(run_dir)
+            remove_bulky(run_dir, (*sandbox.BULKY, "log"))
 
 
 def summarize(rows, stream=sys.stdout):

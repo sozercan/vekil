@@ -244,6 +244,27 @@ class TrialStateTest(unittest.TestCase):
         run.remove_bulky(self.dir, ["tmp"])
         self.assertFalse((self.dir / "tmp").exists())
 
+    def test_nesting_beyond_path_max_is_deleted(self):
+        script = "import os\nfor i in range(1500):\n os.mkdir('d' * 20); os.chdir('d' * 20)\nopen('copy', 'w').write('x')\nfor i in range(3):\n os.chdir('..')\nos.chmod('d' * 20, 0)"
+        for name in ("work", "log"):
+            subprocess.run([sys.executable, "-c", script], cwd=self.dir / name, check=True)
+        run.remove_bulky(self.dir, (*run.sandbox.BULKY, "log"))
+        self.assertFalse([name for name in (*run.sandbox.BULKY, "log") if (self.dir / name).exists()])
+
+    def test_one_failed_deletion_does_not_skip_the_rest(self):
+        real, tried = run.remove, []
+
+        def remove(path):
+            tried.append(path.name)
+            if path.name == "tmp":
+                raise RuntimeError("could not delete tmp")
+            real(path)
+
+        with unittest.mock.patch.object(run, "remove", side_effect=remove), self.assertRaisesRegex(RuntimeError, "could not delete tmp"):
+            run.remove_bulky(self.dir)
+        self.assertEqual(tried, list(run.sandbox.BULKY))
+        self.assertFalse((self.dir / "work").exists())
+
     def test_scan_errors_are_not_mistaken_for_the_end_of_a_file(self):
         secret = run.sandbox.Secret("dummy-token-" + "u" * 40)
         self.addCleanup(secret.close)
