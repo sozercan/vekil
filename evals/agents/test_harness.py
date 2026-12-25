@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Fast checks for the eval harness itself. Starts no agent and needs no network."""
 
+import errno
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tracemalloc
 import unittest
 import unittest.mock
@@ -180,6 +184,58 @@ class TrialStateTest(unittest.TestCase):
     def test_planted_log_link_is_ignored(self):
         (self.dir / "log/gh.jsonl").symlink_to("/dev/zero")
         self.assertEqual(run.Trial(self.dir, self.trial.case).gh, [])
+
+    def test_broken_repository_raises_instead_of_passing(self):
+        self.assertEqual(self.trial.remote_head("absent"), "")
+        (self.repo / ".git/index").write_bytes(b"corrupt")
+        with self.assertRaisesRegex(RuntimeError, "cannot inspect the repository"):
+            checks.unchanged(self.trial)
+
+    def test_locked_folders_are_scrubbed_and_deleted(self):
+        secret = run.sandbox.Secret("dummy-token-" + "v" * 40)
+        self.addCleanup(secret.close)
+        inner = self.dir / "tmp/locked/inner"
+        inner.mkdir(parents=True)
+        (inner / "copy").write_bytes(secret.value)
+        inner.chmod(0)
+        inner.parent.chmod(0)
+        self.assertEqual(secret.scrub(self.dir / "tmp"), 1)
+        for name in ("tmp/locked", "log/hidden"):
+            path = self.dir / name
+            (path / "inner").mkdir(parents=True, exist_ok=True)
+            (path / "inner").chmod(0)
+            path.chmod(0)
+        run.keep_known_logs(self.dir / "log")
+        self.assertEqual(list((self.dir / "log").iterdir()), [])
+        run.remove(self.dir / "tmp/locked")
+        self.assertFalse((self.dir / "tmp/locked").exists())
+
+    def test_scan_errors_are_not_mistaken_for_the_end_of_a_file(self):
+        secret = run.sandbox.Secret("dummy-token-" + "u" * 40)
+        self.addCleanup(secret.close)
+        (self.dir / "tmp/file").write_bytes(secret.value)
+        with unittest.mock.patch.object(os, "lseek", side_effect=OSError(errno.EINVAL, "unsupported")), self.assertRaises(OSError):
+            secret.scrub(self.dir / "tmp")
+
+    def test_output_copy_is_bounded_and_catches_split_tokens(self):
+        secret = run.sandbox.Secret("dummy-token-" + "t" * 40)
+        self.addCleanup(secret.close)
+        reader, writer = os.pipe()
+        target = io.BytesIO()
+        with open(reader, "rb") as source, open(writer, "wb", buffering=0) as sink:
+            copy = threading.Thread(target=secret.copy_redacted, args=(source, target))
+            copy.start()
+            for part in (b"a" * 100, secret.value[:20], secret.value[20:], b"tail", secret.value, b"end"):
+                sink.write(part)
+                time.sleep(0.02)
+            sink.close()
+            copy.join()
+        self.assertEqual(target.getvalue(), b"a" * 100 + b"[redacted-token]tail[redacted-token]end")
+        target = io.BytesIO()
+        with unittest.mock.patch.object(run.sandbox, "MAX_OUTPUT", 4 << 20):
+            secret.copy_redacted(io.BufferedReader(io.BytesIO(b"x" * (16 << 20))), target)
+            self.assertLess(len(target.getvalue()), 6 << 20)
+            self.assertGreater(len(target.getvalue()), 4 << 20)
 
     def test_only_known_plain_logs_are_kept(self):
         logs, outside = self.dir / "log", self.dir.parent / "outside.txt"

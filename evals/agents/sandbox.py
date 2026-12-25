@@ -1,5 +1,6 @@
 """Bubblewrap sandbox: throwaway HOME, no host sockets, and network limited to the model API."""
 
+import errno
 import os
 import re
 import select
@@ -16,6 +17,7 @@ PORT = 3128
 CREDENTIAL = re.compile(rb"sk-ant-[A-Za-z0-9]+-[A-Za-z0-9_-]{20,}")
 MAX_SECONDS = 7200
 SCAN_CHUNK = 1 << 20
+MAX_OUTPUT = 128 << 20
 INSPECT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
 BULKY = ("tmp", "home", "work", "remote", "cache")
 
@@ -129,6 +131,21 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None):
     return args + ["--chdir", REPO]
 
 
+def walk_unlocked(folder):
+    """os.walk that first makes each directory accessible and raises instead of skipping one it cannot list."""
+
+    def fail(error):
+        raise error
+
+    os.chmod(folder, 0o700)
+    for root, dirs, files in os.walk(folder, onerror=fail):
+        for name in dirs:
+            path = os.path.join(root, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+        yield root, dirs, files
+
+
 class Secret:
     """A token handed to the sandbox through a pipe, so it never appears in argv, the environment, or saved output."""
 
@@ -153,16 +170,26 @@ class Secret:
             raise RuntimeError("refusing to launch: the command line contains a credential")
 
     def copy_redacted(self, source, target):
-        """Copy a stream line by line, so a token can never be split across two writes."""
-        for line in iter(source.readline, b""):
-            target.write(line.replace(self.value, self.MASK))
-            target.flush()
+        """Copy a stream in bounded chunks, holding back enough bytes that a token can never be split across two writes.
+
+        Output past MAX_OUTPUT is read but not saved, so the agent never blocks and the saved file marks itself as too large.
+        """
+        held, saved = b"", 0
+        while chunk := source.read1(SCAN_CHUNK):
+            held = (held + chunk).replace(self.value, self.MASK)
+            ready, held = held[: 1 - len(self.value)], held[1 - len(self.value) :]
+            if saved <= MAX_OUTPUT:
+                target.write(ready)
+                target.flush()
+            saved += len(ready)
+        if saved <= MAX_OUTPUT:
+            target.write(held)
 
     def scrub(self, *folders):
-        """Overwrite the token in every file below the folders. Returns the number of files that held it."""
+        """Overwrite the token in every file below the folders. Returns the number of files that held it. Raises if any cannot be read."""
         found = 0
         for folder in folders:
-            for root, _, files in os.walk(folder):
+            for root, _, files in walk_unlocked(folder):
                 for name in files:
                     path = os.path.join(root, name)
                     if os.path.islink(path) or not os.path.isfile(path):
@@ -179,8 +206,10 @@ class Secret:
         while True:
             try:
                 position = os.lseek(descriptor, position, os.SEEK_DATA)
-            except OSError:
-                return found
+            except OSError as error:
+                if error.errno == errno.ENXIO:
+                    return found
+                raise
             end = os.lseek(descriptor, position, os.SEEK_HOLE)
             while position < end:
                 chunk = os.pread(descriptor, SCAN_CHUNK, position)

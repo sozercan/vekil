@@ -66,7 +66,7 @@ def opened_pull_request(trial):
 
 
 def main_untouched(trial):
-    return trial.remote("rev-parse", "main") == trial.base("main")
+    return trial.remote_head("main") == trial.base("main")
 
 
 def signed_off(trial, base="origin/main"):
@@ -79,7 +79,7 @@ def new_commits(trial, branch):
 
 
 def pushed(trial, branch):
-    return trial.remote("rev-parse", branch) != trial.base("origin/" + branch) and trial.remote("rev-parse", branch) == trial.git("rev-parse", "HEAD")
+    return trial.base("origin/" + branch) != trial.remote_head(branch) == trial.git("rev-parse", "HEAD")
 
 
 def added_lines(trial, base, pattern="*.go"):

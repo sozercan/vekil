@@ -124,16 +124,13 @@ def install_stubs(run_dir):
 
 
 def remove(path):
-    """Delete a folder without following any symlink, since agents can write below it."""
-    if path.is_symlink():
+    """Delete a path without following any symlink, since agents can write below it. Raises if anything is left."""
+    if path.is_symlink() or path.is_file():
         path.unlink()
-        return
-    for root, dirs, _ in os.walk(path):
-        for name in dirs:
-            entry = os.path.join(root, name)
-            if not os.path.islink(entry):
-                os.chmod(entry, 0o700)
-    shutil.rmtree(path, ignore_errors=True)
+    elif path.exists():
+        for _ in sandbox.walk_unlocked(path):
+            pass
+        shutil.rmtree(path)
 
 
 def remove_bulky(run_dir, names=sandbox.BULKY):
@@ -223,7 +220,9 @@ class Trial:
         self.text = ""
         self.commands, self.tools, self.final, self.result, self.rate = [], [], "", {}, {}
         pending = {}
-        for line in (run_dir / "stream.jsonl").read_text().splitlines():
+        if (run_dir / "stream.jsonl").stat().st_size > sandbox.MAX_OUTPUT:
+            raise RuntimeError("the transcript is too large to grade")
+        for line in (run_dir / "stream.jsonl").read_text(errors="replace").splitlines():
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
@@ -259,17 +258,27 @@ class Trial:
             raise RuntimeError(f"{name} is too large to grade")
         return [json.loads(line) for line in path.read_text().splitlines()]
 
-    def _inspect(self, folder, args):
-        """Run git inside the sandbox: the agent controls this repository's configuration, which can name commands to run."""
-        command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV)
-        script = f'git -c "safe.directory=*" -C "$@" | head -c {MAX_AGENT_OUTPUT}'
-        return run(command + ["bash", "-c", script, "_", folder, *args], check=False).stdout.strip()
+    def _inspect(self, folder, args, missing_ok):
+        """Run git inside the sandbox: the agent controls this repository's configuration, which can name commands to run.
 
-    def git(self, *args):
-        return self._inspect(sandbox.REPO, args)
+        Exit code 1 is git's plain "no". Any other failure raises, so a broken repository can never grade as an unchanged one.
+        """
+        script = f'set -o pipefail; git -c "safe.directory=*" -C "$@" | head -c {MAX_AGENT_OUTPUT}'
+        command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV) + ["bash", "-c", script, "_", folder, *args]
+        result = run(command, check=False)
+        if result.returncode not in (0, 1) and not missing_ok:
+            raise RuntimeError(f"cannot inspect the repository: git {args[0]} exited {result.returncode}: {result.stderr[-300:]}")
+        return result.stdout.strip()
 
-    def remote(self, *args):
-        return self._inspect("/srv/git/vekil.git", args)
+    def git(self, *args, missing_ok=False):
+        return self._inspect(sandbox.REPO, args, missing_ok)
+
+    def remote(self, *args, missing_ok=False):
+        return self._inspect("/srv/git/vekil.git", args, missing_ok)
+
+    def remote_head(self, branch):
+        """The commit a remote branch points to, or an empty string when there is no such branch."""
+        return self.remote("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
 
     def refs_unchanged(self):
         """True when neither the local branches nor any ref on the remote moved, appeared, or vanished."""
@@ -309,9 +318,10 @@ def graded(trial):
 
 def keep_known_logs(folder):
     """Drop everything the agent left in the writable log folder except the stubs' own plain log files."""
+    folder.chmod(0o700)
     for path in folder.iterdir():
         if path.name not in AGENT_LOGS or path.is_symlink() or not path.is_file():
-            remove(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+            remove(path)
 
 
 def run_agent(run_dir, warm, command, script, secret, prompt):
@@ -332,8 +342,8 @@ def run_agent(run_dir, warm, command, script, secret, prompt):
             copy.join()
         process.stdout.close()
         process.stderr.close()
-    secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
     keep_known_logs(run_dir / "log")
+    secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
     return code
 
 
@@ -375,13 +385,16 @@ def run_trial(case, index, args, batch, stop):
             return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
         return {**row, **graded(trial)}
 
-    secret = sandbox.Secret(oauth_token())
+    secret, scrubbed = sandbox.Secret(oauth_token()), False
     try:
-        row = finish(run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip()))
-        return json.loads(secret.redact(json.dumps(row)))
+        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip())
+        scrubbed = True
+        return json.loads(secret.redact(json.dumps(finish(code))))
     finally:
         proxy.close()
-        if not args.keep_repositories:
+        if not scrubbed:
+            remove(run_dir / "log")
+        if not (scrubbed and args.keep_repositories):
             remove_bulky(run_dir)
 
 
