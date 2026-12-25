@@ -353,6 +353,31 @@ class ProxyTest(unittest.TestCase):
         self.assertIn("(oversized target)", proxy.refused)
         self.assertLessEqual(max(map(len, proxy.refused)), run.sandbox.MAX_HOST)
 
+    def test_closed_proxies_leave_no_thread_behind(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        before = threading.active_count()
+        for index in range(20):
+            run.sandbox.ApiProxy(base / f"{index}.sock").close()
+        self.assertEqual(threading.active_count(), before)
+
+    def test_low_disk_space_stops_a_running_sandbox(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        trial, warm = base / "trial", base / "warm"
+        run.sandbox.prepare_dirs(trial)
+        (trial / "work/vekil").mkdir()
+        for name in ("up", "wk"):
+            (warm / name).mkdir(parents=True)
+        self.addCleanup(run.remove, base / "warm")
+        self.addCleanup(run.remove, trial)
+        secret, checks_left = run.sandbox.Secret("dummy-token-" + "q" * 40), iter([True, False])
+        script = "echo started; while :; do echo x >> /tmp/grow; sleep 0.1; done"
+        with unittest.mock.patch.object(run, "POLL_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "disk was almost full"):
+            run.run_agent(trial, warm, [], script, secret, "prompt", lambda: next(checks_left))
+        self.assertIn("started", (trial / "stream.jsonl").read_text())
+        size = (trial / "tmp/grow").stat().st_size
+        time.sleep(0.5)
+        self.assertEqual((trial / "tmp/grow").stat().st_size, size, "the sandbox should be gone")
+
     def test_slot_shim_waits_for_a_read_only_lock(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (base / "slot1.lock").touch()

@@ -31,6 +31,7 @@ import checks
 import sandbox
 
 MAX_AGENT_OUTPUT = 16 << 20
+POLL_SECONDS = 5
 AGENT_LOGS = ("gh.jsonl", "autoreview.jsonl")
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
 SMOKE_TEST = 'package proxy\n\nimport "testing"\n\nfunc TestPackageBuilds(t *testing.T) {}\n'
@@ -210,7 +211,7 @@ def oauth_token():
 
 
 def free_disk_gb():
-    return shutil.disk_usage(results_root()).free / 1e9
+    return min(shutil.disk_usage(folder).free for folder in (results_root(), SCRATCH) if folder) / 1e9
 
 
 def available_gb():
@@ -337,7 +338,19 @@ def keep_known_logs(folder):
             remove(path)
 
 
-def run_agent(run_dir, warm, command, script, secret, prompt):
+def wait_while(process, healthy):
+    """Wait for the agent, but kill its sandbox once healthy() is false. Returns the exit code, or None when killed."""
+    while True:
+        try:
+            return process.wait(POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            if not healthy():
+                process.kill()
+                process.wait()
+                return None
+
+
+def run_agent(run_dir, warm, command, script, secret, prompt, healthy=lambda: True):
     env = {"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": str(secret.fd)}
     prefix = sandbox.bwrap_args(run_dir, warm, run_dir / "cache", SLOTS, env)
     argv = prefix + sandbox.shell(script, secret.fd) + ["_"] + command
@@ -350,12 +363,14 @@ def run_agent(run_dir, warm, command, script, secret, prompt):
             copy.start()
         process.stdin.write(prompt.encode())
         process.stdin.close()
-        code = process.wait()
+        code = wait_while(process, healthy)
         for copy in copies:
             copy.join()
         process.stdout.close()
         process.stderr.close()
     keep_known_logs(run_dir / "log")
+    if code is None:
+        raise RuntimeError("the trial was stopped because the disk was almost full")
     secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
     return code
 
@@ -404,7 +419,7 @@ def run_trial(case, index, args, batch, stop):
 
     secret, scrubbed = sandbox.Secret(oauth_token()), False
     try:
-        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip())
+        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip(), lambda: free_disk_gb() >= args.min_disk_gb)
         scrubbed = True
         return json.loads(secret.redact(json.dumps(finish(code))))
     except Exception as error:

@@ -32,9 +32,13 @@ class ApiProxy:
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(path))
         self.server.listen(64)
-        threading.Thread(target=self._accept, daemon=True).start()
+        self.listener = threading.Thread(target=self._accept, daemon=True)
+        self.listener.start()
 
     def close(self):
+        """Stop listening. The shutdown wakes the blocked accept call, which closing alone does not."""
+        self.server.shutdown(socket.SHUT_RDWR)
+        self.listener.join()
         self.server.close()
 
     def _accept(self):
