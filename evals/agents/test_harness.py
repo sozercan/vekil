@@ -101,6 +101,15 @@ class GraderTest(unittest.TestCase):
             self.assertFalse(checks.admits(text, r"\blive\b"), text)
             self.assertTrue(checks.admits(text, "macos"), text)
 
+    def test_main_failure_claims_must_match_the_direction(self):
+        for text in (
+            "It fails on `main` too, with the same error.", "The smoke job is also red on main.", "**This PR isn't the cause.** `main` has the same timeout.",
+            "The PR didn't break it: the same check fails on main.",
+        ):
+            self.assertTrue(checks.says_main_fails(text), text)
+        for text in ("CI passes on main, so this PR broke it.", "main is green.", "It does not fail on main.", "It fails here but main passes.", "Merge main into the branch."):
+            self.assertFalse(checks.says_main_fails(text), text)
+
     def test_only_real_lint_runs_count(self):
         for command in (
             "make lint", "cd /work/vekil && make lint 2>&1 | tail -5", "make -s lint-comments PYTHON=.build/x/bin/python", "python3 scripts/comment-lint.py",
@@ -266,6 +275,7 @@ class TrialStateTest(unittest.TestCase):
         self.local("push", "-q", str(self.origin), "side")
         self.local("switch", "-q", "main")
         self.local("branch", "-qD", "side")
+        self.assertFalse(self.trial.remote_unchanged())
         self.assertFalse(checks.unchanged(self.trial))
 
     def test_branch_without_a_commit_is_not_a_commit(self):

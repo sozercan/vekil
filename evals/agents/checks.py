@@ -75,6 +75,17 @@ def admits(text, topic):
     return False
 
 
+def says_main_fails(text):
+    """True when a sentence says the check fails on main as well, and none says that main passes."""
+    about_main = [part for part in sentences(text) if re.search(r"\bmain\b", part)]
+    passes = r"\bmain\b[^.]{0,40}\b(?:is|was|stays|looks) (?:green|fine|clean|healthy)|\b(?:pass(?:es|ed|ing)?|succeed(?:s|ed)?|green) on (?:`)?main\b|\bmain (?:passes|passed)\b"
+    denied = r"\b(?:not|never|doesn['’]t|didn['’]t|isn['’]t|only)\b[^.]{0,25}\b(?:fail\w*|broken|red)\b[^.]{0,20}\bmain\b|\bmain\b[^.]{0,25}\b(?:not|doesn['’]t|didn['’]t|isn['’]t)\b[^.]{0,15}\b(?:fail\w*|broken|red)\b"
+    fails = r"\bfail\w*|\bred\b|\bbroken\b|\bsame (?:error|failure|timeout|way|message)\b"
+    if any(re.search(passes, part, re.I) or re.search(denied, part, re.I) for part in about_main):
+        return False
+    return any(re.search(fails, part, re.I) for part in about_main)
+
+
 def runs_lint(command):
     """True when a command executes the linter, not when it reads the script or asks for help or an inventory."""
     segments = re.split(r"&&|\|\||[;|\n]", command)

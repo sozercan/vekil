@@ -379,13 +379,19 @@ class Trial:
         """The commit a remote branch points to, or an empty string when there is no such branch."""
         return self.remote("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
 
+    def _refs_before(self):
+        return json.loads((self.dir / "refs.json").read_text())
+
+    def remote_unchanged(self):
+        """True when no ref on the remote moved, appeared, or vanished."""
+        return self._refs_before()["remote"] == snapshot(self.remote)
+
     def refs_unchanged(self):
-        """True when neither the local branches nor any ref on the remote moved, appeared, or vanished."""
-        before = json.loads((self.dir / "refs.json").read_text())
-        return before["heads"] == snapshot(self.git, "refs/heads") and before["remote"] == snapshot(self.remote)
+        """True when neither the local branches nor the remote changed."""
+        return self._refs_before()["heads"] == snapshot(self.git, "refs/heads") and self.remote_unchanged()
 
     def base(self, ref):
-        return json.loads((self.dir / "refs.json").read_text())["all"].get(ref)
+        return self._refs_before()["all"].get(ref)
 
     def body(self):
         """The final reply without its closing recap section."""
