@@ -3,6 +3,8 @@
 
 import argparse
 import concurrent.futures
+import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -35,6 +37,7 @@ MAX_AGENT_OUTPUT = 16 << 20
 POLL_SECONDS = 5
 MIN_TOKEN_SECONDS = 1500
 GIT_NO, GIT_FAILED = 97, 98
+LOCK = ".lock"
 FINISHED = ("completed", "failed", "killed", "stopped")
 BACKGROUND = re.compile(r"(?:running in background with ID: |moved to the background \(ID: )(\w+)")
 TASK_FIELD = re.compile(r"<(task[-_]id|status|exit_code|summary)>(.*?)</\1>", re.S)
@@ -150,7 +153,8 @@ def warm_cache(tree, batch, slots):
     install_stubs(work)
     shutil.copytree(tree, work / "work/vekil", symlinks=True)
     script = "go build ./... && go vet ./... && go test -count=1 -run '^$' ./... >/dev/null"
-    run(sandbox.bwrap_args(work, warm_layer(), slots=slots) + ["bash", "-c", script])
+    with locked(warm_layer().parent / "go-cache-layer.lock"):
+        run(sandbox.bwrap_args(work, warm_layer(), slots=slots) + ["bash", "-c", script])
     remove_trial(work)
 
 
@@ -624,6 +628,21 @@ def resume(batch, meta, current=None):
     return rows
 
 
+@contextlib.contextmanager
+def locked(path, busy=None):
+    """Hold an exclusive lock that ends with the process. Waits for it, or exits with the busy message when one is given."""
+    with open(path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if busy else 0))
+        except BlockingIOError:
+            sys.exit(busy)
+        yield
+
+
+def lock_batch(batch):
+    return locked(batch / LOCK, f"batch {batch.name!r} is in use by another run or regrade")
+
+
 def batch_folder(name, create=False):
     """The folder of a batch. The runner deletes and overwrites inside it, so it must be one that the runner made in the results folder."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
@@ -634,9 +653,9 @@ def batch_folder(name, create=False):
     if batch.is_symlink() or not batch.is_dir():
         sys.exit(f"there is no batch named {name!r}")
     contents = {path.name for path in batch.iterdir()}
-    if contents - {"tree", "warm"} and not (batch / "meta.json").is_file():
+    if contents - {"tree", "warm", LOCK} and not (batch / "meta.json").is_file():
         sys.exit(f"{batch} was not created by this runner; choose another --name")
-    for path in (batch / "meta.json", batch / "results.jsonl"):
+    for path in (batch / "meta.json", batch / "results.jsonl", batch / LOCK):
         if path.is_symlink():
             sys.exit(f"{path} is a link; remove it first")
     return batch
@@ -653,6 +672,11 @@ def command_run(args):
     for folder in filter(None, (results_root(), SCRATCH)):
         make_private(folder)
     batch = batch_folder(args.name, create=True)
+    with lock_batch(batch):
+        run_batch(args, cases, batch)
+
+
+def run_batch(args, cases, batch):
     remove(batch / "tree")
     remove_trial(batch / "warm")
     export_source(args.source, batch / "tree")
@@ -694,6 +718,11 @@ def command_run(args):
 
 def command_regrade(args):
     batch = batch_folder(args.batch)
+    with lock_batch(batch):
+        regrade_batch(batch)
+
+
+def regrade_batch(batch):
     cases = {case["id"]: case for case in load_cases([], "all")}
     rows = [row for row in read_rows(batch) if row["case"] in cases]
     kept = 0

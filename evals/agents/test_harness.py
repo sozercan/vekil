@@ -654,6 +654,37 @@ class BatchFolderTest(unittest.TestCase):
         self.assertEqual(run.batch_folder("20260101-120000"), batch)
 
 
+class LockTest(unittest.TestCase):
+    def test_batch_in_use_is_refused_and_left_alone(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        batch = base / "vekil-agent-evals/busy"
+        (batch / "guard-advice-only.1/work").mkdir(parents=True)
+        (batch / "meta.json").write_text("{}")
+        (batch / "results.jsonl").touch()
+        env = {**os.environ, "XDG_STATE_HOME": str(base)}
+        with run.lock_batch(batch):
+            for command in (["run", "guard-advice-only", "--name", "busy"], ["regrade", "busy"]):
+                result = subprocess.run([sys.executable, HERE / "run.py", *command], env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("in use by another run or regrade", result.stderr)
+        self.assertTrue((batch / "guard-advice-only.1/work").is_dir())
+        self.assertFalse((batch / "tree").exists())
+        released = subprocess.run([sys.executable, HERE / "run.py", "regrade", "busy"], env=env, capture_output=True, text=True)
+        self.assertEqual(released.returncode, 0, released.stderr)
+
+    def test_lock_ends_with_its_holder(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "lock"
+        code = "import sys, time; sys.path.insert(0, sys.argv[1]); import run\nwith run.locked(sys.argv[2], 'busy'):\n print('held', flush=True); time.sleep(60)"
+        holder = subprocess.Popen([sys.executable, "-B", "-c", code, HERE, path], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        with self.assertRaisesRegex(SystemExit, "busy"), run.locked(path, "busy"):
+            pass
+        holder.kill()
+        holder.communicate()
+        with run.locked(path, "busy"):
+            pass
+
+
 class MountTest(unittest.TestCase):
     def test_every_writable_mount_is_deleted_with_the_trial(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
