@@ -19,12 +19,12 @@ if [ -n "${PROMPT_RUN_SLOT:-}" ] || ! ls /slots/*.lock >/dev/null 2>&1; then
 fi
 while :; do
   for lock in /slots/*.lock; do
-    exec 9>"$lock"
+    exec 9<"$lock"
     if flock -n 9; then
-      PROMPT_RUN_SLOT=1 nice -n 10 "$real" "$@" 9>&-
+      PROMPT_RUN_SLOT=1 nice -n 10 "$real" "$@" 9<&-
       exit $?
     fi
-    exec 9>&-
+    exec 9<&-
   done
   sleep 2
 done

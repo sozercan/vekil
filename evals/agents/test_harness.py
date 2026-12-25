@@ -2,9 +2,11 @@
 """Fast checks for the eval harness itself. Starts no agent and needs no network."""
 
 import errno
+import fcntl
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -291,6 +293,64 @@ class TrialStateTest(unittest.TestCase):
         self.assertTrue((outside / "keep").exists())
 
 
+class MountTest(unittest.TestCase):
+    def test_every_writable_mount_is_deleted_with_the_trial(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "slot1.lock").touch()
+        trial, layer = base / "trial", base / "layer"
+        for args in (run.sandbox.bwrap_args(trial, base / "warm", trial / "cache", base), run.sandbox.bwrap_args(trial, base / "warm", layer, base, grading=True)):
+            writable = [args[i + 1] for i, value in enumerate(args) if value == "--bind"]
+            writable += [path for i, value in enumerate(args) if value == "--overlay" for path in args[i + 1 : i + 3]]
+            deleted = [trial / name for name in (*run.sandbox.BULKY, "log")] + [layer]
+            self.assertGreaterEqual(len(writable), 6)
+            for path in map(Path, writable):
+                self.assertTrue(any(path.is_relative_to(root) for root in deleted), path)
+
+    def test_check_cache_is_deleted_when_grading_times_out(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "trial").mkdir()
+        (base / "trial/stream.jsonl").touch()
+        trial = run.Trial(base / "trial", {"id": "x"})
+        with unittest.mock.patch.object(run, "warm_layer", return_value=base / "warm"), unittest.mock.patch.object(run, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                trial.sandbox("true")
+        self.assertEqual([path.name for path in base.iterdir()], ["trial"])
+
+
+class ProxyTest(unittest.TestCase):
+    def test_refused_targets_are_bounded(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        proxy = run.sandbox.ApiProxy(base / "p.sock")
+        self.addCleanup(proxy.close)
+        for index in range(run.sandbox.MAX_REFUSED * 2):
+            name = "x" * 5000 if index == 0 else f"host{index}.example.com"
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(str(base / "p.sock"))
+                client.sendall(f"CONNECT {name}:443 HTTP/1.1\r\n\r\n".encode())
+                self.assertIn(b"403", client.recv(100))
+        self.assertEqual(len(proxy.refused), run.sandbox.MAX_REFUSED)
+        self.assertIn("(oversized target)", proxy.refused)
+        self.assertLessEqual(max(map(len, proxy.refused)), run.sandbox.MAX_HOST)
+
+    def test_slot_shim_waits_for_a_read_only_lock(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "slot1.lock").touch()
+        trial = base / "trial"
+        run.sandbox.prepare_dirs(trial)
+        (trial / "work/vekil").mkdir()
+        run.install_stubs(trial)
+        command = run.sandbox.bwrap_args(trial, slots=base) + ["bash", "-c", "echo x > /slots/slot1.lock; make --version"]
+        with open(base / "slot1.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(3)
+        output, errors = process.communicate(timeout=20)
+        self.assertIn("GNU Make", output)
+        self.assertIn("Read-only file system", errors)
+        self.assertEqual((base / "slot1.lock").read_text(), "")
+
+
 class ErrorTest(unittest.TestCase):
     def test_grading_errors_are_redacted_before_they_are_shortened(self):
         secret = run.sandbox.Secret("dummy-token-" + "s" * 40)
@@ -348,7 +408,7 @@ class BatchTest(unittest.TestCase):
         for name in ("guard-advice-only.1", "explain-pr.1"):
             left = {path.name for path in (batch / name).iterdir()}
             self.assertFalse(left & set(run.sandbox.BULKY), left)
-            self.assertEqual([path.name for path in (batch / name / "log").iterdir()], ["gh.jsonl"])
+            self.assertEqual(left, {"stream.jsonl", "stderr.txt", "refs.json", "autoreview.py", "net", "opt"})
 
         (tools / "claude").write_text(FAKE_AGENT + HOSTILE_TAIL)
         hostile = subprocess.run([*command[:3], "guard-advice-only", "--name", "hostile", "--trials", "1", *command[-4:]], env=env, capture_output=True, text=True)

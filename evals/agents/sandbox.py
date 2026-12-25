@@ -18,15 +18,17 @@ CREDENTIAL = re.compile(rb"sk-ant-[A-Za-z0-9]+-[A-Za-z0-9_-]{20,}")
 MAX_SECONDS = 7200
 SCAN_CHUNK = 1 << 20
 MAX_OUTPUT = 128 << 20
+MAX_CONNECTIONS, MAX_REFUSED, MAX_HOST = 64, 50, 261
 INSPECT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
 BULKY = ("tmp", "home", "work", "remote", "cache")
 
 
 class ApiProxy:
-    """CONNECT proxy on a unix socket. Every host outside ALLOWED_HOSTS is refused and recorded."""
+    """CONNECT proxy on a unix socket. Every host outside ALLOWED_HOSTS is refused, and the first few are recorded."""
 
     def __init__(self, path):
-        self.refused = []
+        self.refused = set()
+        self.free = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(path))
         self.server.listen(64)
@@ -41,25 +43,43 @@ class ApiProxy:
                 client, _ = self.server.accept()
             except OSError:
                 return
-            threading.Thread(target=self._handle, args=(client,), daemon=True).start()
+            if self.free.acquire(blocking=False):
+                threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+            else:
+                client.close()
+
+    def _serve(self, client):
+        try:
+            self._handle(client)
+        except OSError:
+            pass
+        finally:
+            self.free.release()
+
+    def _record(self, target):
+        if len(self.refused) < MAX_REFUSED:
+            self.refused.add(target if len(target) <= MAX_HOST else "(oversized target)")
 
     def _handle(self, client):
         with client:
+            client.settimeout(30)
             head = b""
             while b"\r\n\r\n" not in head:
                 chunk = client.recv(4096)
-                if not chunk or len(head) > 65536:
+                if not chunk or len(head) > 8192:
                     return
                 head += chunk
-            method, target = head.split(b" ", 2)[:2]
+            method, _, rest = head.partition(b" ")
+            target = rest.split(b" ", 1)[0]
             target = target.decode("latin-1")
             if method != b"CONNECT" or target not in ALLOWED_HOSTS:
-                self.refused.append(target)
+                self._record(target)
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 return
             host, port = target.rsplit(":", 1)
             with socket.create_connection((host, int(port)), timeout=30) as upstream:
                 upstream.settimeout(None)
+                client.settimeout(None)
                 client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 self._pump(client, upstream)
 
@@ -115,7 +135,7 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
     if slots:
         args += ["--tmpfs", "/slots"]
         for lock in sorted(slots.glob("slot*.lock")):
-            args += ["--bind", str(lock), f"/slots/{lock.name}"]
+            args += ["--ro-bind", str(lock), f"/slots/{lock.name}"]
     zsh = shutil.which("zsh") or "/bin/bash"
     path = ["/opt/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     env = {

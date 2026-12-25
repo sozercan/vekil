@@ -76,6 +76,8 @@ receive a short-lived access token for the model API. Each trial is limited to 5
 tasks, 6 GB of memory, and two hours through `systemd-run --user`. Graders also run Git
 inside the sandbox, because an agent can set Git options that execute commands.
 
-The token is redacted from saved output. Everything else the agent could write is
-deleted after grading, because a copy could be hidden inside compressed files.
+The token is redacted from the transcript and results. Everything the agent could
+write is deleted after grading, because a copy could be hidden inside compressed
+files. Redaction matches the token as is, so an agent that prints it in another
+encoding would leave that in the transcript. Keep the state folder private.
 With `--keep-repositories` those files stay, so treat them as holding a credential.

@@ -297,12 +297,13 @@ class Trial:
 
     def sandbox(self, script):
         with_cache = Path(tempfile.mkdtemp(prefix="check-", dir=warm_layer().parent))
-        for name in ("up", "wk"):
-            (with_cache / name).mkdir()
-        cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS, grading=True)
-        result = run(cmd + ["bash", "-c", f"exec >/dev/null 2>&1; {script}"], check=False, timeout=3600)
-        remove(with_cache)
-        return result
+        try:
+            for name in ("up", "wk"):
+                (with_cache / name).mkdir()
+            cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS, grading=True)
+            return run(cmd + ["bash", "-c", f"exec >/dev/null 2>&1; {script}"], check=False, timeout=3600)
+        finally:
+            remove(with_cache)
 
 
 def grade(trial):
@@ -398,9 +399,8 @@ def run_trial(case, index, args, batch, stop):
         return error_row(case, index, secret.redact("".join(traceback.format_exception(error))))
     finally:
         proxy.close()
-        if not scrubbed:
-            remove(run_dir / "log")
         if not (scrubbed and args.keep_repositories):
+            remove(run_dir / "log")
             remove_bulky(run_dir)
 
 
