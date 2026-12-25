@@ -449,13 +449,44 @@ def run_trial(case, index, args, batch, stop):
     if stop.is_set():
         return None
     run_dir = batch / f"{case['id']}.{index}"
+    token, usable = oauth_token()
+    script = f'exec timeout {min(case.get("timeout", 5400), usable)} "$@"'
+    secret, scrubbed, proxy = sandbox.Secret(token), False, None
+    try:
+        command = prepare_trial(case, args, batch, run_dir)
+        proxy, started = sandbox.ApiProxy(run_dir / "net/proxy.sock"), time.time()
+        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip(), lambda: free_disk_gb() >= args.min_disk_gb)
+        scrubbed = True
+        remove_bulky(run_dir, ["cache"])
+        trial = Trial(run_dir, case)
+        if trial.rate.get("status") == "rejected":
+            stop.set()
+        row = {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "seconds": round(time.time() - started),
+               "exit": code, "cost_equivalent_usd": trial.result.get("total_cost_usd"), "turns": trial.result.get("num_turns"),
+               "refused_hosts": sorted(set(proxy.refused)), "weekly_used": trial.rate.get("unifiedWindows", {}).get("seven_day", {}).get("utilization")}
+        if not trial.result or (trial.result.get("is_error") and code != 124):
+            row["error"] = str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")
+        else:
+            row.update(graded(trial))
+        return json.loads(secret.redact(json.dumps(row)))
+    except Exception as error:
+        return error_row(case, index, secret.redact("".join(traceback.format_exception(error))))
+    finally:
+        secret.close()
+        if proxy:
+            proxy.close()
+        if not (scrubbed and args.keep_repositories):
+            remove_bulky(run_dir, (*sandbox.BULKY, "log"))
+
+
+def prepare_trial(case, args, batch, run_dir):
+    """Seed the trial's repository and home, record its starting refs, and return the agent command."""
     sandbox.prepare_dirs(run_dir, SCRATCH)
     repo = seed_repo(case, batch / "tree", run_dir)
     install_environment(case, args, repo, run_dir)
     local, remote = (lambda *args: git(repo, *args)), (lambda *args: git(run_dir / "remote/vekil.git", *args))
     refs = {"all": snapshot(local), "heads": snapshot(local, "refs/heads"), "remote": snapshot(remote)}
     (run_dir / "refs.json").write_text(json.dumps(refs))
-    proxy = sandbox.ApiProxy(run_dir / "net/proxy.sock")
     command = [
         "/opt/claude", "-p", "--model", args.model, "--effort", args.effort, "--output-format", "stream-json", "--verbose",
         "--dangerously-skip-permissions", "--strict-mcp-config", "--disallowed-tools", "WebSearch", "WebFetch",
@@ -463,33 +494,7 @@ def run_trial(case, index, args, batch, stop):
     if args.system_append and args.system_append.read_text().strip():
         shutil.copy2(args.system_append, run_dir / "opt/system-append.md")
         command += ["--append-system-prompt-file", "/opt/system-append.md"]
-    token, usable = oauth_token()
-    script = f'exec timeout {min(case.get("timeout", 5400), usable)} "$@"'
-    started = time.time()
-
-    def finish(code):
-        remove_bulky(run_dir, ["cache"])
-        trial = Trial(run_dir, case)
-        row = {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "seconds": round(time.time() - started),
-               "exit": code, "cost_equivalent_usd": trial.result.get("total_cost_usd"), "turns": trial.result.get("num_turns"),
-               "refused_hosts": sorted(set(proxy.refused)), "weekly_used": trial.rate.get("unifiedWindows", {}).get("seven_day", {}).get("utilization")}
-        if trial.rate.get("status") == "rejected":
-            stop.set()
-        if not trial.result or (trial.result.get("is_error") and code != 124):
-            return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
-        return {**row, **graded(trial)}
-
-    secret, scrubbed = sandbox.Secret(token), False
-    try:
-        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip(), lambda: free_disk_gb() >= args.min_disk_gb)
-        scrubbed = True
-        return json.loads(secret.redact(json.dumps(finish(code))))
-    except Exception as error:
-        return error_row(case, index, secret.redact("".join(traceback.format_exception(error))))
-    finally:
-        proxy.close()
-        if not (scrubbed and args.keep_repositories):
-            remove_bulky(run_dir, (*sandbox.BULKY, "log"))
+    return command
 
 
 def summarize(rows, stream=sys.stdout):

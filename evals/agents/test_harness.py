@@ -593,6 +593,39 @@ class TokenTest(unittest.TestCase):
             run.oauth_token()
 
 
+class SetupFailureTest(unittest.TestCase):
+    def setUp(self):
+        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.batch / "tree").mkdir()
+        (self.batch / "tree/file.txt").touch()
+        self.case = {"id": "x", "dir": self.batch, "family": "x", "split": "dev", "prompt": "hi"}
+        self.args = unittest.mock.Mock(min_disk_gb=0, min_free_gb=0, keep_repositories=True, home=HERE / "env/home", system_append=None)
+
+    def attempt(self):
+        return run.run_trial(self.case, 1, self.args, self.batch, threading.Event())
+
+    def test_expired_or_missing_sign_in_creates_nothing(self):
+        before = threading.active_count(), len(os.listdir("/proc/self/fd"))
+        for error in (RuntimeError("expires too soon"), FileNotFoundError(".credentials.json")):
+            with unittest.mock.patch.object(run, "oauth_token", side_effect=error), self.assertRaises(type(error)):
+                self.attempt()
+        self.assertEqual([path.name for path in self.batch.iterdir()], ["tree"])
+        self.assertEqual((threading.active_count(), len(os.listdir("/proc/self/fd"))), before)
+
+    def test_failed_setup_or_launch_is_cleaned_up(self):
+        before = threading.active_count(), len(os.listdir("/proc/self/fd"))
+        self.enterContext(unittest.mock.patch.object(run, "oauth_token", return_value=("dummy-token-" + "p" * 40, 3600)))
+        for step in ("install_environment", "run_agent"):
+            with self.subTest(step), unittest.mock.patch.object(run, step, side_effect=OSError(f"{step} broke")):
+                wheels = unittest.mock.Mock(glob=lambda _: [])
+                self.args.wheels = wheels
+                self.assertIn(f"{step} broke", self.attempt()["error"])
+                left = {path.name for path in (self.batch / "x.1").iterdir()}
+                self.assertFalse(left & {*run.sandbox.BULKY, "log"}, left)
+                run.remove(self.batch / "x.1")
+        self.assertEqual((threading.active_count(), len(os.listdir("/proc/self/fd"))), before)
+
+
 class ErrorTest(unittest.TestCase):
     def test_grading_errors_are_redacted_before_they_are_shortened(self):
         secret = run.sandbox.Secret("dummy-token-" + "s" * 40)

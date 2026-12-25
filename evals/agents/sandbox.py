@@ -224,7 +224,9 @@ class Secret:
         os.close(writer)
 
     def close(self):
-        os.close(self.fd)
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
 
     def redact(self, text):
         return text.replace(self.value.decode(), self.MASK.decode())
