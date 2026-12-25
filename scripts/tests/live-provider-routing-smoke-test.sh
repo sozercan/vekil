@@ -528,7 +528,7 @@ assert_control_proxy_log() {
         )]
       | length) == 1
     and ([.[] | select(.request_kind == "responses" and .status == 429 and .valid_responses_post != true)] | length) == 0
-    and ([.[] | select(.request_kind == "models_discovery" and .status == 200 and .valid_models_get == true)] | length) >= 1
+    and ([.[] | select(.request_kind == "models_discovery")] | length) == 0
   ' "${SMOKE_DIR}/primary-shim.log" >/dev/null || fail "primary control proxy log did not contain only validated Responses attempts"
 
   if grep -Fq -- "${primary_key}" "${SMOKE_DIR}/primary-shim.log"; then
@@ -719,7 +719,7 @@ EOF_SUMMARY
       }
     ' "${SMOKE_DIR}/providers.json" >/dev/null || fail "harness did not generate the expected schema-v2 route"
 
-  assert_mock_state primary "/openai/v1/responses" "${primary_model}" "primary route is healthy" api-key 1
+  assert_mock_state primary "/openai/v1/responses" "${primary_model}" "primary route is healthy" api-key 0
   assert_mock_state secondary "/v1/responses" "${secondary_model}" "secondary route is healthy" authorization 0
   assert_control_proxy_log "${primary_key}"
 
