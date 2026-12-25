@@ -28,6 +28,9 @@ GO_DIRECTIVE = re.compile(
     r'|go:(?:noescape|nosplit|noinline|norace|notinheap|uintptrescapes)'
     r'| \+build\s+\S.*|line \S+:\d+(?::\d+)?|export \w+)'
 )
+GO_TOKEN = re.compile(
+    r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])+\'|//[^\n]*|/\*[\s\S]*?\*/'
+)
 GO_NOLINT = re.compile(r'//nolint:[\w-]+(?:,[\w-]+)*')
 HEREDOC = re.compile(r'''<<-?[ \t]*(?P<quote>['"]?)(?P<label>\w+)(?P=quote)''')
 JQ_TOKEN = re.compile(r'"(?:\\[\s\S]|[^"\\])*"|#[^\r\n]*')
@@ -193,11 +196,15 @@ def lex_comments(language, source):
     if not source.endswith('\n'):
         source += '\n'
     jq_filters = {match.start('command'): match for match in JQ_FILTER.finditer(source)} if language == 'bash' else {}
-    tokens = lexer(language).get_tokens_unprocessed(source)
     preambles = set()
-    if language == 'go' and '"C"' in source:
-        tokens = list(tokens)
-        preambles = go_cgo_preambles(source, tokens)
+    if language == 'go' and '"C"' not in source:
+        tokens = ((match.start(), Comment, match.group()) for match in GO_TOKEN.finditer(source)
+                  if match.group().startswith('/'))
+    else:
+        tokens = lexer(language).get_tokens_unprocessed(source)
+        if language == 'go':
+            tokens = list(tokens)
+            preambles = go_cgo_preambles(source, tokens)
     for start, kind, value in tokens:
         if kind is Text and value == 'jq' and (match := jq_filters.get(start)):
             yield from ((match.start('program') + offset, text)
