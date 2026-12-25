@@ -1402,22 +1402,18 @@ func TestResponsesOverChatClientCancelRecords499(t *testing.T) {
 
 	t.Run("non-stream", func(t *testing.T) {
 		readBlocked := make(chan struct{})
-		upstream := newROCUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			writeROCChunk(t, w, `{"choices":[{"index":0,"delta":{"role":"assistant","content":"first"}}]}`)
-			select {
-			case <-r.Context().Done():
-			case <-time.After(10 * time.Second):
-			}
+		upstream := newROCUpstream(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("chat request bypassed the blocking body")
 		})
 		h := newROCHandler(t, upstream.server.URL)
 		baseTransport := h.client.Transport
 		h.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			resp, err := baseTransport.RoundTrip(req)
-			if err == nil && req.URL.Path == providerEndpointChatCompletions {
-				resp.Body = &readSignalBody{ReadCloser: resp.Body, started: readBlocked}
+			if req.URL.Path != providerEndpointChatCompletions {
+				return baseTransport.RoundTrip(req)
 			}
-			return resp, err
+			body := newSingleChunkTerminalThenCancelBody(req.Context(), `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"first"}}]}`+"\n\n")
+			body.blocked = readBlocked
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body, Request: req}, nil
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1431,7 +1427,7 @@ func TestResponsesOverChatClientCancelRecords499(t *testing.T) {
 		select {
 		case <-readBlocked:
 		case <-time.After(5 * time.Second):
-			t.Fatal("handler never read the upstream body")
+			t.Fatal("handler never blocked on the upstream body")
 		}
 		cancel()
 		select {
