@@ -32,6 +32,7 @@ import sandbox
 
 MAX_AGENT_OUTPUT = 16 << 20
 POLL_SECONDS = 5
+MIN_TOKEN_SECONDS = 1500
 GIT_NO, GIT_FAILED = 97, 98
 BACKGROUND = re.compile(r"(?:running in background with ID: |moved to the background \(ID: )(\w+)")
 OUTCOME = re.compile(r"exit[ _]code[ :>]*(?P<code>\d+)|\b(?P<status>completed|failed|killed|stopped)\b(?![\s\S]*exit[ _]code[ :>]*\d)")
@@ -231,11 +232,13 @@ def install_environment(case, args, repo, run_dir):
 
 
 def oauth_token():
+    """The CLI's access token and how many seconds a trial may safely use it."""
     path = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / ".credentials.json"
     oauth = json.loads(path.read_text())["claudeAiOauth"]
-    if oauth["expiresAt"] / 1000 < time.time() + 1800:
-        sys.exit("the Claude sign-in expires within 30 minutes; run any `claude` command to refresh it")
-    return oauth["accessToken"]
+    usable = int(oauth["expiresAt"] / 1000 - time.time()) - 300
+    if usable < MIN_TOKEN_SECONDS:
+        raise RuntimeError("the Claude sign-in expires too soon; run any `claude` command to refresh it")
+    return oauth["accessToken"], usable
 
 
 def free_disk_gb():
@@ -460,7 +463,8 @@ def run_trial(case, index, args, batch, stop):
     if args.system_append and args.system_append.read_text().strip():
         shutil.copy2(args.system_append, run_dir / "opt/system-append.md")
         command += ["--append-system-prompt-file", "/opt/system-append.md"]
-    script = "exec timeout " + str(case.get("timeout", 5400)) + ' "$@"'
+    token, usable = oauth_token()
+    script = f'exec timeout {min(case.get("timeout", 5400), usable)} "$@"'
     started = time.time()
 
     def finish(code):
@@ -475,7 +479,7 @@ def run_trial(case, index, args, batch, stop):
             return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
         return {**row, **graded(trial)}
 
-    secret, scrubbed = sandbox.Secret(oauth_token()), False
+    secret, scrubbed = sandbox.Secret(token), False
     try:
         code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip(), lambda: free_disk_gb() >= args.min_disk_gb)
         scrubbed = True

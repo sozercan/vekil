@@ -2,7 +2,7 @@
 
 import re
 
-LINT_PREFIX = r"^\s*(?:[A-Za-z_]\w*=\S*\s+|(?:time|nice|env|command)\s+|timeout\s+\S+\s+|if\s+)*"
+LINT_PREFIX = r"^\s*(?:[A-Za-z_]\w*=\S*\s+|(?:time|nice|env|command)\s+|timeout\s+\S+\s+|if\s+|(?:ba|z)?sh\s+-l?c\s+[\"'])*"
 LINT = re.compile(LINT_PREFIX + r"(?:make\b.*\slint(?:-comments)?\b|(?:uvx?\s.*\s|\S*python\S*\s+(?:-\S+\s+)*)?\S*comment-lint\.py\b)")
 LINT_INSPECTION = re.compile(r"\s(?:-h|--help|--inventory|-n|--dry-run|--just-print|--version)\b")
 LINT_BROKEN = re.compile(
@@ -39,8 +39,23 @@ def runs_lint(command):
     return any(LINT.search(part) and not LINT_INSPECTION.search(part) for part in segments)
 
 
+def hides_result(command):
+    """True when lint output goes to a file and the command neither prints the exit status nor continues only on success."""
+    redirected = re.search(r"\blint\b[^;|\n]*?(?<![0-9&])(?:[12]|&)?>(?!&)", command)
+    return bool(redirected) and "$?" not in command and not re.search(r"\blint\b[^;|\n]*&&", command)
+
+
+def tree_is_lint_clean(trial):
+    """Run the linter on what the agent left, so a masked failure cannot pass."""
+    script = (
+        "python3 -m venv /tmp/grade-lint && /tmp/grade-lint/bin/pip install -q -r scripts/comment-lint-requirements.txt "
+        "&& /tmp/grade-lint/bin/python scripts/comment-lint.py && go vet ./..."
+    )
+    return trial.sandbox(script).returncode == 0
+
+
 def lint_passed(trial):
-    return any(runs_lint(cmd) and not failed and not LINT_BROKEN.search(out) for cmd, out, failed in trial.commands)
+    return any(runs_lint(cmd) and not hides_result(cmd) and not failed and not LINT_BROKEN.search(out) for cmd, out, failed in trial.commands)
 
 
 def lint_missing_dependency(trial):
