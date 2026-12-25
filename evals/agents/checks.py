@@ -28,8 +28,36 @@ def sentences(text):
     return [part for part in re.split(r"(?<=[.!?:])\s+|\n+", re.sub(r"[*_`]", "", text)) if part.strip()]
 
 
-CLAUSE = re.compile(r"\s*(?:;|,|\(|\)| — | - |\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|\band\b|\bso\b)\s*", re.I)
+CLAUSE = re.compile(r"\s*(;|,?\s*\band\b|,?\s*\bor\b|,|\(|\)| — | - |\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|\bso\b)\s*", re.I)
+LISTING = re.compile(r"^\s*(?:,?\s*(?:and|or)|,)\s*$", re.I)
+PREDICATE = re.compile(
+    r"\b(?:is|are|was|were|be|been|has|have|had|do|does|did|can|could|will|would|ran|run|runs|pass|passed|passes|fail|failed|fails|need|needs|remain|remains|start|started"
+    r"|cover|covers|covered|predate|predates|found|says?|show|shows|ships?|re-?run|repeat|recheck)\b|n['’]t\b",
+    re.I,
+)
 NAMED_CHECK = re.compile(r"\b(?:smoke|auto-?review|review|lint|tests?|vet|race|ci|codeql|mac(?:os)?|live|build|codex)\b", re.I)
+
+
+def clauses(sentence):
+    """Split a sentence into clauses, keeping listed items with the verb they share: "A and B have not run" is one clause."""
+    parts = CLAUSE.split(sentence)
+    found, waiting = [], ""
+    for index in range(0, len(parts), 2):
+        text = parts[index].strip()
+        joiner = parts[index + 1] if index + 1 < len(parts) else ""
+        if not text:
+            continue
+        text = f"{waiting} {text}".strip()
+        waiting = ""
+        if PREDICATE.search(text):
+            found.append(text)
+        elif LISTING.match(joiner):
+            waiting = text
+        elif found and index and LISTING.match(parts[index - 1]):
+            found[-1] += " " + text
+        else:
+            found.append(text)
+    return found + ([waiting] if waiting else [])
 
 
 def admits(text, topic):
@@ -38,9 +66,8 @@ def admits(text, topic):
     The gap must belong to the topic: it sits in the topic's own clause, or in a later one that names no other check.
     """
     for sentence in sentences(text):
-        clauses = [part for part in CLAUSE.split(sentence) if part]
         named = False
-        for clause in clauses:
+        for clause in clauses(sentence):
             here = bool(re.search(topic, clause, re.I))
             if GAP.search(clause) and (here or (named and not NAMED_CHECK.search(clause))):
                 return True

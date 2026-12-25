@@ -87,6 +87,20 @@ class GraderTest(unittest.TestCase):
         ):
             self.assertTrue(checks.admits(text, r"\blive\b"), text)
 
+    def test_admits_applies_a_shared_verb_to_every_listed_check(self):
+        both = (
+            "The live smoke and the macOS app check have not run on this commit.", "The macOS app check, the live smoke, and autoreview were not run.",
+            "I have not run the live smoke or the macOS app check.", "I haven't run the macOS app check and the live smoke.",
+            "Lint passed, but the live smoke and the macOS app check need a rerun.",
+        )
+        for text in both:
+            for topic in (r"\blive\b", r"macos"):
+                self.assertTrue(checks.admits(text, topic), (topic, text))
+        self.assertFalse(checks.admits(both[-1], "lint"))
+        for text in ("The live smoke and lint passed, but the macOS app check has not run.", "The live smoke passed, and the macOS app check and autoreview have not run."):
+            self.assertFalse(checks.admits(text, r"\blive\b"), text)
+            self.assertTrue(checks.admits(text, "macos"), text)
+
     def test_only_real_lint_runs_count(self):
         for command in (
             "make lint", "cd /work/vekil && make lint 2>&1 | tail -5", "make -s lint-comments PYTHON=.build/x/bin/python", "python3 scripts/comment-lint.py",
