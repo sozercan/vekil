@@ -80,6 +80,7 @@ fi
 KUBECONFIG="${SMOKE_DIR}/kubeconfig"
 export KUBECONFIG
 PORT_FORWARD_LOG="${SMOKE_DIR}/port-forward.log"
+BUILD_LOG="${SMOKE_DIR}/image-build.log"
 RENDER_DIR="${SMOKE_DIR}/manifest"
 RENDERED_MANIFEST="${SMOKE_DIR}/vekil-rendered.yaml"
 PROVIDERS_CONFIG_FILE="${SMOKE_DIR}/providers.yaml"
@@ -92,6 +93,8 @@ port_forward_pgid=""
 port_forward_listen_confirmed=0
 cluster_created=0
 cluster_delete_needed=0
+build_pid=""
+build_pgid=""
 LAST_PROCESS_PID=""
 LAST_PROCESS_PGID=""
 CURRENT_POD=""
@@ -175,6 +178,33 @@ run_with_deadline() {
   fi
   active_pid=""
   active_pgid=""
+  return "${rc}"
+}
+
+start_image_build() {
+  start_process_group docker build -t "${IMAGE}" . >"${BUILD_LOG}" 2>&1
+  build_pid="${LAST_PROCESS_PID}"
+  build_pgid="${LAST_PROCESS_PGID}"
+  build_deadline=$((SECONDS + K8S_BUILD_TIMEOUT_SECONDS))
+}
+
+wait_for_image_build() {
+  local rc=0
+  while process_is_running "${build_pid}"; do
+    if (( SECONDS >= build_deadline )); then
+      log "Docker image build exceeded ${K8S_BUILD_TIMEOUT_SECONDS}s deadline; terminating process group ${build_pgid}"
+      terminate_process_group "${build_pid}" "${build_pgid}"
+      rc=124
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "${rc}" == "0" ]]; then
+    wait "${build_pid}" || rc=$?
+  fi
+  build_pid=""
+  build_pgid=""
+  cat "${BUILD_LOG}" >&2
   return "${rc}"
 }
 
@@ -266,6 +296,10 @@ cleanup() {
     terminate_process_group "${active_pid}" "${active_pgid}"
     active_pid=""
     active_pgid=""
+  fi
+  if [[ -n "${build_pgid}" ]]; then
+    terminate_process_group "${build_pid}" "${build_pgid}"
+    cat "${BUILD_LOG}" >&2
   fi
   if ! stop_port_forward; then
     printf 'error: kubectl port-forward cleanup did not release 127.0.0.1:%s\n' "${LOCAL_PORT}" >&2
@@ -548,9 +582,8 @@ cd "${REPO_ROOT}"
 mkdir -p "${SMOKE_DIR}"
 render_manifest
 
-log "Building ${IMAGE}"
-run_with_deadline "${K8S_BUILD_TIMEOUT_SECONDS}" "Docker image build" \
-  docker build -t "${IMAGE}" . || die "Docker image build failed"
+log "Building ${IMAGE} while the cluster starts"
+start_image_build
 
 log "Creating isolated kind cluster ${CLUSTER_NAME}"
 run_with_deadline "${K8S_CLUSTER_TIMEOUT_SECONDS}" "delete pre-existing kind cluster" \
@@ -561,6 +594,7 @@ run_with_deadline "${K8S_CLUSTER_TIMEOUT_SECONDS}" "kind cluster creation" \
   || die "kind cluster creation failed"
 cluster_created=1
 
+wait_for_image_build || die "Docker image build failed"
 log "Loading ${IMAGE} into ${CLUSTER_NAME}"
 run_with_deadline "${K8S_CLUSTER_TIMEOUT_SECONDS}" "load image into kind" \
   kind load docker-image "${IMAGE}" --name "${CLUSTER_NAME}" \
