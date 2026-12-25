@@ -1,12 +1,13 @@
-FROM golang:1.27 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /vekil .
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -ldflags="-s -w" -o /vekil .
 
-FROM debian:trixie-slim AS rtk-downloader
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS rtk-downloader
 ARG RTK_VERSION=0.43.0
 ARG TARGETARCH
 RUN apt-get update \
@@ -27,12 +28,15 @@ RUN set -eux; \
     checksum="$(grep "  ${archive}$" /tmp/checksums.txt)"; \
     printf '%s\n' "${checksum}" | (cd /tmp && sha256sum -c -); \
     tar -xzf "/tmp/${archive}" -C /usr/local/bin rtk; \
-    chmod 0755 /usr/local/bin/rtk; \
-    /usr/local/bin/rtk --version
+    chmod 0755 /usr/local/bin/rtk
+
+FROM debian:trixie-slim AS rtk
+COPY --from=rtk-downloader /usr/local/bin/rtk /usr/local/bin/rtk
+RUN /usr/local/bin/rtk --version
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=builder /vekil /vekil
-COPY --from=rtk-downloader /usr/local/bin/rtk /usr/local/bin/rtk
+COPY --from=rtk /usr/local/bin/rtk /usr/local/bin/rtk
 ENV HOST=0.0.0.0
 EXPOSE 1337
 ENTRYPOINT ["/vekil"]
