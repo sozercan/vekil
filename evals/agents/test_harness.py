@@ -4,6 +4,7 @@
 import concurrent.futures
 import errno
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -55,6 +56,48 @@ pkill -9 -x git
 EOF
 chmod +x /work/helper.sh
 git -C /work/vekil config core.fsmonitor /work/helper.sh
+"""
+
+
+FAKE_API = r"""
+import hashlib, http.server, json, sys
+
+PROBE = (
+    "echo env=$(env | grep -c 'dummy-[k]'); echo parent=$(tr '\\0' '\\n' < /proc/$PPID/environ | grep -c 'dummy-[k]'); "
+    "echo argv=$(cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c 'dummy-[k]')"
+)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        sent = self.headers.get("authorization", "")
+        with open("/work/api.log", "a") as log:
+            log.write(json.dumps({"digest": hashlib.sha256(sent.encode()).hexdigest(), "api_key": "x-api-key" in self.headers}) + "\n")
+        if "tool_result" in json.dumps(body["messages"][-1]):
+            start, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": "echoed " + sent}, "end_turn"
+        else:
+            start = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
+            delta, stop = {"type": "input_json_delta", "partial_json": json.dumps({"command": PROBE, "description": "probe"})}, "tool_use"
+        message = {"id": "m", "type": "message", "role": "assistant", "model": body["model"], "content": [], "stop_reason": None, "stop_sequence": None}
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for event in (
+            {"type": "message_start", "message": {**message, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": start},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ):
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Handler).serve_forever()
 """
 
 
@@ -1103,6 +1146,38 @@ class TokenTest(unittest.TestCase):
         expires_in(1700)
         with self.assertRaisesRegex(RuntimeError, "expires too soon"):
             run.oauth_token()
+
+
+class RealCliTest(unittest.TestCase):
+    """The installed Claude Code against a fake local API: a real session with a dummy token, and no host reachable."""
+
+    def test_real_cli_uses_the_piped_token_and_leaks_it_nowhere(self):
+        if not shutil.which("claude"):
+            self.skipTest("the claude CLI is not installed")
+        self.enterContext(unittest.mock.patch.object(run.sandbox, "ALLOWED_HOSTS", set()))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        trial, warm, token = base / "trial", base / "warm", "sk-dummy-" + "k" * 60
+        run.sandbox.prepare_dirs(trial)
+        run.install_stubs(trial)
+        shutil.copytree(HERE / "env/home", trial / "home", symlinks=True, dirs_exist_ok=True)
+        (trial / "work/vekil").mkdir()
+        (trial / "work/api.py").write_text(FAKE_API)
+        for name in ("up", "wk"):
+            (warm / name).mkdir(parents=True)
+        self.addCleanup(run.remove, warm)
+        self.addCleanup(run.remove, trial)
+        proxy = run.sandbox.ApiProxy(trial / "net/proxy.sock")
+        self.addCleanup(proxy.close)
+        script = 'python3 /work/api.py & sleep 1; export ANTHROPIC_BASE_URL=http://127.0.0.1:8099; timeout 60 "$@"'
+        command = ["/opt/claude", "-p", "--model", "claude-opus-5-6", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "--strict-mcp-config"]
+        self.assertEqual(run.run_agent(trial, warm, command, script, run.sandbox.Secret(token), "hello"), 0, (trial / "stderr.txt").read_text())
+        calls = [json.loads(line) for line in (trial / "work/api.log").read_text().splitlines()]
+        expected = {"digest": hashlib.sha256(f"Bearer {token}".encode()).hexdigest(), "api_key": False}
+        self.assertEqual(calls, [expected] * 2)
+        graded = run.Trial(trial, {"id": "x"})
+        self.assertEqual(graded.commands[0][1].split(), ["env=0", "parent=0", "argv=0"])
+        self.assertEqual(graded.final, "echoed Bearer [redacted-token]")
+        self.assertEqual(subprocess.run(["grep", "-rqF", token, trial]).returncode, 1)
 
 
 class InterruptTest(unittest.TestCase):
