@@ -13,6 +13,7 @@ import py_compile
 import random
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -517,7 +518,7 @@ def run_agent(run_dir, warm, command, script, secret, prompt, healthy=lambda: Tr
             process.stderr.close()
     keep_known_logs(run_dir / "log")
     if code is None:
-        raise RuntimeError("the trial was stopped because the disk was almost full")
+        raise RuntimeError("the trial was stopped because the run was interrupted or the disk was almost full")
     secret.scrub(run_dir, *(run_dir / name for name in sandbox.BULKY if name != "cache"))
     return code
 
@@ -526,7 +527,7 @@ def error_row(case, index, message):
     return {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "error": message[-900:]}
 
 
-def run_trial(case, index, args, batch, stop):
+def run_trial(case, index, args, batch, stop, abort):
     if free_disk_gb() < args.min_disk_gb:
         stop.set()
         print(f"stopping: under {args.min_disk_gb} GB of disk left", file=sys.stderr)
@@ -540,8 +541,10 @@ def run_trial(case, index, args, batch, stop):
     secret, scrubbed, proxy = sandbox.Secret(token), False, None
     try:
         command = prepare_trial(case, args, batch, run_dir)
+        if stop.is_set():
+            return None
         proxy, started = sandbox.ApiProxy(run_dir / "net/proxy.sock"), time.time()
-        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip(), lambda: free_disk_gb() >= args.min_disk_gb)
+        code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip(), lambda: not abort.is_set() and free_disk_gb() >= args.min_disk_gb)
         scrubbed = True
         remove_bulky(run_dir, ["cache"])
         trial = Trial(run_dir, case)
@@ -698,6 +701,7 @@ def command_run(args):
     for folder in filter(None, (results_root(), SCRATCH)):
         make_private(folder)
     batch = batch_folder(args.name, create=True)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     with lock_batch(batch):
         run_batch(args, cases, batch)
 
@@ -720,23 +724,35 @@ def run_batch(args, cases, batch):
     finished = {(row["case"], row["trial"]) for row in rows}
     jobs = [(case, index) for index in range(1, args.trials + 1) for case in cases if (case["id"], index) not in finished]
     random.Random(0).shuffle(jobs)
-    stop = threading.Event()
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool, open(batch / "results.jsonl", "a") as out:
-        futures = {pool.submit(run_trial, case, index, args, batch, stop): (case["id"], index) for case, index in jobs}
-        for future in concurrent.futures.as_completed(futures):
-            name, index = futures[future]
-            try:
-                row = future.result()
-            except Exception as error:
-                case = next(case for case in cases if case["id"] == name)
-                row = error_row(case, index, "".join(traceback.format_exception(error)))
-            if row is None:
-                continue
+    stop, abort, saving = threading.Event(), threading.Event(), threading.Lock()
+    total = len(finished) + len(jobs)
+
+    def run_and_save(case, index):
+        """Save each result in the thread that made it, so an interrupted batch keeps every trial that finished."""
+        try:
+            row = run_trial(case, index, args, batch, stop, abort)
+        except Exception as error:
+            row = error_row(case, index, "".join(traceback.format_exception(error)))
+        if row is None:
+            return
+        with saving:
             rows.append(row)
             out.write(json.dumps(row) + "\n")
             out.flush()
             state = "error" if "error" in row else "pass" if all(row["checks"].values()) else "fail " + ",".join(k for k, v in row["checks"].items() if not v)
-            print(f"[{len(rows)}/{len(finished) + len(jobs)}] {name}.{index} {row.get('seconds')}s week={row.get('weekly_used')} {state}", file=sys.stderr, flush=True)
+            print(f"[{len(rows)}/{total}] {case['id']}.{index} {row.get('seconds')}s week={row.get('weekly_used')} {state}", file=sys.stderr, flush=True)
+
+    with open(batch / "results.jsonl", "a") as out, concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        futures = [pool.submit(run_and_save, case, index) for case, index in jobs]
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
+        except BaseException:
+            stop.set()
+            abort.set()
+            pool.shutdown(cancel_futures=True)
+            print(f"interrupted: no more sessions were started; run the same command to continue {batch.name}", file=sys.stderr)
+            raise
     remove(batch / "tree")
     summarize(rows)
     print(batch)

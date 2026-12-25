@@ -25,7 +25,8 @@ python3 evals/agents/run.py regrade kept                         # after editing
 the same cases. A case passes only when all of its checks pass. The summary also
 counts trials in which an unquoted glob made zsh abort a search, since that
 failure can happen in any task. Rerunning a batch with the same `--name` and
-settings continues it and repeats only trials that errored or never finished. The
+settings continues it and repeats only trials that errored or never finished.
+Interrupting a run stops its sessions, starts no more, and keeps finished trials. The
 runner refuses to continue when the source, home, stubs, a case, or the runner itself
 changed.
 
@@ -62,6 +63,10 @@ Create `evals/agents/cases/<name>/`:
   `evals/agents/checks.py`. When a case asks for a fix, grade the behavior with
   `pushed_code_passes` and a Go test in `evals/agents/hidden`, which the agent
   never sees.
+
+The short-answer cases allow under 200 words before the closing `80/20` recap,
+matching the rule in `CLAUDE.md`, plus at most 100 words in the recap. The recap is a
+personal reply format, not part of the project's instructions, so it has its own limit.
 
 Give each family a `dev` case and a `holdout` case with a different task. Change
 instructions based on `dev` results only. Write cases from scratch: never paste

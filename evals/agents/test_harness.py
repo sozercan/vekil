@@ -1105,6 +1105,50 @@ class TokenTest(unittest.TestCase):
             run.oauth_token()
 
 
+class InterruptTest(unittest.TestCase):
+    def test_interrupted_run_saves_results_and_starts_nothing_more(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tools, wheels = base / "bin", base / "state/vekil-agent-evals/wheels" / run.wheel_key(run.ROOT / "scripts/comment-lint-requirements.txt")
+        for folder in (tools, wheels, base / "config"):
+            folder.mkdir(parents=True)
+        (wheels / "none.whl").touch()
+        oauth = {"accessToken": "dummy-token-" + "n" * 40, "expiresAt": 4102444800000}
+        (base / "config/.credentials.json").write_text(json.dumps({"claudeAiOauth": oauth}))
+        fake = tools / "claude"
+        fake.write_text(
+            "#!/usr/bin/env bash\n[ \"$1\" != --version ] || { echo fake 1.0; exit; }\n"
+            "[ ! -e /opt/slow ] || sleep 600\necho '{\"type\":\"result\",\"result\":\"info\"}'\n"
+        )
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "XDG_STATE_HOME": str(base / "state"), "CLAUDE_CONFIG_DIR": str(base / "config")}
+        env.pop("EVAL_SCRATCH_DIR", None)
+        code = (
+            "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv.pop(1)); import run\n"
+            "original = run.prepare_trial\n"
+            "def prepare(case, args, batch, folder):\n"
+            "    command = original(case, args, batch, folder)\n"
+            "    if not folder.name.endswith('.1'): (folder / 'opt/slow').touch()\n"
+            "    return command\n"
+            "run.prepare_trial, run.POLL_SECONDS, run.random.Random = prepare, 0.5, lambda _: type('Keep', (), {'shuffle': lambda self, jobs: None})()\n"
+            "run.main()"
+        )
+        command = [sys.executable, "-c", code, HERE, "run", "guard-advice-only", "--trials", "4", "--jobs", "1", "--name", "t", "--min-disk-gb", "0", "--min-free-gb", "0"]
+        process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        batch = base / "state/vekil-agent-evals/t"
+        deadline = time.time() + 40
+        while not (batch / "guard-advice-only.2/stream.jsonl").exists() and time.time() < deadline:
+            time.sleep(0.1)
+        time.sleep(1)
+        process.terminate()
+        _, errors = process.communicate(timeout=30)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn("no more sessions were started", errors)
+        rows = [json.loads(line) for line in (batch / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([row["trial"] for row in rows if "checks" in row], [1], errors)
+        self.assertEqual(sorted(path.name for path in batch.glob("guard-*")), ["guard-advice-only.1", "guard-advice-only.2"])
+        self.assertFalse(set(run.sandbox.BULKY) & {path.name for path in (batch / "guard-advice-only.2").iterdir()})
+
+
 class SetupFailureTest(unittest.TestCase):
     def setUp(self):
         self.batch = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1114,7 +1158,7 @@ class SetupFailureTest(unittest.TestCase):
         self.args = unittest.mock.Mock(min_disk_gb=0, min_free_gb=0, keep_repositories=True, home=HERE / "env/home", system_append=None)
 
     def attempt(self):
-        return run.run_trial(self.case, 1, self.args, self.batch, threading.Event())
+        return run.run_trial(self.case, 1, self.args, self.batch, threading.Event(), threading.Event())
 
     def test_expired_or_missing_sign_in_creates_nothing(self):
         before = threading.active_count(), len(os.listdir("/proc/self/fd"))
