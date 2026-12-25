@@ -168,6 +168,7 @@ func TestWaitLifecycleWorkersCompletedWinsExpiredContext(t *testing.T) {
 }
 
 func TestInferenceLifecycleDetachesClientCancellationUntilShutdown(t *testing.T) {
+	t.Parallel()
 	upstreamStarted := make(chan struct{})
 	upstreamCanceled := make(chan struct{})
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {

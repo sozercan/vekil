@@ -52,6 +52,7 @@ func TestDurableStateLifecycleBackgroundFinalizationWaitsForWorker(t *testing.T)
 }
 
 func TestDurableStateLifecycleRetainsLockUntilDrain(t *testing.T) {
+	t.Parallel()
 	s, config := newDurableStoreFixture(t, 4)
 	h := &ProxyHandler{stateBindings: s}
 	if !h.beginLifecycleWorker() {

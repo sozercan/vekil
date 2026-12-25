@@ -446,6 +446,7 @@ func TestCopilotFusionTierGating(t *testing.T) {
 }
 
 func TestCopilotFusionCoalescesConcurrentTierDiscovery(t *testing.T) {
+	t.Parallel()
 	upstream := newCopilotFusionTestUpstream(t, "unused")
 	upstream.plan.Store(copilotFusionTestPlan("hydrafusion", "solo", "generation:resp-model:max"))
 	upstream.metaDelay.Store(int64(200 * time.Millisecond))

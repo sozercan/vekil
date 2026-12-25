@@ -5608,6 +5608,7 @@ func TestShutdownWebSocketSessions_SendsGoingAwayToWritableClients(t *testing.T)
 }
 
 func TestShutdownWebSocketSessions_HardClosesAllBackpressuredSessions(t *testing.T) {
+	t.Parallel()
 	handler := &ProxyHandler{
 		responsesWSSessions: make(map[*responsesWebSocketSession]struct{}),
 	}
@@ -5649,6 +5650,7 @@ func TestShutdownWebSocketSessions_HardClosesAllBackpressuredSessions(t *testing
 }
 
 func TestBeginShutdownBeforeWebSocketDrainPreservesGoingAwayClose(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	var startedOnce sync.Once
@@ -5689,12 +5691,7 @@ func TestBeginShutdownBeforeWebSocketDrainPreservesGoingAwayClose(t *testing.T) 
 		t.Fatal("BeginShutdown did not cancel active websocket inference")
 	}
 
-	var early *readResult
-	select {
-	case result := <-readDone:
-		early = &result
-	case <-time.After(100 * time.Millisecond):
-	}
+	waitForResponsesWebSocketTurnEnd(t, handler)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	if err := handler.ShutdownWebSocketSessions(ctx); err != nil {
@@ -5702,18 +5699,14 @@ func TestBeginShutdownBeforeWebSocketDrainPreservesGoingAwayClose(t *testing.T) 
 	}
 	cancel()
 
-	if early != nil {
-		if early.err == nil {
-			t.Fatalf("received websocket data frame before graceful drain: type=%d payload=%s", early.messageType, early.payload)
-		}
-		t.Fatalf("websocket closed before graceful drain: %v", early.err)
-	}
-
 	var result readResult
 	select {
 	case result = <-readDone:
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for websocket GoingAway close")
+	}
+	if result.err == nil {
+		t.Fatalf("received websocket data frame before the graceful close: type=%d payload=%s", result.messageType, result.payload)
 	}
 	var closeErr *websocket.CloseError
 	if !errors.As(result.err, &closeErr) {
@@ -5948,6 +5941,7 @@ func TestHandleResponsesWebSocket_LegacyFailureUsageDoesNotAffectExplicitRoutePh
 }
 
 func TestHandleResponsesWebSocket_StreamFailureStatsSurviveClientCloseAtDelivery(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		second     string
@@ -6720,6 +6714,33 @@ func waitForResponsesWebSocketSessionCount(t *testing.T, handler *ProxyHandler, 
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("responses websocket session count = %d, want %d", got, want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func waitForResponsesWebSocketTurnEnd(t *testing.T, handler *ProxyHandler) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		handler.responsesWSSessionsMu.Lock()
+		sessions, active := len(handler.responsesWSSessions), 0
+		for session := range handler.responsesWSSessions {
+			session.inflightMu.Lock()
+			if session.inflightCancel != nil {
+				active++
+			}
+			session.inflightMu.Unlock()
+		}
+		handler.responsesWSSessionsMu.Unlock()
+		if sessions == 0 {
+			t.Fatal("websocket session closed before graceful drain")
+		}
+		if active == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("canceled websocket turn never ended")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -7606,6 +7627,7 @@ func (b *lateTerminalResponsesBody) Close() error {
 }
 
 func TestHandleResponsesWebSocket_EarlyWriteFailureDrainsLateTerminalBeforeCancel(t *testing.T) {
+	t.Parallel()
 
 	releaseTerminal := make(chan struct{})
 	upstreamContext := make(chan context.Context, 1)
@@ -7985,6 +8007,7 @@ func (b *terminalAfterContextDoneBody) Read(p []byte) (int, error) {
 func (*terminalAfterContextDoneBody) Close() error { return nil }
 
 func TestHandleResponsesWebSocket_PreservesUpstreamTimeoutTerminalAndReplayState(t *testing.T) {
+	t.Parallel()
 	stream := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-timeout-race\",\"output\":[{\"type\":\"message\"}],\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}\n\n"
 	handler := newRoundTripTestProxyHandler(t, func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -8105,6 +8128,7 @@ func TestHandleResponsesWebSocket_CRLFEventNameCompletesConsistently(t *testing.
 }
 
 func TestHandleResponsesWebSocket_OversizedTerminalFailureRetainsUsage(t *testing.T) {
+	t.Parallel()
 	payload := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp-overflow-usage","output":"%s","usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}}`, strings.Repeat("x", openAIStreamScannerMaxBuffer+4096))
 	stream := "event: response.completed\ndata: " + payload + "\n\n"
 	handler := newRoundTripTestProxyHandler(t, func(req *http.Request) (*http.Response, error) {

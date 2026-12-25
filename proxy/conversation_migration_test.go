@@ -153,6 +153,7 @@ func conversationCompleted(t *testing.T, recorder *httptest.ResponseRecorder, st
 }
 
 func TestConversationMigrationPreservesToolsBranchesAndRestart(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			var failed atomic.Bool
@@ -277,6 +278,7 @@ func TestConversationMigrationFullHistoryAndIsolation(t *testing.T) {
 }
 
 func TestConversationMigrationBlocksUnsafeRequestsAndRetries(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"unknown ID", "compaction", "unmatched result", "pending tool", "ambiguous write", "partial stream", "encrypted rejection"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends, west atomic.Int32

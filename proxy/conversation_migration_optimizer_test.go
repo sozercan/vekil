@@ -12,6 +12,7 @@ import (
 )
 
 func TestConversationMigrationReappliesToolOutputOptimizer(t *testing.T) {
+	t.Parallel()
 	for _, protocol := range []string{"http", "sse", "websocket"} {
 		t.Run(protocol, func(t *testing.T) {
 			originalOutput := strings.Repeat("original tool output ", 64)

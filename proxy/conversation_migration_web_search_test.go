@@ -36,6 +36,7 @@ func conversationWebSearchCodexReplay() []any {
 }
 
 func TestConversationMigrationReplaysWebSearchToDeclaredTargets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		declared    bool
@@ -126,6 +127,7 @@ func TestConversationMigrationReplaysWebSearchToDeclaredTargets(t *testing.T) {
 }
 
 func TestConversationMigrationForwardsUnsupportedStateUnprotected(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"hosted tool definition", "image input", "hosted output"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int32

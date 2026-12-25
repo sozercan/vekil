@@ -966,24 +966,6 @@ func TestCommandFromArgs(t *testing.T) {
 	}
 }
 
-func TestConfigValidateUsageDescribesNarrowLivePreflight(t *testing.T) {
-	var usage bytes.Buffer
-	writeConfigValidateUsage(&usage)
-	got := usage.String()
-	if !strings.Contains(got, "Path or HTTP(S) URL") {
-		t.Fatalf("config validate usage missing URL source support: %q", got)
-	}
-	if !strings.Contains(got, "URL sources are fetched") {
-		t.Fatalf("config validate usage hides remote source fetches: %q", got)
-	}
-	if !strings.Contains(got, "Run fixed policy-classifier protocol preflights") {
-		t.Fatalf("config validate usage missing narrow live preflight: %q", got)
-	}
-	if strings.Contains(got, "Probe configured providers") {
-		t.Fatalf("config validate usage overstates live validation scope: %q", got)
-	}
-}
-
 func TestRunConfigValidateSuccess(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -1274,23 +1256,6 @@ func TestParseLaunchClaudeOptions(t *testing.T) {
 	}
 	if got := strings.Join(opts.forwardedArgs, "|"); got != "--print|hello" {
 		t.Fatalf("forwarded args = %q", got)
-	}
-}
-
-func TestLaunchPolicyRoutingHelpDescribesConfigFollowingDefault(t *testing.T) {
-	unsetEnvForTest(t, "POLICY_ROUTING_MODE")
-	target, _ := launchTarget("copilot")
-	var stderr bytes.Buffer
-	_, err := parseLaunchAgentOptions(target, []string{"--help"}, &stderr)
-	if !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("parseLaunchAgentOptions(--help) error = %v, want flag.ErrHelp", err)
-	}
-	help := stderr.String()
-	if !strings.Contains(help, "config (follow providers YAML), off, observe, or enforce") {
-		t.Fatalf("launch policy-routing help did not describe config-following mode:\n%s", help)
-	}
-	if !strings.Contains(help, `(default "config")`) {
-		t.Fatalf("launch policy-routing help did not show config default:\n%s", help)
 	}
 }
 

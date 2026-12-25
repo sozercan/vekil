@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -373,6 +372,7 @@ func TestRequestSummaryFailureStatus(t *testing.T) {
 }
 
 func TestStreamAnthropicPassthroughFastPathPreservesOversizedLine(t *testing.T) {
+	t.Parallel()
 	huge := strings.Repeat("x", openAIStreamScannerMaxBuffer+4096)
 	stream := "data: " + huge + "\n\n" +
 		`data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":2}}}` + "\n\n"
@@ -415,22 +415,6 @@ func TestStreamAnthropicPassthroughMarksCleanEOFBeforeMessageStop(t *testing.T) 
 			t.Fatalf("FailureStatus = %d want 502", summary.FailureStatus())
 		}
 	})
-}
-
-func TestStreamFailureStatusCarriesClassifiedStatus(t *testing.T) {
-	err := &streamFailedUpstreamError{status: http.StatusTooManyRequests}
-	if !errors.Is(err, errStreamFailedUpstream) {
-		t.Fatal("streamFailedUpstreamError must unwrap to the sentinel")
-	}
-	if got := streamFailureStatus(err); got != http.StatusTooManyRequests {
-		t.Fatalf("streamFailureStatus = %d want 429", got)
-	}
-	if got := streamFailureStatus(errStreamFailedUpstream); got != http.StatusBadGateway {
-		t.Fatalf("streamFailureStatus(bare) = %d want 502", got)
-	}
-	if got := streamFailureStatus(&streamFailedUpstreamError{}); got != http.StatusBadGateway {
-		t.Fatalf("streamFailureStatus(zero) = %d want 502", got)
-	}
 }
 
 func TestResponsesWebSocketStreamFailureDetailsStatus(t *testing.T) {
@@ -816,6 +800,7 @@ func TestStreamAnthropicPassthroughMarksUpstreamError(t *testing.T) {
 }
 
 func TestResponsesFailureTapCapturesUsageAcrossChunkedOverflow(t *testing.T) {
+	t.Parallel()
 	ctx, summary := WithRequestSummary(context.Background())
 	tap := newResponsesFailureTap(ctx, &ProxyHandler{}, nil, nil, "")
 

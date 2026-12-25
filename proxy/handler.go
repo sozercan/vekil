@@ -1147,23 +1147,6 @@ func (h *ProxyHandler) ServerWriteTimeout() time.Duration {
 	return h.effectiveStreamingUpstreamTimeout() + upstreamTimeout
 }
 
-func setCopilotHeaders(req *http.Request, token string) {
-	setCopilotHeadersWithConfig(req, token, CopilotHeaderConfig{})
-}
-
-func setCopilotHeadersWithConfig(req *http.Request, token string, cfg CopilotHeaderConfig) {
-	cfg = cfg.withDefaults()
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("editor-version", cfg.EditorVersion)
-	req.Header.Set("editor-plugin-version", cfg.EditorPluginVersion)
-	req.Header.Set("user-agent", cfg.UserAgent)
-	req.Header.Set("copilot-integration-id", cfg.IntegrationID)
-	req.Header.Set("x-github-api-version", cfg.GitHubAPIVersion)
-	req.Header.Set("x-request-id", uuid.New().String())
-	req.Header.Set("openai-intent", cfg.OpenAIIntent)
-	req.Header.Set("Content-Type", "application/json")
-}
-
 func clearCopilotHeaders(headers http.Header) {
 	for _, header := range []string{
 		"Authorization",
@@ -1859,10 +1842,6 @@ func reserveMergedModelOwner(owners map[string]mergedModelReservation, model pro
 		owners[alias] = reservation
 	}
 	return true, nil
-}
-
-func transformModelsResponse(body []byte) []byte {
-	return transformModelsResponseWithCompatibility(body, nil, nil)
 }
 
 func copilotAutoCompactTokenLimit(contextWindow, totalWindow *int64, maxOutputTokens json.RawMessage) *int64 {

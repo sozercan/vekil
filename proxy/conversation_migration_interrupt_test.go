@@ -139,6 +139,7 @@ func conversationInterruptEvent(t *testing.T, eventType string, fields map[strin
 }
 
 func TestConversationMigrationClientInterruptKeepsConversationUsable(t *testing.T) {
+	t.Parallel()
 	seedReasoning := map[string]any{"type": "reasoning", "encrypted_content": "seed-encrypted", "summary": []any{}}
 	interruptedReasoning := map[string]any{"type": "reasoning", "encrypted_content": "interrupted-encrypted", "summary": []any{}}
 	interruptedCall := map[string]any{"type": "function_call", "call_id": "call-interrupted", "name": "edit", "arguments": "{}"}
@@ -273,6 +274,7 @@ func TestConversationMigrationClientInterruptKeepsConversationUsable(t *testing.
 }
 
 func TestConversationMigrationInterruptKeepsUncertainTurnsBlocked(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"upstream reset before client cancel", "upstream cut before client cancel", "reused response ID"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int32

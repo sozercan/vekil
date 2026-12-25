@@ -12,6 +12,7 @@ import (
 )
 
 func TestProxyLogsDoNotIncludeRequestBodies(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("read proxy package directory: %v", err)

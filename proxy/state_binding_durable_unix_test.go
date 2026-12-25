@@ -42,6 +42,7 @@ func TestDurableStateFilesystemUsesDescriptor(t *testing.T) {
 }
 
 func TestDurableStateFilesystemChecksBothFileOpens(t *testing.T) {
+	t.Parallel()
 	for _, failAt := range []int{1, 2} {
 		for _, failure := range []error{errDurableStatePlatform, errDurableStatePath} {
 			t.Run(fmt.Sprintf("file-open=%d/%v", failAt, failure), func(t *testing.T) {

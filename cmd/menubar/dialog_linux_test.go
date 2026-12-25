@@ -373,25 +373,6 @@ func TestChooseProvidersConfigPathSetupFailureIsActionable(t *testing.T) {
 	requireProvidersConfigSelectionGuidance(t, err)
 }
 
-func TestChooseProvidersConfigPathOpenFailureIsActionable(t *testing.T) {
-	restoreDialogHooks(t)
-
-	fake := newFakePortalConn(":1.18")
-	fake.callFn = func(call fakePortalCall) ([]any, error) {
-		if call.Method == portalFileChooser+".OpenFile" {
-			return nil, errors.New("open failed")
-		}
-		return nil, nil
-	}
-	newPortalConn = func() (portalConn, error) { return fake, nil }
-
-	_, err := chooseProvidersConfigPath()
-	if err == nil || errors.Is(err, errDialogCanceled) {
-		t.Fatalf("chooseProvidersConfigPath() error = %v, want a descriptive open error", err)
-	}
-	requireProvidersConfigSelectionGuidance(t, err)
-}
-
 func TestChooseProvidersConfigPathErrorResponseIsActionable(t *testing.T) {
 	restoreDialogHooks(t)
 

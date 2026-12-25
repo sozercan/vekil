@@ -64,6 +64,7 @@ func TestStateBindingStatsUnavailable(t *testing.T) {
 }
 
 func TestDurableStateStatsCapacityAndTombstones(t *testing.T) {
+	t.Parallel()
 	store, config := newDurableStoreFixture(t, 100)
 	h := &ProxyHandler{stateBindings: store}
 	owner := durableFixtureOwner()
@@ -153,6 +154,7 @@ func TestDurableStateStatsDatabaseSizeAndLargeCapacity(t *testing.T) {
 }
 
 func TestDurableStateStatsFollowOpenFileAfterRename(t *testing.T) {
+	t.Parallel()
 	for _, reopen := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reopened=%t", reopen), func(t *testing.T) {
 			store, config := newDurableStoreFixture(t, 2048)
@@ -254,6 +256,7 @@ func TestDurableStateStatsFrozenAndClosed(t *testing.T) {
 }
 
 func TestDurableStateStatsConcurrentClientsAndClose(t *testing.T) {
+	t.Parallel()
 	const clients, perClient = 8, 16
 	store, _ := newDurableStoreFixture(t, clients*perClient)
 	h := &ProxyHandler{stateBindings: store}

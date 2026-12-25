@@ -20,6 +20,7 @@ func (s *durableFixtureTokenSource) AccessToken(context.Context) (string, error)
 }
 
 func TestDurableResponsesAzureAdmissionRefresh(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, request, principal string
 		seed                     bool

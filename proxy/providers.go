@@ -1688,16 +1688,6 @@ func filterProviderModels(provider *providerRuntime, models []providerModel) []p
 	return filtered
 }
 
-func needsDynamicProviderModelValidation(providers map[string]*providerRuntime) bool {
-	multipleProviders := len(providers) > 1
-	for _, provider := range providers {
-		if providerUsesDynamicModels(provider) && (multipleProviders || providerHasModelFilters(provider)) {
-			return true
-		}
-	}
-	return false
-}
-
 func (h *ProxyHandler) providerSetupNeedsDynamicModelValidation(setup *providerSetup) bool {
 	if h == nil || setup == nil {
 		return false

@@ -16,6 +16,7 @@ import (
 )
 
 func TestExplicitResponsesStateLossRejectsContinuationBeforeDispatch(t *testing.T) {
+	t.Parallel()
 	fields := []struct {
 		name      string
 		body      string

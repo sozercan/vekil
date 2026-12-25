@@ -211,6 +211,7 @@ func TestTranslateChatMessagesToResponsesLeavesRetainedToolTurnsByteIdentical(t 
 }
 
 func TestTranslateChatMessagesToResponsesKeepsUpstreamInputPrefixStableWithinBlock(t *testing.T) {
+	t.Parallel()
 	sweeps := []struct{ first, last, step int }{
 		{2*reasoningToolTurnBlock - 10, 2*reasoningToolTurnBlock + 15, 1},
 		{3*reasoningToolTurnBlock - 10, 3*reasoningToolTurnBlock + 15, 1},

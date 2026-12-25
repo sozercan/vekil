@@ -48,6 +48,7 @@ func durableWireRequest(h *ProxyHandler, body string, stream, turn bool) *httpte
 }
 
 func TestDurableResponsesReopenKeepsExactIssuer(t *testing.T) {
+	t.Parallel()
 	fields := []struct {
 		name, body string
 		turn       bool
@@ -114,6 +115,7 @@ func TestDurableResponsesReopenKeepsExactIssuer(t *testing.T) {
 }
 
 func TestDurableResponsesChangedOwnerRejectedBeforeSend(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"key", "endpoint", "deployment", "provider", "tenant"} {
 		t.Run(change, func(t *testing.T) {
 			var calls atomic.Int32
@@ -165,6 +167,7 @@ func TestDurableResponsesChangedOwnerRejectedBeforeSend(t *testing.T) {
 }
 
 func TestDurableResponsesFaultPreventsStateExposure(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		for _, after := range []bool{false, true} {
 			t.Run(fmt.Sprintf("stream=%t/after=%t", stream, after), func(t *testing.T) {
@@ -202,6 +205,7 @@ func TestDurableResponsesFaultPreventsStateExposure(t *testing.T) {
 }
 
 func TestDurableResponsesStorageErrors(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"header", "json", "sse"} {
 		for _, fault := range []string{"io", "capacity"} {
 			t.Run(stage+"/"+fault, func(t *testing.T) {

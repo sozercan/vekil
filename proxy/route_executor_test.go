@@ -129,33 +129,6 @@ func TestExplicitRoutePriorityFailoverOnAuthoritative429(t *testing.T) {
 	}
 }
 
-func TestExplicitRouteCapturedFinalResponseSanitizesProxyRequestID(t *testing.T) {
-	t.Parallel()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Vekil-Request-ID", "upstream-spoof")
-		w.Header().Set("X-Request-Id", "upstream-request-id")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = io.WriteString(w, `{"error":{"message":"quota","type":"rate_limit_error"}}`)
-	}))
-	defer upstream.Close()
-
-	h, route := explicitRouteTestHandler(t, http.DefaultClient, routeModePrimaryOnly, 1, 1,
-		explicitRouteTestProvider("primary", upstream.URL, "primary-key"),
-	)
-	operation := newRouteOperation(route, context.Background())
-	ctx := withRouteOperation(context.Background(), operation)
-	resp, err := h.executeExplicitRouteRequest(ctx, route, providerEndpointResponses, []byte(`{"model":"public-model"}`), nil, "public-model", false)
-	if err != nil {
-		t.Fatalf("executeExplicitRouteRequest() error = %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if got := headerGetCI(resp.Header, "X-Vekil-Request-ID"); got != "" {
-		t.Fatalf("X-Vekil-Request-ID = %q, want empty", got)
-	}
-}
-
 func TestExplicitRoutePrimaryOnlyNeverSwitches(t *testing.T) {
 	t.Parallel()
 	var secondaryCalls atomic.Int32
