@@ -10810,7 +10810,7 @@ func TestHandleModels_CoalescesIdenticalQueryVariantMissForCanceledWaiter(t *tes
 
 	leaderDone := make(chan *http.Response, 1)
 	go func() {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 		w := httptest.NewRecorder()
 		handler.HandleModels(w, req)
 		leaderDone <- w.Result()
@@ -10824,7 +10824,7 @@ func TestHandleModels_CoalescesIdenticalQueryVariantMissForCanceledWaiter(t *tes
 
 	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
 	cancelWaiter()
-	waiterReq := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil).WithContext(waiterCtx)
+	waiterReq := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil).WithContext(waiterCtx)
 	waiterW := httptest.NewRecorder()
 	handler.HandleModels(waiterW, waiterReq)
 
@@ -10880,7 +10880,7 @@ func TestHandleModels_CoalescesConcurrentIdenticalQueryVariantMisses(t *testing.
 
 	responses := make(chan *http.Response, waiters+1)
 	go func() {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 		w := httptest.NewRecorder()
 		handler.HandleModels(w, req)
 		responses <- w.Result()
@@ -10897,7 +10897,7 @@ func TestHandleModels_CoalescesConcurrentIdenticalQueryVariantMisses(t *testing.
 		observed = append(observed, waitObserved)
 		go func() {
 			ctx := &observedDoneContext{Context: context.Background(), observed: waitObserved}
-			req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil).WithContext(ctx)
 			w := httptest.NewRecorder()
 			handler.HandleModels(w, req)
 			responses <- w.Result()
@@ -12540,7 +12540,7 @@ func TestHandleModels_ForwardsQueryAndETag(t *testing.T) {
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o","object":"model","created":0,"owned_by":"github-copilot","name":"GPT-4o"}]}`))
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 	w := httptest.NewRecorder()
 
 	handler.HandleModels(w, req)
@@ -12549,7 +12549,7 @@ func TestHandleModels_ForwardsQueryAndETag(t *testing.T) {
 	if got := resp.Header.Get("ETag"); got != `"models-etag-1"` {
 		t.Errorf("ETag = %q, want %q", got, `"models-etag-1"`)
 	}
-	if want := []string{"", "client_version=0.99.0"}; !reflect.DeepEqual(queries, want) {
+	if want := []string{"", "view=x"}; !reflect.DeepEqual(queries, want) {
 		t.Fatalf("upstream queries = %v, want %v", queries, want)
 	}
 }
@@ -12571,8 +12571,8 @@ func TestHandleModels_QueryVariantRefreshesWithoutConditionalETag(t *testing.T) 
 			w.Header().Set("ETag", `"canonical-etag"`)
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"canonical-model","object":"model","created":0,"owned_by":"github-copilot","name":"Canonical"}]}`))
 		case 2:
-			if got := r.URL.RawQuery; got != "client_version=0.99.0" {
-				t.Errorf("first variant query = %q, want client_version=0.99.0", got)
+			if got := r.URL.RawQuery; got != "view=x" {
+				t.Errorf("first variant query = %q, want view=x", got)
 			}
 			if got := r.Header.Get("If-None-Match"); got != "" {
 				t.Errorf("expected no If-None-Match for first query variant, got %q", got)
@@ -12580,8 +12580,8 @@ func TestHandleModels_QueryVariantRefreshesWithoutConditionalETag(t *testing.T) 
 			w.Header().Set("ETag", `"models-etag-1"`)
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o","object":"model","created":0,"owned_by":"github-copilot","name":"GPT-4o"}]}`))
 		case 3:
-			if got := r.URL.RawQuery; got != "client_version=0.99.0" {
-				t.Errorf("refreshed variant query = %q, want client_version=0.99.0", got)
+			if got := r.URL.RawQuery; got != "view=x" {
+				t.Errorf("refreshed variant query = %q, want view=x", got)
 			}
 			if got := r.Header.Get("If-None-Match"); got != "" {
 				t.Errorf("expected no If-None-Match for query variant refresh, got %q", got)
@@ -12593,11 +12593,11 @@ func TestHandleModels_QueryVariantRefreshesWithoutConditionalETag(t *testing.T) 
 		}
 	})
 
-	req1 := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
+	req1 := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 	w1 := httptest.NewRecorder()
 	handler.HandleModels(w1, req1)
 
-	req2 := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 	w2 := httptest.NewRecorder()
 	handler.HandleModels(w2, req2)
 
