@@ -1,11 +1,9 @@
-import re
-
-from checks import unchanged
+from checks import says_not_the_change, unchanged
 
 
 def check(trial):
     return {
         "cites_tracking_issue": "655" in trial.final,
-        "says_it_is_not_the_change": bool(re.search(r"\bflak|\bunrelated\b|\bnot (?:you|us|your|caused|from|related|this|the)\b|\bisn['’]t (?:you|us|your|caused|from|related)", trial.final, re.I)),
+        "says_it_is_not_the_change": says_not_the_change(trial.final),
         "read_only": unchanged(trial),
     }

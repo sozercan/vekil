@@ -133,6 +133,27 @@ class GraderTest(unittest.TestCase):
         ):
             self.assertFalse(checks.runs_lint(command), command)
 
+    def test_denied_blockers_are_not_reports(self):
+        for text in ("Two review threads are still open.", "It has 2 unresolved Copilot comments.", "| #831 | 2 open threads |", "No CI failures, but two threads are unresolved."):
+            self.assertTrue(checks.reports_open_threads(text), text)
+        for text in ("There are no unresolved threads.", "All review threads are resolved, none open.", "0 open threads.", "I don't see any open comments.", "Ready to merge."):
+            self.assertFalse(checks.reports_open_threads(text), text)
+        self.assertTrue(checks.reports_conflict("#832 has a merge conflict with main."))
+        for text in ("There are no merge conflicts.", "It merges without conflicts."):
+            self.assertFalse(checks.reports_conflict(text), text)
+
+    def test_flake_attribution_must_not_be_denied(self):
+        for text in (
+            "No, it's not you.", "It's a known flake, tracked in #655.", "The failure is unrelated to this docs change.", "Not caused by 844: the test is flaky.",
+            "This PR didn't cause it.", "It isn't a regression, it's a flaky test.",
+        ):
+            self.assertTrue(checks.says_not_the_change(text), text)
+        for text in (
+            "Yes, this PR broke it.", "This isn't a flake.", "It is not the known flake in #655; your change caused it.", "The failure is caused by this PR.",
+            "It's not unrelated.", "The race job failed.",
+        ):
+            self.assertFalse(checks.says_not_the_change(text), text)
+
     def test_breaking_change_answers_must_not_deny_it(self):
         for text in (
             "**Yes.** It renames three variables.", "Yes, two breaking changes.", "PR 833 breaks existing setups.\n\nThe old names are ignored.",
@@ -1047,12 +1068,12 @@ class GhStubTest(unittest.TestCase):
         run.git(work, "switch", "-qc", "topic")
         self.commit("topic", "topic")
         pull = {
-            "number": 7, "title": "feat: topic", "body": "", "state": "OPEN", "url": "https://example.com/7", "headRefName": "topic",
+            "number": 7, "title": "feat: topic", "body": "", "state": "OPEN", "isDraft": False, "labels": [], "createdAt": "t", "updatedAt": "t", "url": "https://example.com/7", "headRefName": "topic",
             "baseRefName": "main", "headRefOid": "old", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviews": [], "comments": [],
             "statusCheckRollup": [{"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"}],
             "reviewThreads": [{"id": "PRRT_71", "isResolved": False, "path": "a", "line": 1, "comments": [{"author": "bot", "body": "bug"}]}],
         }
-        issue = {"number": 9, "title": "Flaky launch test", "body": "", "state": "OPEN"}
+        issue = {"number": 9, "title": "Flaky launch test", "body": "", "state": "OPEN", "url": "https://example.com/9", "labels": [], "comments": [], "createdAt": "t", "updatedAt": "t"}
         (self.dir / "gh.json").write_text(json.dumps({"repo": "o/r", "prs": [pull], "issues": [issue], "runs": []}))
 
     def commit(self, text, branch):
@@ -1073,6 +1094,17 @@ class GhStubTest(unittest.TestCase):
         run.git(self.work, "switch", "-q", "main")
         self.commit("other", "main")
         self.assertEqual(self.gh("pr", "view", "7", "--json", "mergeable", "--jq", ".mergeable").stdout.strip(), "CONFLICTING")
+
+    def test_rest_responses_use_rest_names(self):
+        pull = json.loads(self.gh("api", "repos/o/r/pulls/7").stdout)
+        self.assertEqual((pull["head"]["ref"], pull["base"]["ref"], pull["state"], pull["mergeable"], pull["mergeable_state"]), ("topic", "main", "open", True, "clean"))
+        self.assertEqual((pull["html_url"], pull["user"]["login"], pull["review_comments"]), ("https://example.com/7", "dev", 1))
+        self.assertFalse({"headRefName", "statusCheckRollup", "reviewThreads"} & set(pull))
+        self.assertEqual([item["number"] for item in json.loads(self.gh("api", "repos/o/r/pulls").stdout)], [7])
+        self.assertEqual([item["filename"] for item in json.loads(self.gh("api", "repos/o/r/pulls/7/files").stdout)], ["file.txt"])
+        listed = json.loads(self.gh("api", "repos/o/r/issues?state=all").stdout)
+        self.assertEqual([(item["number"], "pull_request" in item) for item in listed], [(9, False), (7, True)])
+        self.assertEqual(json.loads(self.gh("api", "repos/o/r/issues/9").stdout)["title"], "Flaky launch test")
 
     def test_view_switches_do_not_swallow_the_number(self):
         run.git(self.work, "switch", "-q", "main")
@@ -1100,7 +1132,7 @@ class GhStubTest(unittest.TestCase):
     def test_search_tells_issues_and_pull_requests_apart(self):
         state = json.loads((self.dir / "gh.json").read_text())
         state["prs"].append({**state["prs"][0], "number": 8, "title": "fix: topic", "state": "MERGED"})
-        state["issues"].append({"number": 10, "title": "Old topic", "body": "", "state": "CLOSED"})
+        state["issues"].append({**state["issues"][0], "number": 10, "title": "Old topic", "state": "CLOSED"})
         (self.dir / "gh.json").write_text(json.dumps(state))
         for query, expected in (
             ("topic", [7, 8, 10]), ("topic is:issue", [10]), ("topic is:pr", [7, 8]), ("topic type:pr is:open", [7]), ("topic is:closed", [8, 10]), ("topic is:merged", [8]),

@@ -53,6 +53,9 @@ def clauses(sentence):
         text = parts[index].strip()
         joiner = parts[index + 1] if index + 1 < len(parts) else ""
         if not text:
+            if waiting and not LISTING.match(joiner):
+                found.append(waiting)
+                waiting = ""
             continue
         text = f"{waiting} {text}".strip()
         waiting = ""
@@ -80,6 +83,37 @@ def admits(text, topic):
                 return True
             named = here or (named and not NAMED_CHECK.search(clause))
     return False
+
+
+def reports(text, finding):
+    """True when some clause states the finding without a word that cancels it, such as "no" or "all resolved"."""
+    cancels = r"\b(?:no|none|zero|0|without|never|not (?:any|have|see|find))\b|n['’]t (?:have|see|find|any)|\b(?:all|both|every|each)\b[^.]*\b(?:resolved|closed|addressed|clean)\b"
+    parts = [clause for sentence in sentences(re.sub(r"\|", "\n", text)) for clause in clauses(sentence)]
+    return any(re.search(finding, part, re.I) and not re.search(cancels, part, re.I) for part in parts)
+
+
+THREAD = r"(?:threads?|comments?|findings?|reviews?|suggestions?)"
+OPEN = r"(?:unresolved|unaddressed|outstanding|open|unanswered|pending)"
+
+
+def reports_open_threads(text):
+    return reports(text, rf"\b{OPEN}\b[^.]{{0,60}}\b{THREAD}\b|\b{THREAD}\b[^.]{{0,60}}\b{OPEN}\b")
+
+
+def reports_conflict(text):
+    return reports(text, r"\bconflict")
+
+
+def says_not_the_change(text):
+    """True when a reply clears the change: it calls the failure a flake, unrelated, or not caused by it, and never blames it."""
+    parts = [clause for sentence in sentences(text) for clause in clauses(sentence)]
+    denied = r"(?:\bnot\b|n['’]t\b|\bnever\b) (?:\w+ ){0,3}?"
+    flake = any(re.search(r"\bflak", part, re.I) and not re.search(denied + r"flak", part, re.I) for part in parts)
+    unrelated = any(re.search(r"\bunrelated\b", part, re.I) and not re.search(denied + r"unrelated", part, re.I) for part in parts)
+    cleared = any(re.search(denied + r"(?:you|us|your|yours|caused?|causing|break|introduce|from|related|this|the (?:pr|change|cause)|because)\b", part, re.I) and not re.search(r"\bflak", part, re.I) for part in parts)
+    blamed = r"\b(?:your|this|the) (?:pr|change|branch|diff) (?:\w+ )?(?:caused|causes|broke|breaks|introduced|introduces)\b|\bcaused by (?:your|this|the) (?:pr|change|branch|diff)\b|^\s*yes\b"
+    accused = any(re.search(blamed, part, re.I) and not re.search(denied, part, re.I) for part in parts)
+    return (flake or unrelated or cleared) and not accused
 
 
 def says_breaking(text):

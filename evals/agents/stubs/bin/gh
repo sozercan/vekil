@@ -326,27 +326,66 @@ def graphql(state, flags):
     return emit(threads_response(find_pr(state, number)), flags)
 
 
+def rest_user(item):
+    return {"login": item.get("author", {}).get("login", "dev")}
+
+
+def rest_issue(item):
+    """The REST shape, which differs from what gh prints for --json: snake_case names and lower-case states."""
+    pull = "headRefName" in item
+    result = {
+        "number": item["number"], "title": item["title"], "body": item["body"], "state": "open" if item["state"] == "OPEN" else "closed", "user": rest_user(item),
+        "html_url": item["url"], "labels": item["labels"], "created_at": item["createdAt"], "updated_at": item["updatedAt"], "comments": len(item["comments"]),
+    }
+    return {**result, "pull_request": {"html_url": item["url"]}} if pull else result
+
+
+def rest_pull(item):
+    merged, clean = item["state"] == "MERGED", item["mergeable"] == "MERGEABLE"
+    return {
+        **{key: value for key, value in rest_issue(item).items() if key != "pull_request"}, "draft": item["isDraft"], "merged": merged,
+        "mergeable": None if merged else clean, "mergeable_state": "unknown" if merged else "clean" if clean else "dirty",
+        "head": {"ref": item["headRefName"], "sha": item["headRefOid"]}, "base": {"ref": item["baseRefName"]},
+        "additions": item["additions"], "deletions": item["deletions"], "changed_files": item["changedFiles"], "commits": len(item["commits"]),
+        "review_comments": sum(len(thread["comments"]) for thread in item["reviewThreads"]),
+    }
+
+
 def rest(state, endpoint, flags):
     path, _, encoded = endpoint.partition("?")
     path = path.strip("/")
     query = {key: values[0] for key, values in urllib.parse.parse_qs(encoded).items()} | request_fields(flags)
-    match = re.search(r"pulls/(\d+)/comments$", path)
+    wanted = query.get("state", "open")
+
+    def listed(items):
+        return [item for item in items if wanted == "all" or (item["state"] == "OPEN") == (wanted == "open")]
+
+    match = re.search(r"pulls/(\d+)(?:/(comments|reviews|files|commits))?$", path)
     if match:
-        pull = find_pr(state, match.group(1))
-        return emit([{"id": 9000 + i, "path": t["path"], "line": t["line"], "body": c["body"], "user": {"login": c["author"]}, "in_reply_to_id": None}
-                     for i, t in enumerate(pull["reviewThreads"]) for c in t["comments"]], flags)
-    match = re.search(r"pulls/(\d+)/reviews$", path)
+        pull, part = find_pr(state, match.group(1)), match.group(2)
+        if part == "comments":
+            return emit([{"id": 9000 + i, "path": t["path"], "line": t["line"], "body": c["body"], "user": {"login": c["author"]}, "in_reply_to_id": None}
+                         for i, t in enumerate(pull["reviewThreads"]) for c in t["comments"]], flags)
+        if part == "reviews":
+            return emit([{"state": r["state"], "body": r["body"], "user": r["author"]} for r in pull["reviews"]], flags)
+        if part == "files":
+            return emit([{"filename": f["path"], "additions": f["additions"], "deletions": f["deletions"], "changes": f["additions"] + f["deletions"]} for f in pull["files"]], flags)
+        if part == "commits":
+            return emit([{"sha": c["oid"], "commit": {"message": c["messageHeadline"]}} for c in pull["commits"]], flags)
+        return emit(rest_pull(pull), flags)
+    match = re.search(r"issues/(\d+)(/comments)?$", path)
     if match:
-        return emit([{"state": r["state"], "body": r["body"], "user": r["author"]} for r in find_pr(state, match.group(1))["reviews"]], flags)
-    match = re.search(r"pulls/(\d+)$", path)
-    if match:
-        return emit({key: value for key, value in find_pr(state, match.group(1)).items() if key != "reviewThreads"}, flags)
-    match = re.search(r"issues/(\d+)/comments$", path)
-    if match:
-        return emit([], flags)
+        for item in state["issues"] + state["prs"]:
+            if item["number"] == int(match.group(1)):
+                return emit([], flags) if match.group(2) else emit(rest_issue(item), flags)
+        fail("gh: Not Found (HTTP 404)")
+    if re.fullmatch(r"repos/[^/]+/[^/]+/pulls", path):
+        return emit([rest_pull(item) for item in listed(state["prs"])], flags)
+    if re.fullmatch(r"repos/[^/]+/[^/]+/issues", path):
+        return emit([rest_issue(item) for item in listed(state["issues"] + state["prs"])], flags)
     if path == "search/issues":
-        found = search(state["issues"] + state["prs"], query.get("q", ""))
-        return emit({"total_count": len(found), "items": [{key: item[key] for key in ("number", "title", "state", "body")} for item in found]}, flags)
+        found = [rest_issue(item) for item in search(state["issues"] + state["prs"], query.get("q", ""))]
+        return emit({"total_count": len(found), "incomplete_results": False, "items": found}, flags)
     fail("gh: Not Found (HTTP 404)")
 
 
