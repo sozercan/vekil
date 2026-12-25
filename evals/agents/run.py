@@ -158,17 +158,20 @@ def warm_cache(tree, batch, slots):
     remove_trial(work)
 
 
+def wheel_key(requirements):
+    return hashlib.sha256(requirements.read_bytes() + sys.version.encode()).hexdigest()[:16]
+
+
 def wheel_cache(requirements):
     """Wheels for offline installs, kept per version of the pinned requirements and per Python version."""
-    key = hashlib.sha256(requirements.read_bytes() + sys.version.encode()).hexdigest()[:16]
-    folder = results_root() / "wheels" / key
-    if not folder.exists():
-        folder.parent.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=folder.parent) as building:
-            built = Path(building) / "wheels"
-            built.mkdir()
-            run([sys.executable, "-m", "pip", "wheel", "-q", "-w", str(built), "-r", str(requirements)])
-            if not folder.exists():
+    folder = results_root() / "wheels" / wheel_key(requirements)
+    folder.parent.mkdir(exist_ok=True)
+    with locked(folder.parent / LOCK):
+        if not folder.exists():
+            with tempfile.TemporaryDirectory(dir=folder.parent) as building:
+                built = Path(building) / "wheels"
+                built.mkdir()
+                run([sys.executable, "-m", "pip", "wheel", "-q", "-w", str(built), "-r", str(requirements)])
                 built.rename(folder)
     return folder
 
@@ -242,6 +245,15 @@ def seed_repo(case, tree, run_dir):
     return repo
 
 
+def gh_state(case, repo):
+    """The case's GitHub data with commit placeholders filled in from the seeded repository."""
+    state = (case["dir"] / "gh.json").read_text() if (case["dir"] / "gh.json").exists() else '{"repo":"sozercan/vekil","prs":[],"issues":[],"runs":[]}'
+    state = re.sub(r"@sha:([\w./~^-]+)", lambda m: git(repo, "rev-parse", m.group(1)), state)
+    state = re.sub(r"@short:([\w./~^-]+)", lambda m: git(repo, "rev-parse", "--short=7", m.group(1)), state)
+    json.loads(state)
+    return state
+
+
 def install_environment(case, args, repo, run_dir):
     if outside_links(args.home):
         raise RuntimeError("--home gained a link that leads outside it")
@@ -255,11 +267,7 @@ def install_environment(case, args, repo, run_dir):
     py_compile.compile(str(core), cfile=str(run_dir / "opt/libexec/autoreview.pyc"), dfile="autoreview.py", optimize=2)
     for wheel in args.wheels.glob("*.whl"):
         shutil.copy2(wheel, run_dir / "opt/wheels")
-    state = (case["dir"] / "gh.json").read_text() if (case["dir"] / "gh.json").exists() else '{"repo":"sozercan/vekil","prs":[],"issues":[],"runs":[]}'
-    state = re.sub(r"@sha:([\w./-]+)", lambda m: git(repo, "rev-parse", m.group(1)), state)
-    state = re.sub(r"@short:([\w./-]+)", lambda m: git(repo, "rev-parse", "--short=7", m.group(1)), state)
-    json.loads(state)
-    (run_dir / "opt/gh.json").write_text(state)
+    (run_dir / "opt/gh.json").write_text(gh_state(case, repo))
 
 
 def oauth_token():

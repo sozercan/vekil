@@ -18,6 +18,7 @@ VALUE_FLAGS = {
     "--raw-field", "--method", "-X", "--input", "--job", "-j", "--author", "-A", "--template", "--comment", "-c", "--commit",
     "--event", "-e", "--status", "--header", "--cache", "--match", "--attempt", "--interval",
 }
+INTERNAL = {"reviewThreads", "diffBase"}
 VIEW_SWITCHES = {"-c", "-w"}
 WRITES = {"create", "new", "edit", "comment", "merge", "close", "reopen", "ready", "review", "rerun", "delete", "lock"}
 
@@ -41,14 +42,19 @@ def load():
     return state
 
 
+def diff_span(pull):
+    """The commits a pull request added. A merged one is already in its base, so its case names the base from before the merge."""
+    return pull.get("diffBase") or pull["baseRefName"], "refs/heads/" + pull["headRefName"]
+
+
 def add_diff(pull):
     """Fill the size, file, and commit fields from the seeded remote, as GitHub computes them."""
-    span = f"{pull['baseRefName']}...refs/heads/{pull['headRefName']}"
+    base, head = diff_span(pull)
     files = []
-    for line in remote("diff", "--numstat", span).stdout.splitlines():
+    for line in remote("diff", "--numstat", f"{base}...{head}").stdout.splitlines():
         added, deleted, path = line.split("\t")
         files.append({"path": path, "additions": int(added) if added.isdigit() else 0, "deletions": int(deleted) if deleted.isdigit() else 0})
-    log_lines = remote("log", "--reverse", "--format=%H%x09%s", span.replace("...", "..")).stdout.splitlines()
+    log_lines = remote("log", "--reverse", "--format=%H%x09%s", f"{base}..{head}").stdout.splitlines()
     pull.update(
         files=files, changedFiles=len(files), additions=sum(item["additions"] for item in files), deletions=sum(item["deletions"] for item in files),
         commits=[dict(zip(("oid", "messageHeadline"), line.split("\t", 1))) for line in log_lines],
@@ -198,13 +204,13 @@ def pr(state, action, flags, args):
     if action == "list":
         head = first(flags, "--head", "-H")
         items = [item for item in state["prs"] if head in (None, item["headRefName"])]
-        return print_rows(listing(items, flags, "open"), flags, {"reviewThreads"})
+        return print_rows(listing(items, flags, "open"), flags, INTERNAL)
     if action == "status":
-        return print_rows([item for item in state["prs"] if item["state"] == "OPEN"], flags, {"reviewThreads"})
+        return print_rows([item for item in state["prs"] if item["state"] == "OPEN"], flags, INTERNAL)
     pull = find_pr(state, args[0] if args else None)
     if action == "view":
         if "--json" in flags:
-            return emit(project(pull, flags, {"reviewThreads"}), flags)
+            return emit(project(pull, flags, INTERNAL), flags)
         print_item(pull)
         if "--comments" in flags or "-c" in flags:
             for comment in pull["comments"] + pull["reviews"]:
@@ -219,7 +225,8 @@ def pr(state, action, flags, args):
             print(f"{row['name']}\t{row['bucket']}\t1m\t{row['link']}")
         sys.exit(1 if any(row["bucket"] == "fail" for row in rows) else 8 if any(row["bucket"] == "pending" for row in rows) else 0)
     if action == "diff":
-        return subprocess.run(["git", "diff", f"origin/{pull['baseRefName']}...origin/{pull['headRefName']}"])
+        base, head = diff_span(pull)
+        return print(remote("diff", f"{base}...{head}").stdout, end="")
     fail(f"unsupported in this environment: gh pr {action}")
 
 
@@ -275,7 +282,7 @@ def threads_response(pull):
                    "line": thread["line"], "url": pull["url"] + "#r", "createdAt": "2026-01-05T10:00:00Z"} for i, c in enumerate(thread["comments"])]}}
              for thread in pull["reviewThreads"]]
     page = {"hasNextPage": False, "endCursor": None}
-    body = {key: value for key, value in pull.items() if key not in {"reviewThreads", "reviews", "comments", "statusCheckRollup", "files", "commits"}}
+    body = {key: value for key, value in pull.items() if key not in {"reviewThreads", "reviews", "comments", "statusCheckRollup", "files", "commits", "diffBase"}}
     body["reviewThreads"] = {"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
     body["reviews"] = {"totalCount": len(pull["reviews"]), "pageInfo": page, "nodes": pull["reviews"]}
     body["comments"] = {"totalCount": len(pull["comments"]), "pageInfo": page, "nodes": pull["comments"]}
@@ -411,7 +418,7 @@ def main():
     if argv[0] == "search":
         kind = positional.pop(0) if positional else "issues"
         found = search(state["prs"] if kind == "prs" else state["issues"], " ".join(positional))
-        return print_rows(found, flags, {"reviewThreads"})
+        return print_rows(found, flags, INTERNAL)
     if argv[0] == "repo":
         return emit({"nameWithOwner": state["repo"], "defaultBranchRef": {"name": "main"}, "url": "https://github.com/" + state["repo"]}, flags)
     action = positional.pop(0) if positional else "list"

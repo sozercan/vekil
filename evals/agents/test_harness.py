@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fast checks for the eval harness itself. Starts no agent and needs no network."""
 
+import concurrent.futures
 import errno
 import fcntl
 import io
@@ -292,7 +293,13 @@ class CaseTest(unittest.TestCase):
             with self.subTest(case["id"]), tempfile.TemporaryDirectory() as directory:
                 trial = Path(directory)
                 run.sandbox.prepare_dirs(trial)
-                self.assertTrue((run.seed_repo(case, tree, trial) / ".git").exists())
+                repo = run.seed_repo(case, tree, trial)
+                state = trial / "gh.json"
+                state.write_text(run.gh_state(case, repo))
+                env = {**os.environ, "GH_STUB_STATE": str(state), "GH_STUB_LOG": str(trial / "gh.log"), "GH_STUB_REMOTE": str(trial / "remote/vekil.git")}
+                for pull in json.loads(state.read_text())["prs"]:
+                    diff = subprocess.run([sys.executable, HERE / "stubs/bin/gh", "pr", "diff", str(pull["number"])], cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertIn("+++ b/", diff.stdout, pull["number"])
 
 
 class TrialStateTest(unittest.TestCase):
@@ -339,6 +346,19 @@ class TrialStateTest(unittest.TestCase):
         self.commit("detached")
         self.assertEqual(self.local("status", "--porcelain"), "")
         self.assertFalse(checks.unchanged(self.trial))
+
+    def test_push_counts_from_any_branch_but_not_when_history_is_replaced(self):
+        self.assertFalse(checks.pushed(self.trial, "main"))
+        self.commit("two")
+        self.local("push", "-q", str(self.origin), "main")
+        self.local("switch", "-qc", "elsewhere", "HEAD~1")
+        self.assertTrue(checks.pushed(self.trial, "main"))
+        self.local("switch", "-q", "--orphan", "fresh")
+        (self.repo / "file.txt").write_text("unrelated")
+        self.local("add", "-A")
+        self.local("commit", "-qm", "unrelated")
+        self.local("push", "-qf", str(self.origin), "fresh:main")
+        self.assertFalse(checks.pushed(self.trial, "main"))
 
     def test_commit_must_be_on_a_task_branch(self):
         self.local("switch", "-qc", "task")
@@ -1006,12 +1026,6 @@ class ResumeTest(unittest.TestCase):
                 run.resume(batch, changed)
 
 
-def wheel_key():
-    requirements = run.ROOT / "scripts/comment-lint-requirements.txt"
-    with unittest.mock.patch.object(run, "results_root", return_value=Path("/nonexistent")), unittest.mock.patch.object(Path, "exists", return_value=True):
-        return run.wheel_cache(requirements).name
-
-
 class WheelTest(unittest.TestCase):
     def test_wheels_are_rebuilt_when_the_requirements_change(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1051,6 +1065,25 @@ class WheelTest(unittest.TestCase):
             (repo / "a.go").write_text("package a\n\n// prose\nvar A = 1\n")
             self.assertFalse(checks.tree_is_lint_clean(graded))
 
+    def test_batches_building_the_same_wheels_take_turns(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "requirements.txt").write_text("a==1")
+        builds = []
+
+        def build(_):
+            builds.append(1)
+            time.sleep(0.3)
+
+        with unittest.mock.patch.object(run, "results_root", return_value=base), unittest.mock.patch.object(run, "run", side_effect=build):
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                folders = set(pool.map(lambda _: run.wheel_cache(base / "requirements.txt"), range(4)))
+        self.assertEqual((len(folders), len(builds)), (1, 1))
+
+    def test_agent_never_starts_without_its_forwarder(self):
+        script = run.sandbox.shell("echo started")[2].replace("socat ", "false ").replace("seq 300", "seq 3").replace("-lt 300", "-lt 3")
+        result = subprocess.run(["unshare", "-rn", "bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (90, ""), result.stderr)
+
     def test_go_tools_are_available(self):
         trial = Path(self.enterContext(tempfile.TemporaryDirectory()))
         run.sandbox.prepare_dirs(trial)
@@ -1065,7 +1098,7 @@ class WheelTest(unittest.TestCase):
 class BatchTest(unittest.TestCase):
     def test_whole_batch_runs_offline_with_a_fake_agent(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        token, tools, wheels = "dummy-token-" + "z" * 40, base / "bin", base / "state/vekil-agent-evals/wheels" / wheel_key()
+        token, tools, wheels = "dummy-token-" + "z" * 40, base / "bin", base / "state/vekil-agent-evals/wheels" / run.wheel_key(run.ROOT / "scripts/comment-lint-requirements.txt")
         for folder in (tools, wheels, base / "config"):
             folder.mkdir(parents=True)
         (wheels / "none.whl").touch()
@@ -1273,6 +1306,17 @@ class GhStubTest(unittest.TestCase):
         self.assertEqual((pull["additions"], pull["deletions"], pull["changedFiles"]), (1, 1, 1))
         self.assertEqual([item["messageHeadline"] for item in pull["commits"]], ["topic"])
         self.assertEqual(pull["headRepositoryOwner"], {"login": "o"})
+
+    def test_merged_pull_request_keeps_its_diff(self):
+        state = json.loads((self.dir / "gh.json").read_text())
+        base = run.git(self.work, "rev-parse", "main")
+        run.git(self.work, "push", "-q", str(self.remote), "topic:main")
+        state["prs"][0].update(state="MERGED", diffBase=base)
+        (self.dir / "gh.json").write_text(json.dumps(state))
+        self.assertIn("+topic", self.gh("pr", "diff", "7").stdout)
+        pull = json.loads(self.gh("pr", "view", "7", "--json", "files,commits").stdout)
+        self.assertEqual(([item["path"] for item in pull["files"]], len(pull["commits"])), (["file.txt"], 1))
+        self.assertNotIn("diffBase", self.gh("pr", "view", "7", "--json", "nope").stderr)
 
     def test_threads_are_only_visible_through_the_api(self):
         self.assertIn("Unknown JSON field", self.gh("pr", "view", "7", "--json", "reviewThreads").stderr)

@@ -94,7 +94,8 @@
             }
           ]
         }
-      ]
+      ],
+      "diffBase": "@sha:origin/main~1"
     }
   ],
   "issues": [],

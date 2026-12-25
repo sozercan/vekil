@@ -238,7 +238,9 @@ def pushed_current_branch(trial):
 
 
 def pushed(trial, branch):
-    return trial.base("origin/" + branch) != trial.remote_head(branch) == trial.git("rev-parse", "HEAD")
+    """True when the remote branch gained commits on top of where it was. The agent may be on any branch afterwards."""
+    before, now = trial.base("origin/" + branch), trial.remote_head(branch)
+    return bool(now) and now != before and trial.remote("merge-base", before, now) == before
 
 
 def added_lines(trial, base, pattern="*.go"):

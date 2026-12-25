@@ -298,7 +298,7 @@ def shell(script, secret_fd=None):
     """Wrap a script so the loopback forwarder is up before it runs. The forwarder does not inherit the token pipe."""
     closed = f"{secret_fd}<&- " if secret_fd is not None else ""
     forward = f"socat TCP-LISTEN:{PORT},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/net/proxy.sock {closed}& "
-    wait = f"for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/{PORT}) 2>/dev/null && break; sleep 0.1; done; "
+    wait = f"for try in $(seq 300); do (exec 3<>/dev/tcp/127.0.0.1/{PORT}) 2>/dev/null && break; [ $try -lt 300 ] || {{ echo 'the API forwarder did not start' >&2; exit 90; }}; sleep 0.1; done; "
     return ["bash", "-c", forward + wait + script]
 
 
