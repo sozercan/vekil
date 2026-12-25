@@ -3528,164 +3528,70 @@ func compactedResponsesAlignedPrefixLen(input []json.RawMessage, keepTail int) i
 		keepTail = len(input) - 1
 	}
 
-	start := len(input) - keepTail
-	for {
-		aligned := compactedResponsesAdjacentTailStart(input, start)
-		aligned = compactedResponsesCallIDAlignedTailStart(input, aligned)
-		aligned = compactedResponsesOpenToolCallAlignedTailStart(input, aligned)
-		if aligned >= start {
-			start = aligned
-			break
-		}
-		start = aligned
-		if start <= 0 {
-			return 0
-		}
-	}
-	if start < 0 {
-		return 0
-	}
-	return start
-}
-
-func compactedResponsesAdjacentTailStart(input []json.RawMessage, start int) int {
-	for start > 0 && responsesInputItemIsToolLikeOutput(input[start]) {
-		start--
-	}
-	if start > 0 && responsesInputItemIsToolLikeCall(input[start-1]) {
-		start--
-	}
-	if start < 0 {
-		return 0
-	}
-	return start
-}
-
-func compactedResponsesCallIDAlignedTailStart(input []json.RawMessage, start int) int {
-	if start <= 0 {
-		return 0
-	}
-
-	earliest := start
+	requiredTailStart := make([]int, len(input))
 	latestCallIndexByID := make(map[string]int)
-	for itemIndex, raw := range input {
-		if itemIndex >= start {
-			for _, id := range responsesInputItemToolLikeOutputIDs(raw) {
-				if callIndex, ok := latestCallIndexByID[id]; ok && callIndex < earliest {
-					earliest = callIndex
-				}
+	openCallIndexByID := make(map[string]int)
+	previousIsCall := false
+	for index, raw := range input {
+		links := responsesInputItemToolLinksFor(raw)
+		required := index
+		if index > 0 && (links.output || previousIsCall) {
+			required = index - 1
+		}
+		for _, id := range links.outputIDs {
+			if callIndex, ok := latestCallIndexByID[id]; ok {
+				required = min(required, callIndex)
+			}
+			delete(openCallIndexByID, id)
+		}
+		for _, id := range links.callIDs {
+			latestCallIndexByID[id] = index
+		}
+		for _, id := range links.pendingIDs {
+			if _, ok := openCallIndexByID[id]; !ok {
+				openCallIndexByID[id] = index
 			}
 		}
-
-		for _, id := range responsesInputItemToolLikeCallIDs(raw) {
-			latestCallIndexByID[id] = itemIndex
-		}
+		requiredTailStart[index] = required
+		previousIsCall = links.call
 	}
-	return earliest
+
+	start := len(input) - keepTail
+	for _, callIndex := range openCallIndexByID {
+		start = min(start, callIndex)
+	}
+	for index := len(input) - 1; index >= start; index-- {
+		start = min(start, requiredTailStart[index])
+	}
+	return start
 }
 
-func compactedResponsesOpenToolCallAlignedTailStart(input []json.RawMessage, start int) int {
-	if start <= 0 {
-		return 0
-	}
-
-	earliest := start
-	for callIndex := 0; callIndex < start && callIndex < len(input); callIndex++ {
-		callIDs := responsesInputItemPendingOutputCallIDs(input[callIndex])
-		if len(callIDs) == 0 {
-			continue
-		}
-		if responsesInputHasToolLikeOutputForAll(input, callIDs, callIndex+1) {
-			continue
-		}
-		if callIndex < earliest {
-			earliest = callIndex
-		}
-	}
-	return earliest
+type responsesInputItemToolLinks struct {
+	call       bool
+	output     bool
+	callIDs    []string
+	pendingIDs []string
+	outputIDs  []string
 }
 
-func responsesInputHasToolLikeOutputForAll(input []json.RawMessage, ids []string, start int) bool {
-	if len(ids) == 0 {
-		return true
-	}
-	matched := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id != "" {
-			matched[id] = false
-		}
-	}
-	if len(matched) == 0 {
-		return true
-	}
-	if start < 0 {
-		start = 0
-	}
-	for i := start; i < len(input); i++ {
-		for _, outputID := range responsesInputItemToolLikeOutputIDs(input[i]) {
-			if _, ok := matched[outputID]; ok {
-				matched[outputID] = true
-			}
-		}
-	}
-	for _, ok := range matched {
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func responsesInputItemIsToolLikeCall(raw json.RawMessage) bool {
+func responsesInputItemToolLinksFor(raw json.RawMessage) responsesInputItemToolLinks {
 	var item map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &item); err != nil {
-		return false
+		return responsesInputItemToolLinks{}
 	}
-	if responsesInputItemIsToolLikeOutput(raw) {
-		return false
+	kind := responsesToolItemKinds[rawJSONString(item["type"])]
+	if rawJSONString(item["role"]) == "tool" || kind&responsesToolOutput != 0 {
+		return responsesInputItemToolLinks{output: true, outputIDs: responsesInputItemDirectCallIDsFromItem(item)}
 	}
-
-	if responsesToolItemKinds[rawJSONString(item["type"])]&responsesToolCall != 0 {
-		return true
+	callIDs := responsesInputItemToolLikeCallIDsFromItem(item)
+	return responsesInputItemToolLinks{
+		call:       kind&responsesToolCall != 0 || len(callIDs) > 0,
+		callIDs:    callIDs,
+		pendingIDs: responsesInputItemPendingOutputCallIDsFromItem(item),
 	}
-
-	return len(responsesInputItemToolLikeCallIDsFromItem(item)) > 0
 }
 
-func responsesInputItemIsToolLikeOutput(raw json.RawMessage) bool {
-	var item map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &item); err != nil {
-		return false
-	}
-
-	if rawJSONString(item["role"]) == "tool" {
-		return true
-	}
-
-	return responsesToolItemKinds[rawJSONString(item["type"])]&responsesToolOutput != 0
-}
-
-func responsesInputItemToolLikeOutputIDs(raw json.RawMessage) []string {
-	if !responsesInputItemIsToolLikeOutput(raw) {
-		return nil
-	}
-	var item map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &item); err != nil {
-		return nil
-	}
-	return responsesInputItemDirectCallIDsFromItem(item)
-}
-
-func responsesInputItemPendingOutputCallIDs(raw json.RawMessage) []string {
-	var item map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &item); err != nil {
-		return nil
-	}
-	if responsesInputItemIsToolLikeOutput(raw) {
-		return nil
-	}
-
+func responsesInputItemPendingOutputCallIDsFromItem(item map[string]json.RawMessage) []string {
 	if kind := responsesToolItemKinds[rawJSONString(item["type"])]; kind&responsesToolAwaitsOutput != 0 {
 		ids := responsesInputItemDirectCallIDsFromItem(item)
 		if len(ids) == 0 && kind&responsesToolPairsByItemID != 0 {
@@ -3706,17 +3612,6 @@ func responsesInputItemPendingOutputCallIDs(raw json.RawMessage) []string {
 	}
 
 	return nil
-}
-
-func responsesInputItemToolLikeCallIDs(raw json.RawMessage) []string {
-	var item map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &item); err != nil {
-		return nil
-	}
-	if responsesInputItemIsToolLikeOutput(raw) {
-		return nil
-	}
-	return responsesInputItemToolLikeCallIDsFromItem(item)
 }
 
 func responsesInputItemToolLikeCallIDsFromItem(item map[string]json.RawMessage) []string {
