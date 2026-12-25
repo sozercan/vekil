@@ -1,8 +1,8 @@
 package proxy
 
 import (
+	"errors"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -127,13 +127,19 @@ func clientTaintedNames(fn *ast.FuncDecl, bindings *types.Info) map[types.Object
 	return tainted
 }
 
+type localOnlyImporter struct{}
+
+func (localOnlyImporter) Import(string) (*types.Package, error) {
+	return nil, errors.New("only package-local bindings are resolved")
+}
+
 func typeInfoForFiles(fset *token.FileSet, files []*ast.File) *types.Info {
 	info := &types.Info{
 		Defs: make(map[*ast.Ident]types.Object),
 		Uses: make(map[*ast.Ident]types.Object),
 	}
 	config := types.Config{
-		Importer: importer.Default(),
+		Importer: localOnlyImporter{},
 		Error:    func(error) {},
 	}
 	_, _ = config.Check("github.com/sozercan/vekil/proxy", fset, files, info)
