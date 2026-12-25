@@ -15,6 +15,10 @@ func (a *Authenticator) GetCredential(ctx context.Context) (Credential, error) {
 	return a.getToken(ctx, !a.DisableAutoDeviceFlow)
 }
 
+func (a *Authenticator) GetCredentialNonInteractive(ctx context.Context) (Credential, error) {
+	return a.getToken(ctx, false)
+}
+
 func (a *Authenticator) GetResponsesCredential(ctx context.Context) (Credential, error) {
 	credential, err := a.GetCredential(ctx)
 	if err != nil {

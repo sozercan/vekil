@@ -2,11 +2,15 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -186,6 +190,137 @@ func TestWebSearchMCPToolsListFollowsUpstreamAvailability(t *testing.T) {
 			}
 			if got := strings.Join(upstream.methods, ","); got != "initialize,notifications/initialized,tools/list" {
 				t.Fatalf("upstream methods = %s", got)
+			}
+		})
+	}
+}
+
+func webSearchMCPCachedAuth(t *testing.T, source string) *auth.Authenticator {
+	t.Helper()
+	t.Setenv("COPILOT_GITHUB_TOKEN", "")
+	dir := t.TempDir()
+	fingerprint := sha256.Sum256([]byte(source))
+	cache := fmt.Sprintf(`{"token":"test-token","expires_at":%d,"source_fingerprint":%q}`,
+		time.Now().Add(time.Hour).Unix(), hex.EncodeToString(fingerprint[:]))
+	if err := os.WriteFile(filepath.Join(dir, "api-key.json"), []byte(cache), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authenticator, err := auth.NewAuthenticator(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authenticator
+}
+
+func TestWebSearchMCPToolsListAvailabilityCache(t *testing.T) {
+	const (
+		offered  = "offered"
+		withheld = "withheld"
+		failed   = "failed"
+	)
+	type fixture struct {
+		h        *ProxyHandler
+		upstream *fakeGitHubMCP
+		now      time.Time
+		list     func(want string)
+		search   func(wantError bool)
+	}
+	for _, tc := range []struct {
+		name      string
+		run       func(*testing.T, *fixture)
+		wantSends int
+	}{
+		{name: "offered tool is probed once", wantSends: 3, run: func(t *testing.T, f *fixture) {
+			for range 10 {
+				f.list(offered)
+				f.now = f.now.Add(66 * time.Second)
+			}
+		}},
+		{name: "expiry", wantSends: 6, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			f.now = f.now.Add(10 * time.Minute)
+			f.upstream.tools = nil
+			f.list(withheld)
+		}},
+		{name: "account switch", wantSends: 6, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			f.h.auth = webSearchMCPCachedAuth(t, "second-account")
+			f.upstream.tools = nil
+			f.list(withheld)
+		}},
+		{name: "sign out", wantSends: 6, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			if err := f.h.auth.SignOut(); err != nil {
+				t.Fatal(err)
+			}
+			f.list(failed)
+			f.h.auth = webSearchMCPCachedAuth(t, "second-account")
+			f.list(offered)
+		}},
+		{name: "withheld tool", wantSends: 6, run: func(t *testing.T, f *fixture) {
+			f.upstream.tools = nil
+			f.list(withheld)
+			f.upstream.tools = []string{"web_search"}
+			f.list(offered)
+		}},
+		{name: "upstream error", wantSends: 4, run: func(t *testing.T, f *fixture) {
+			f.upstream.initStatus = http.StatusBadGateway
+			f.list(failed)
+			f.upstream.initStatus = 0
+			f.list(offered)
+		}},
+		{name: "successful search", wantSends: 6, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			f.search(false)
+			f.list(offered)
+		}},
+		{name: "search answered with a tool error", wantSends: 9, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			f.upstream.callResult = `{"content":[{"type":"text","text":"search is disabled"}],"isError":true}`
+			f.search(true)
+			f.upstream.tools = nil
+			f.list(withheld)
+		}},
+		{name: "failed search", wantSends: 7, run: func(t *testing.T, f *fixture) {
+			f.list(offered)
+			f.upstream.initStatus = http.StatusForbidden
+			f.search(true)
+			f.upstream.initStatus = 0
+			f.upstream.tools = nil
+			f.list(withheld)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fixture{
+				upstream: &fakeGitHubMCP{tools: []string{"web_search"}, callResult: `{"content":[]}`},
+				now:      time.Now(),
+			}
+			f.h = newWebSearchMCPTestHandler(t, f.upstream)
+			f.h.auth = webSearchMCPCachedAuth(t, "first-account")
+			f.h.models.now = func() time.Time { return f.now }
+			f.list = func(want string) {
+				t.Helper()
+				_, response := postWebSearchMCP(t, f.h, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+				got := withheld
+				if response.Error != nil {
+					got = failed
+				} else if strings.Contains(string(response.Result), `"name":"web_search"`) {
+					got = offered
+				}
+				if got != want {
+					t.Fatalf("tools/list = %s, want %s: %+v", got, want, response)
+				}
+			}
+			f.search = func(wantError bool) {
+				t.Helper()
+				_, response := postWebSearchMCP(t, f.h, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"q"}}}`)
+				if got := strings.Contains(string(response.Result), `"isError":true`); got != wantError {
+					t.Fatalf("tools/call isError = %v, want %v: %+v", got, wantError, response)
+				}
+			}
+			tc.run(t, f)
+			if got := len(f.upstream.methods); got != tc.wantSends {
+				t.Fatalf("upstream sends = %d, want %d: %v", got, tc.wantSends, f.upstream.methods)
 			}
 		})
 	}

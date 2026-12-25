@@ -285,6 +285,7 @@ type ProxyHandler struct {
 	responsesChatReplayMu            sync.Mutex
 	responsesChatReplay              *responsesChatReplayStore
 	geminiCounts                     geminiCountTokensCache
+	webSearchOffered                 atomic.Pointer[webSearchOffer]
 	stats                            *statsCollector
 	stateBindingsOnce                sync.Once
 	stateBindings                    *stateBindingStore

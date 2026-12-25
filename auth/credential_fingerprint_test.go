@@ -47,6 +47,31 @@ func TestCredentialFingerprintPreservesRequestIdentity(t *testing.T) {
 	}
 }
 
+func TestGetCredentialNonInteractive(t *testing.T) {
+	t.Setenv("COPILOT_GITHUB_TOKEN", "")
+	a := NewTestAuthenticator("issued-bearer")
+	want := sha256.Sum256([]byte("source-one"))
+	a.copilotSourceFingerprint = want
+	credential, err := a.GetCredentialNonInteractive(t.Context())
+	if err != nil || credential.Token != "issued-bearer" || credential.SourceFingerprint != want {
+		t.Fatalf("credential does not carry its bearer and issuing source: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("signed-out lookup reached %s", r.URL.Path)
+	}))
+	defer server.Close()
+	signedOut, err := NewAuthenticator(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedOut.client, signedOut.directClient, signedOut.copilotBaseURL = server.Client(), server.Client(), server.URL
+	signedOut.DeviceCodePrompt = func(string, string) { t.Error("signed-out lookup started a device login") }
+	if _, err := signedOut.GetCredentialNonInteractive(t.Context()); !IsInteractiveLoginRequired(err) {
+		t.Fatalf("signed-out error = %v, want login required", err)
+	}
+}
+
 func TestCredentialCapturesSourceBeforeSharedResultIsPublished(t *testing.T) {
 	t.Setenv("COPILOT_GITHUB_TOKEN", "")
 	for _, device := range []bool{false, true} {
