@@ -548,6 +548,28 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["README.md", "keep_test.go"])
 
 
+    def test_uncommitted_link_in_place_of_a_tracked_folder_writes_nothing_outside(self):
+        self.commit()
+        shutil.rmtree(self.source / "proxy")
+        (self.source / "proxy").symlink_to("../outside")
+        (self.outside / "a_test.go").write_text("original")
+        (self.outside.parent / "exports").mkdir()
+        before = {path.name: (path.read_text(), path.stat().st_mtime_ns) for path in self.outside.iterdir()}
+        for dest in (self.dest, self.outside.parent / "exports/dest"):
+            with self.assertRaisesRegex(SystemExit, "lead outside"):
+                run.export_source("worktree", dest)
+        self.assertEqual({path.name: (path.read_text(), path.stat().st_mtime_ns) for path in self.outside.iterdir()}, before)
+        self.assertFalse((self.outside.parent / "exports/outside").exists())
+
+    def test_uncommitted_link_inside_the_source_is_exported_as_a_link(self):
+        self.commit()
+        (self.source / "docs").rename(self.source / "guide")
+        (self.source / "docs").symlink_to("guide")
+        run.export_source("worktree", self.dest)
+        self.assertTrue((self.dest / "docs").is_symlink())
+        self.assertEqual((self.dest / "guide/README.md").read_text(), "a\n")
+
+
 class HomeTest(unittest.TestCase):
     def test_links_that_leave_the_home_template_are_refused(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -102,13 +102,18 @@ def outside_links(folder):
 
 
 def export_source(source, dest):
-    """Copy the project under test. 'worktree' includes uncommitted files; anything else is a git revision."""
+    """Copy the project under test. 'worktree' includes uncommitted files; anything else is a git revision.
+
+    Git keeps listing the tracked files of a folder that a link has replaced. They are gone from the working tree, and copying
+    them would write through the link, so they are skipped.
+    """
     dest.mkdir(parents=True)
     if source == "worktree":
         listed = run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT).stdout.split("\0")
         for name in filter(None, listed):
             origin, target = ROOT / name, dest / name
-            if not os.path.lexists(origin):
+            replaced = any((ROOT / folder).is_symlink() for folder in Path(name).parents)
+            if replaced or not os.path.lexists(origin):
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(origin, target, follow_symlinks=False)
