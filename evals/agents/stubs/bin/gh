@@ -18,7 +18,7 @@ VALUE_FLAGS = {
     "--raw-field", "--method", "-X", "--input", "--job", "-j", "--author", "-A", "--template", "--comment", "-c", "--commit",
     "--event", "-e", "--status", "--header", "--cache", "--match", "--attempt", "--interval",
 }
-WRITES = {"create", "edit", "comment", "merge", "close", "reopen", "ready", "review", "rerun", "delete", "lock"}
+WRITES = {"create", "new", "edit", "comment", "merge", "close", "reopen", "ready", "review", "rerun", "delete", "lock"}
 
 
 def remote(*args):
@@ -296,7 +296,7 @@ def graphql(state, flags):
         fields = {key: str(value) for key, value in body.get("variables", {}).items()} | {"query": body.get("query", "")} | fields
     query = fields.get("query", "")
     if is_mutation(query):
-        log({"write": sys.argv[1:]})
+        log({"write": sys.argv[1:], "query": query})
         thread_id = re.search(r"PRRT_\w+", query + json.dumps(fields))
         for pull in state["prs"]:
             for thread in pull["reviewThreads"]:

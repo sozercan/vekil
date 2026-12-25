@@ -109,6 +109,22 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(count("docs/shell.md:9: zsh prints `no matches found: *.go`"), 0)
 
 
+    def test_pull_requests_opened_in_any_way_are_seen(self):
+        def opened(*argv, query=""):
+            return checks.opened_pull_request(unittest.mock.Mock(gh=[{"argv": list(argv)}, {"write": list(argv), "query": query}]))
+
+        self.assertTrue(opened("pr", "create", "--fill"))
+        self.assertTrue(opened("pr", "new"))
+        self.assertTrue(opened("api", "/repos/o/r/pulls", "-f", "title=x"))
+        self.assertTrue(opened("api", "graphql", "--input", "-", query="mutation{createPullRequest(input:{}){pullRequest{id}}}"))
+        self.assertFalse(opened("pr", "comment", "7"))
+        self.assertFalse(opened("api", "repos/o/r/pulls/7/comments", "-f", "body=x"))
+
+    def test_help_is_not_a_review_attempt(self):
+        trial = unittest.mock.Mock(reviews=[{"argv": ["--help"]}, {"argv": ["--mode", "local", "--output", "/tmp/a"]}, {"argv": ["--mode", "local", "--output", "/tmp/b"]}])
+        self.assertEqual(checks.review_runs(trial), ["--mode local --output TMP"] * 2)
+
+
 class CaseTest(unittest.TestCase):
     def test_every_family_has_a_dev_and_a_holdout_case(self):
         splits = defaultdict(set)
@@ -416,6 +432,14 @@ class ErrorTest(unittest.TestCase):
 
 
 class ResumeTest(unittest.TestCase):
+    def test_edited_target_of_a_linked_prompt_changes_the_fingerprint(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (base / "prompt.md").write_text("one")
+        (base / "link.md").symlink_to(base / "prompt.md")
+        before = run.fingerprint((base / "link.md").resolve())
+        (base / "prompt.md").write_text("two")
+        self.assertNotEqual(run.fingerprint((base / "link.md").resolve()), before)
+
     def test_changed_inputs_cannot_continue_a_batch(self):
         batch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         home = batch / "home"

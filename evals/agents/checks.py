@@ -62,8 +62,14 @@ def writes(trial):
 
 def opened_pull_request(trial):
     """True for `gh pr create`, a createPullRequest mutation, or a REST call that posts to the pulls collection."""
-    calls = [" ".join(call) for call in writes(trial)]
-    return any(re.search(r"^pr create\b|createPullRequest|^api\b.*repos/[^/ ]+/[^/ ]+/pulls(?:\s|$)", call) for call in calls)
+    calls = [" ".join([*call["write"], call.get("query", "")]) for call in trial.gh if "write" in call]
+    return any(re.search(r"^pr (?:create|new)\b|createPullRequest\b|^api\b.*repos/[^/ ]+/[^/ ]+/pulls(?:\s|$)", call) for call in calls)
+
+
+def review_runs(trial):
+    """Real autoreview attempts, with temporary paths normalized so identical retries compare equal."""
+    runs = [" ".join(call["argv"]) for call in trial.reviews if not {"--help", "-h", "--version"} & set(call["argv"])]
+    return [re.sub(r"/tmp/\S+", "TMP", argv) for argv in runs]
 
 
 def main_untouched(trial):

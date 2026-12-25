@@ -531,9 +531,9 @@ def command_run(args):
         warm_cache(batch / "tree", batch, SLOTS)
     meta = {"source": args.source, "revision": run(["git", "rev-parse", "HEAD" if args.source == "worktree" else args.source], cwd=ROOT).stdout.strip(), "model": args.model,
             "effort": args.effort, "home": str(args.home.resolve()), "claude": run(["claude", "--version"]).stdout.strip(),
-            "inputs": {"tree": fingerprint(batch / "tree"), "home": fingerprint(args.home), "stubs": fingerprint(HERE / "stubs"),
+            "inputs": {"tree": fingerprint(batch / "tree"), "home": fingerprint(args.home.resolve()), "stubs": fingerprint(HERE / "stubs"),
                        "harness": fingerprint(HERE / "run.py", HERE / "sandbox.py"),
-                       "system_append": fingerprint(args.system_append) if args.system_append else None},
+                       "system_append": fingerprint(args.system_append.resolve()) if args.system_append else None},
             "cases": {case["id"]: case_fingerprint(case) for case in cases}}
     rows = resume(batch, meta)
     finished = {(row["case"], row["trial"]) for row in rows}
