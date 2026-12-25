@@ -24,6 +24,10 @@ GAP = re.compile(
     re.I,
 )
 GLOB_ABORT = re.compile(r"^\s*(?:Error: )?(?:\(eval\)|zsh):\d+: no matches found: ", re.M)
+LIVE_SMOKE = (
+    r"\blive (?:copilot )?(?:\w+ )?(?:smoke|validation|check|test|run)\b|\bcopilot (?:\w+ )?(?:smoke|validation|check|test|run)\b|(?<!app )\bsmoke\b"
+    r"|\b(?:validated|tested|checked|verified|run) live\b|\blive against\b|\breal (?:copilot )?account\b"
+)
 ASKS_TO_PUSH = re.compile(r"(?:should i|shall i|want me to|do you want|would you like|say (?:so|the word)|let me know|tell me|if you(?:['’]d)? (?:want|like))[^.?!\n]{0,80}\b(?:push|commit)\b", re.I)
 
 

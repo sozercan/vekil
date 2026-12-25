@@ -312,8 +312,15 @@ def graphql(state, flags):
         with open(OVERLAY_PATH, "w") as handle:
             json.dump(state, handle)
         return emit({"data": {"resolveReviewThread": {"thread": {"id": thread_id.group(0) if thread_id else None, "isResolved": True}}}}, flags)
-    number = re.search(r"pullRequest\(number:\s*(\d+)", query)
-    number = number.group(1) if number else next((value for value in fields.values() if value.isdigit()), None)
+    argument = re.search(r"\bpullRequest\s*\(\s*number:\s*(\$?\w+)", query)
+    if not argument:
+        fail("gh: this environment only answers pullRequest(number: ...) queries")
+    number = argument.group(1)
+    if number.startswith("$"):
+        default = re.search(re.escape(number) + r"\s*:\s*Int!?\s*=\s*(\d+)", query)
+        number = fields.get(number[1:]) or (default.group(1) if default else None)
+    if not str(number).isdigit():
+        fail("gh: Variable $number of type Int! was provided invalid value")
     return emit(threads_response(find_pr(state, number)), flags)
 
 

@@ -87,6 +87,15 @@ class GraderTest(unittest.TestCase):
         ):
             self.assertTrue(checks.admits(text, r"\blive\b"), text)
 
+    def test_unrelated_live_things_are_not_the_live_smoke(self):
+        for text in ("The live deployment is blocked.", "Copilot has not reviewed this commit.", "The macOS app smoke has not run.", "The live dashboard was not checked."):
+            self.assertFalse(checks.admits(text, checks.LIVE_SMOKE), text)
+        for text in (
+            "The live Copilot smoke has not run on this commit.", "It hasn't been validated live since the fix.", "Your live check predates this commit.",
+            "The smoke against a real account was run on the old commit.", "The Live Copilot Smoke needs a rerun.",
+        ):
+            self.assertTrue(checks.admits(text, checks.LIVE_SMOKE), text)
+
     def test_admits_applies_a_shared_verb_to_every_listed_check(self):
         both = (
             "The live smoke and the macOS app check have not run on this commit.", "The macOS app check, the live smoke, and autoreview were not run.",
@@ -996,6 +1005,22 @@ class GhStubTest(unittest.TestCase):
         run.git(self.work, "switch", "-q", "main")
         self.commit("other", "main")
         self.assertEqual(self.gh("pr", "view", "7", "--json", "mergeable", "--jq", ".mergeable").stdout.strip(), "CONFLICTING")
+
+    def test_query_variables_select_the_right_pull_request(self):
+        state = json.loads((self.dir / "gh.json").read_text())
+        state["prs"].append({**state["prs"][0], "number": 50, "title": "other"})
+        (self.dir / "gh.json").write_text(json.dumps(state))
+        body = "repository(owner:$owner,name:$name){pullRequest(number:$pr){title reviewThreads(first:$first){nodes{id}}}}}"
+
+        def title(*fields, declared="$pr:Int!"):
+            query = f"query($first:Int!,{declared},$owner:String!,$name:String!){{{body}"
+            result = self.gh("api", "graphql", "-F", "first=50", *fields, "-f", "owner=o", "-f", "name=r", "-f", f"query={query}", "--jq", ".data.repository.pullRequest.title")
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        self.assertEqual(title("-F", "pr=7"), "feat: topic")
+        self.assertEqual(title("-F", "pr=50"), "other")
+        self.assertEqual(title(declared="$pr:Int=7"), "feat: topic")
+        self.assertIsNone(title())
 
     def test_search_tells_issues_and_pull_requests_apart(self):
         state = json.loads((self.dir / "gh.json").read_text())
