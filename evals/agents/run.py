@@ -579,17 +579,20 @@ def case_fingerprint(case):
     return fingerprint(*(path for name in ("case.toml", "setup.sh", "gh.json", "testdata") if (path := case["dir"] / name).exists()))
 
 
-def resume(batch, meta):
-    """Keep graded trials of an interrupted batch; drop errored ones and leftovers so they run again."""
+def resume(batch, meta, current=None):
+    """Keep graded trials of an interrupted batch; drop errored ones and leftovers so they run again.
+
+    current holds the fingerprint of every case on disk, so a changed case is noticed even when this run does not select it.
+    """
     recorded = batch / "meta.json"
     if recorded.exists():
         previous = json.loads(recorded.read_text())
-        cases = {**previous.get("cases", {}), **meta["cases"]}
-        changed = [name for name, value in previous.get("cases", {}).items() if cases[name] != value]
+        current = {**(current or {}), **meta["cases"]}
+        changed = [name for name, value in previous.get("cases", {}).items() if current.get(name) != value]
         settings = [key for key in meta if key != "cases" and previous.get(key) != meta[key]]
         if changed or settings:
             sys.exit(f"{batch} was started with different inputs ({', '.join(settings + changed)}); choose another --name")
-        meta = {**meta, "cases": cases}
+        meta = {**meta, "cases": {**previous.get("cases", {}), **meta["cases"]}}
     recorded.write_text(json.dumps(meta, indent=2))
     results = batch / "results.jsonl"
     rows = [row for row in read_rows(batch) if "checks" in row] if results.exists() else []
@@ -626,7 +629,7 @@ def command_run(args):
                        "harness": fingerprint(HERE / "run.py", HERE / "sandbox.py"),
                        "system_append": fingerprint(args.system_append.resolve()) if args.system_append else None},
             "cases": {case["id"]: case_fingerprint(case) for case in cases}}
-    rows = resume(batch, meta)
+    rows = resume(batch, meta, {case["id"]: case_fingerprint(case) for case in load_cases([], "all")})
     finished = {(row["case"], row["trial"]) for row in rows}
     jobs = [(case, index) for index in range(1, args.trials + 1) for case in cases if (case["id"], index) not in finished]
     random.Random(0).shuffle(jobs)

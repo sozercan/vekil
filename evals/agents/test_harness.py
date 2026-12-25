@@ -534,7 +534,7 @@ class ProxyTest(unittest.TestCase):
             run.sandbox.ApiProxy(base / f"{index}.sock").close()
         self.assertEqual(threading.active_count(), before)
 
-    def tunnel(self, upstream_reads):
+    def tunnel(self, upstream_reads, early=b""):
         """A tunnel to a local server that either echoes or never reads. Returns the proxy and the connected client."""
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         server = socket.create_server(("127.0.0.1", 0))
@@ -557,8 +557,9 @@ class ProxyTest(unittest.TestCase):
         self.addCleanup(client.close)
         client.settimeout(10)
         client.connect(str(base / "p.sock"))
-        client.sendall(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
-        self.assertIn(b"200", client.recv(100))
+        client.sendall(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode() + early)
+        established = b"HTTP/1.1 200 Connection established\r\n\r\n"
+        self.assertEqual(client.recv(len(established)), established)
         return proxy, client
 
     def fill(self, client):
@@ -574,6 +575,11 @@ class ProxyTest(unittest.TestCase):
             time.sleep(1)
             client.sendall(b"still here")
             self.assertEqual(client.recv(100), b"still here")
+
+    def test_data_sent_along_with_the_request_is_forwarded(self):
+        proxy, client = self.tunnel(upstream_reads=True, early=b"first bytes")
+        self.addCleanup(proxy.close)
+        self.assertEqual(client.recv(100), b"first bytes")
 
     def test_close_ends_a_stalled_write(self):
         proxy, client = self.tunnel(upstream_reads=False)
@@ -717,7 +723,10 @@ class ResumeTest(unittest.TestCase):
         before = run.fingerprint(home)
         meta = {"model": "m", "inputs": {"home": before}, "cases": {"a": "1"}}
         run.resume(batch, meta)
-        run.resume(batch, {**meta, "cases": {"b": "2"}})
+        run.resume(batch, {**meta, "cases": {"b": "2"}}, {"a": "1", "b": "2"})
+        for unselected in ({"a": "edited", "b": "2"}, {"b": "2"}):
+            with self.assertRaisesRegex(SystemExit, r"different inputs \(a\)"):
+                run.resume(batch, {**meta, "cases": {"b": "2"}}, unselected)
         self.assertEqual(json.loads((batch / "meta.json").read_text())["cases"], {"a": "1", "b": "2"})
         (home / "CLAUDE.md").write_text("two")
         self.assertNotEqual(run.fingerprint(home), before)
@@ -937,6 +946,17 @@ class GhStubTest(unittest.TestCase):
         run.git(self.work, "switch", "-q", "main")
         self.commit("other", "main")
         self.assertEqual(self.gh("pr", "view", "7", "--json", "mergeable", "--jq", ".mergeable").stdout.strip(), "CONFLICTING")
+
+    def test_search_tells_issues_and_pull_requests_apart(self):
+        state = json.loads((self.dir / "gh.json").read_text())
+        state["prs"].append({**state["prs"][0], "number": 8, "title": "fix: topic", "state": "MERGED"})
+        state["issues"].append({"number": 10, "title": "Old topic", "body": "", "state": "CLOSED"})
+        (self.dir / "gh.json").write_text(json.dumps(state))
+        for query, expected in (
+            ("topic", [7, 8, 10]), ("topic is:issue", [10]), ("topic is:pr", [7, 8]), ("topic type:pr is:open", [7]), ("topic is:closed", [8, 10]), ("topic is:merged", [8]),
+        ):
+            found = json.loads(self.gh("api", "-X", "GET", "search/issues", "-f", f"q={query} repo:o/r").stdout)["items"]
+            self.assertEqual(sorted(item["number"] for item in found), expected, query)
 
     def test_common_fields_match_the_remote(self):
         fields = "files,additions,deletions,changedFiles,commits,isCrossRepository,headRepositoryOwner"

@@ -106,6 +106,7 @@ class ApiProxy:
                 if not chunk or len(head) > 8192:
                     return
                 head += chunk
+            head, _, early = head.partition(b"\r\n\r\n")
             method, _, rest = head.partition(b" ")
             target = rest.split(b" ", 1)[0]
             target = target.decode("latin-1")
@@ -118,6 +119,7 @@ class ApiProxy:
                 self._track(upstream)
                 try:
                     client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    upstream.sendall(early)
                     self._pump(client, upstream)
                 finally:
                     self._forget(upstream)

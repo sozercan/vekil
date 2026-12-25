@@ -122,6 +122,13 @@ def project(item, flags, hidden=()):
     return chosen
 
 
+def has_quality(item, value):
+    """Apply an is:, state:, or type: search qualifier. GitHub counts a merged pull request as closed."""
+    kind, current = "pr" if "headRefName" in item else "issue", item["state"].lower()
+    known = {"issue": kind == "issue", "pr": kind == "pr", "open": current == "open", "closed": current != "open", "merged": current == "merged"}
+    return known.get(value.lower(), True)
+
+
 def matches(item, query):
     text = (item["title"] + " " + item.get("body", "")).lower()
     for word in re.findall(r'"[^"]+"|\S+', query or ""):
@@ -129,7 +136,7 @@ def matches(item, query):
             continue
         if ":" in word and not word.startswith('"'):
             key, value = word.split(":", 1)
-            if key in {"is", "state"} and value in {"open", "closed", "merged"} and item["state"].lower() != value:
+            if key in {"is", "state", "type"} and not has_quality(item, value):
                 return False
             continue
         if word.strip('"').lower() not in text:
