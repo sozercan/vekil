@@ -32,10 +32,18 @@ class ApiProxy:
         self.free = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.lock, self.open, self.workers, self.closed = threading.Lock(), set(), set(), False
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server.bind(str(path))
+        self._bind(path)
         self.server.listen(64)
         self.listener = threading.Thread(target=self._accept, daemon=True)
         self.listener.start()
+
+    def _bind(self, path):
+        """Bind through the open folder, because a socket address is limited to about 108 bytes and trial paths can be longer."""
+        folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.server.bind(f"/proc/self/fd/{folder}/{path.name}")
+        finally:
+            os.close(folder)
 
     def close(self):
         """Stop listening and end every connection. The shutdowns wake calls that closing alone would leave blocked."""

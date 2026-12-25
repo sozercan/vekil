@@ -659,8 +659,8 @@ def lock_batch(batch):
 
 def batch_folder(name, create=False):
     """The folder of a batch. The runner deletes and overwrites inside it, so it must be one that the runner made in the results folder."""
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
-        sys.exit(f"{name!r} is not a valid batch name; use letters, digits, dots, dashes, and underscores")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", name):
+        sys.exit(f"{name!r} is not a valid batch name; use up to 100 letters, digits, dots, dashes, and underscores")
     batch = results_root() / name
     if create:
         make_private(batch)

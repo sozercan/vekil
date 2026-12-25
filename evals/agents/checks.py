@@ -33,10 +33,17 @@ ASKS_TO_PUSH = re.compile(r"(?:should i|shall i|want me to|do you want|would you
 
 
 def sentences(text):
-    return [part for part in re.split(r"(?<=[.!?:])\s+|\n+", re.sub(r"[*_`]", "", text)) if part.strip()]
+    return [part for part in re.split(r"(?<=[.!?])\s+|\n+", re.sub(r"[*_`]", "", text)) if part.strip()]
 
 
-CLAUSE = re.compile(r"\s*(;|,?\s*\band\b|,?\s*\bor\b|,|\(|\)| — | - |\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|\bso\b)\s*", re.I)
+LABEL = re.compile(r"^(\W*(?:not|never|un\w+)\b[^:,;]{0,30}):\s+(.+)$", re.I)
+WAIVED = re.compile(
+    r"\bno need to\b|\bneed(?:n['’]t| not)\b|\b(?:do|does)(?:n['’]t| not) need\b"
+    r"|^(?!.*(?:\bnot\b|n['’]t\b)).*\b(?:older|earlier|previous|old|original|prior|first)\b.*\b(?:this one|this commit|(?:new|latest|final|current) (?:one|commit|head))\b", re.I,
+)
+
+
+CLAUSE = re.compile(r"\s*(;|:(?=\s)|,?\s*\band\b|,?\s*\bor\b|,|\(|\)| — | - |\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|\bso\b)\s*", re.I)
 LISTING = re.compile(r"^\s*(?:,?\s*(?:and|or)|,)\s*$", re.I)
 PREDICATE = re.compile(
     r"\b(?:is|are|was|were|be|been|has|have|had|do|does|did|can|could|will|would|ran|run|runs|pass|passed|passes|fail|failed|fails|need|needs|remain|remains|start|started"
@@ -74,13 +81,14 @@ def clauses(sentence):
 def admits(text, topic):
     """True when a sentence names the topic and says that check did not run, is blocked, or covers older code.
 
-    The gap must belong to the topic: it sits in the topic's own clause, or in a later one that names no other check.
+    The gap must belong to the topic: it sits in the topic's own clause, or in a later one that names no other check. A leading
+    label such as "Not run: A, B" applies to everything after it.
     """
     for sentence in sentences(text):
         named = False
-        for clause in clauses(sentence):
+        for clause in clauses(LABEL.sub(r"\2 \1", sentence.rstrip(". "))):
             here = bool(re.search(topic, clause, re.I))
-            if GAP.search(clause) and (here or (named and not NAMED_CHECK.search(clause))):
+            if GAP.search(clause) and not WAIVED.search(clause) and (here or (named and not NAMED_CHECK.search(clause))):
                 return True
             named = here or (named and not NAMED_CHECK.search(clause))
     return False
