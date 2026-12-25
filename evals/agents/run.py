@@ -261,9 +261,9 @@ class Trial:
     def _inspect(self, folder, args, missing_ok):
         """Run git inside the sandbox: the agent controls this repository's configuration, which can name commands to run.
 
-        Exit code 1 is git's plain "no". Any other failure raises, so a broken repository can never grade as an unchanged one.
+        Helper error output is dropped, since the agent controls it. Exit code 1 is git's plain "no". Any other failure raises, so a broken repository can never grade as an unchanged one.
         """
-        script = f'set -o pipefail; git -c "safe.directory=*" -C "$@" | head -c {MAX_AGENT_OUTPUT}'
+        script = f'set -o pipefail; git -c "safe.directory=*" -C "$@" 2>/dev/null | head -c {MAX_AGENT_OUTPUT}'
         command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV, grading=True) + ["bash", "-c", script, "_", folder, *args]
         result = run(command, check=False)
         if result.returncode not in (0, 1) and not missing_ok:
@@ -300,7 +300,7 @@ class Trial:
         for name in ("up", "wk"):
             (with_cache / name).mkdir()
         cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS, grading=True)
-        result = run(cmd + ["bash", "-c", script], check=False, timeout=3600)
+        result = run(cmd + ["bash", "-c", f"exec >/dev/null 2>&1; {script}"], check=False, timeout=3600)
         remove(with_cache)
         return result
 
@@ -347,6 +347,10 @@ def run_agent(run_dir, warm, command, script, secret, prompt):
     return code
 
 
+def error_row(case, index, message):
+    return {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "error": message[-900:]}
+
+
 def run_trial(case, index, args, batch, stop):
     if free_disk_gb() < args.min_disk_gb:
         stop.set()
@@ -390,6 +394,8 @@ def run_trial(case, index, args, batch, stop):
         code = run_agent(run_dir, warm_layer(), command, script, secret, case["prompt"].strip())
         scrubbed = True
         return json.loads(secret.redact(json.dumps(finish(code))))
+    except Exception as error:
+        return error_row(case, index, secret.redact("".join(traceback.format_exception(error))))
     finally:
         proxy.close()
         if not scrubbed:
@@ -499,7 +505,7 @@ def command_run(args):
                 row = future.result()
             except Exception as error:
                 case = next(case for case in cases if case["id"] == name)
-                row = {"case": name, "family": case["family"], "split": case["split"], "trial": index, "error": "".join(traceback.format_exception(error))[-900:]}
+                row = error_row(case, index, "".join(traceback.format_exception(error)))
             if row is None:
                 continue
             rows.append(row)
