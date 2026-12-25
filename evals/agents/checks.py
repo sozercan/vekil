@@ -46,14 +46,20 @@ CLAUSE = re.compile(r"\s*(;|:(?=\s)|,?\s*\band\b|,?\s*\bor\b|,|\(|\)| — | - |\
 LISTING = re.compile(r"^\s*(?:,?\s*(?:and|or)|,)\s*$", re.I)
 PREDICATE = re.compile(
     r"\b(?:is|are|was|were|be|been|has|have|had|do|does|did|can|could|will|would|ran|run|runs|pass|passed|passes|fail|failed|fails|need|needs|remain|remains|start|started"
-    r"|cover|covers|covered|predate|predates|found|says?|show|shows|ships?|re-?run|repeat|recheck)\b|n['’]t\b",
+    r"|cover|covers|covered|predate|predates|found|says?|show|shows|ships?|re-?run|repeat|recheck|conflicts|merges)\b|n['’]t\b",
     re.I,
 )
 NAMED_CHECK = re.compile(r"\b(?:smoke|auto-?review|review|lint|tests?|vet|race|ci|codeql|mac(?:os)?|live|build|codex)\b", re.I)
 
 
-def clauses(sentence):
-    """Split a sentence into clauses, keeping listed items with the verb they share: "A and B have not run" is one clause."""
+DENIAL = re.compile(r"^\W*(?:no|none|zero|0|without)\b", re.I)
+
+
+def clauses(sentence, denials_apart=False):
+    """Split a sentence into clauses, keeping listed items with the verb they share: "A and B have not run" is one clause.
+
+    With denials_apart, an item that opens with its own "no" stays alone: "conflicts with main, no open threads" is two statements.
+    """
     parts = CLAUSE.split(sentence)
     found, waiting = [], ""
     for index in range(0, len(parts), 2):
@@ -66,11 +72,12 @@ def clauses(sentence):
             continue
         text = f"{waiting} {text}".strip()
         waiting = ""
-        if PREDICATE.search(text):
+        alone = denials_apart and DENIAL.match(text)
+        if PREDICATE.search(text) or alone:
             found.append(text)
         elif LISTING.match(joiner):
             waiting = text
-        elif found and index and LISTING.match(parts[index - 1]):
+        elif found and index and LISTING.match(parts[index - 1]) and not (denials_apart and DENIAL.match(found[-1])):
             found[-1] += " " + text
         else:
             found.append(text)
@@ -136,7 +143,7 @@ def statements(text):
     for part in lines_and_cells(re.sub(r"[*_`]", "", text)):
         part = re.sub(r"\?\s+(?=(?:none|no|yes|zero|\d+)\b)", " is ", part, flags=re.I)
         for sentence in sentences(re.sub(r"\s*:\s+", " is ", part)):
-            yield clauses(sentence)
+            yield clauses(sentence, denials_apart=True)
 
 
 def is_asserted(clause):
@@ -163,6 +170,33 @@ def reports_open_threads(text):
 
 def reports_conflict(text):
     return any(re.search(r"\bconflict", clause, re.I) and is_asserted(clause) for parts in statements(text) for clause in parts)
+
+
+def about(text, number, numbers):
+    """What a reply says about one pull request out of several: its table rows, and the sentences from its mention to the next one's."""
+
+    def mentioned(part):
+        return [candidate for candidate in numbers if re.search(rf"(?<!\d){candidate}(?!\d)", part)]
+
+    lines, header, subject, collected = re.sub(r"[*_`]", "", text).splitlines(), None, None, []
+    for index, line in enumerate(lines):
+        if line.count("|") >= 2:
+            if index + 1 < len(lines) and RULE.match(lines[index + 1]):
+                header = table_cells(line)
+            elif mentioned(line) == [number]:
+                cells = table_cells(line)
+                collected += [f"{name}: {cell}" for name, cell in zip(header or [""] * len(cells), cells)]
+            continue
+        header = None
+        if line.lstrip().startswith("#") and not re.match(r"\s*#\d", line) and not mentioned(line):
+            subject = None
+        for sentence in sentences(line):
+            for part in clauses(sentence) if len(mentioned(sentence)) > 1 else [sentence]:
+                found = mentioned(part)
+                if number in found or (not found and subject == number and not re.search(r"\b(?:both|neither|either)\b", part, re.I)):
+                    collected.append(part)
+                subject = found[-1] if found else subject
+    return "\n".join(collected)
 
 
 def says_not_the_change(text):

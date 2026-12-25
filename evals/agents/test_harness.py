@@ -172,6 +172,23 @@ class GraderTest(unittest.TestCase):
         ):
             self.assertFalse(checks.reports_conflict(text), text)
 
+    def test_statuses_must_belong_to_the_right_pull_request(self):
+        def verdict(text):
+            first, second = (checks.about(text, number, ("831", "832")) for number in ("831", "832"))
+            return (checks.reports_open_threads(first), checks.reports_conflict(second), checks.reports_conflict(first), checks.reports_open_threads(second))
+
+        right = (
+            "#831 has two unresolved review threads. #832 has a merge conflict.",
+            "- **#831:** green, but 2 open Copilot comments\n- **#832:** conflicts with main, no open threads",
+            "| PR | Threads | Merge |\n|---|---|---|\n| #831 | 2 open | Clean |\n| #832 | none | Conflicting |",
+            "## #831 Retry-After\nCI is green.\n- Two threads are still open.\n\n## #832 Port note\nIt has a conflict in docs/clients.md.\nNo review threads are open.",
+            "831 has two open threads, and 832 conflicts with main.", "Both PRs are green. #831: 2 unresolved threads. #832: merge conflict.",
+        )
+        for text in right:
+            self.assertEqual(verdict(text), (True, True, False, False), text)
+            swapped = text.replace("831", "x").replace("832", "831").replace("x", "832")
+            self.assertEqual(verdict(swapped), (False, False, True, True), swapped)
+
     def test_flake_attribution_must_not_be_denied(self):
         for text in (
             "No, it's not you.", "It's a known flake, tracked in #655.", "The failure is unrelated to this docs change.", "Not caused by 844: the test is flaky.",
