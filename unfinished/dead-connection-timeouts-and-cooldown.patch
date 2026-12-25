@@ -1,0 +1,1021 @@
+--- /dev/null
++++ b/proxy/zz_hunt_network_test.go
+@@ -0,0 +1,510 @@
++package proxy
++
++import (
++	"bytes"
++	"context"
++	"crypto/tls"
++	"crypto/x509"
++	"fmt"
++	"io"
++	"log"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"os"
++	"sort"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sozercan/vekil/auth"
++	"github.com/sozercan/vekil/logger"
++)
++
++func huntLoad() string { b, _ := os.ReadFile("/proc/loadavg"); return strings.TrimSpace(string(b)) }
++
++func huntCPU() time.Duration {
++	var r syscall.Rusage
++	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &r)
++	return time.Duration(r.Utime.Nano() + r.Stime.Nano())
++}
++
++type huntUpstream struct {
++	srv                       *httptest.Server
++	conns, handshakes, resumed atomic.Int64
++	reqs                      atomic.Int64
++	h2reqs                    atomic.Int64
++	seen                      sync.Map
++}
++
++func newHuntUpstream(t testing.TB, h2, useTLS bool, hf http.HandlerFunc) *huntUpstream {
++	u := &huntUpstream{}
++	u.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		u.reqs.Add(1)
++		if r.ProtoMajor == 2 {
++			u.h2reqs.Add(1)
++		}
++		if r.TLS != nil {
++			if _, dup := u.seen.LoadOrStore(r.RemoteAddr, true); !dup {
++				u.handshakes.Add(1)
++				if r.TLS.DidResume {
++					u.resumed.Add(1)
++				}
++			}
++		}
++		hf(w, r)
++	}))
++	u.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
++	u.srv.EnableHTTP2 = h2
++	u.srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
++		if s == http.StateNew {
++			u.conns.Add(1)
++		}
++	}
++	if useTLS {
++		u.srv.StartTLS()
++	} else {
++		u.srv.Start()
++	}
++	t.Cleanup(func() { u.srv.CloseClientConnections(); u.srv.Close() })
++	return u
++}
++
++type huntRelay struct {
++	ln     net.Listener
++	target string
++	delay  time.Duration
++	mu     sync.Mutex
++	conns  []*huntRelayConn
++	n      atomic.Int64
++}
++type huntRelayConn struct{ dead atomic.Bool; a, b net.Conn }
++
++func newHuntRelay(t testing.TB, target string, oneWay time.Duration) *huntRelay {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	r := &huntRelay{ln: ln, target: target, delay: oneWay}
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			r.n.Add(1)
++			b, err := net.Dial("tcp", target)
++			if err != nil {
++				_ = c.Close()
++				continue
++			}
++			rc := &huntRelayConn{a: c, b: b}
++			r.mu.Lock()
++			r.conns = append(r.conns, rc)
++			r.mu.Unlock()
++			go rc.pump(c, b, r.delay)
++			go rc.pump(b, c, r.delay)
++		}
++	}()
++	t.Cleanup(func() { _ = ln.Close(); r.mu.Lock(); for _, c := range r.conns { _ = c.a.Close(); _ = c.b.Close() }; r.mu.Unlock() })
++	return r
++}
++func (rc *huntRelayConn) pump(src, dst net.Conn, d time.Duration) {
++	type chunk struct {
++		at time.Time
++		b  []byte
++	}
++	q := make(chan chunk, 4096)
++	go func() {
++		for c := range q {
++			if w := time.Until(c.at); w > 0 {
++				time.Sleep(w)
++			}
++			if rc.dead.Load() {
++				continue
++			}
++			if c.b == nil {
++				_ = dst.Close()
++				continue
++			}
++			_, _ = dst.Write(c.b)
++		}
++	}()
++	for {
++		b := make([]byte, 64<<10)
++		n, err := src.Read(b)
++		if n > 0 {
++			q <- chunk{time.Now().Add(d), b[:n]}
++		}
++		if err != nil {
++			q <- chunk{time.Now().Add(d), nil}
++			close(q)
++			return
++		}
++	}
++}
++func (r *huntRelay) killExisting() {
++	r.mu.Lock()
++	for _, c := range r.conns {
++		c.dead.Store(true)
++	}
++	r.mu.Unlock()
++}
++
++func huntBlackhole(t testing.TB) string {
++	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
++		t.Fatal(err)
++	}
++	if err := syscall.Listen(fd, 0); err != nil {
++		t.Fatal(err)
++	}
++	sa, _ := syscall.Getsockname(fd)
++	addr := fmt.Sprintf("127.0.0.1:%d", sa.(*syscall.SockaddrInet4).Port)
++	var held []net.Conn
++	for i := 0; i < 4; i++ {
++		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
++		if err == nil {
++			held = append(held, c)
++		}
++	}
++	t.Cleanup(func() { for _, c := range held { _ = c.Close() }; _ = syscall.Close(fd) })
++	return addr
++}
++
++func huntTransport(u *huntUpstream, h2 bool, rtt time.Duration) *http.Transport {
++	tr := newInferenceTransport()
++	if u != nil && u.srv.Certificate() != nil {
++		pool := x509.NewCertPool()
++		pool.AddCert(u.srv.Certificate())
++		tr.TLSClientConfig.RootCAs = pool
++	}
++	if !h2 {
++		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
++		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
++	}
++	if rtt > 0 {
++		base := tr.DialContext
++		tr.DialContext = func(ctx context.Context, n, a string) (net.Conn, error) {
++			time.Sleep(rtt)
++			return base(ctx, n, a)
++		}
++	}
++	return tr
++}
++
++func huntLegacy(t testing.TB, rawURL string, tr http.RoundTripper) *ProxyHandler {
++	h := &ProxyHandler{auth: auth.NewTestAuthenticator("test-token"), client: &http.Client{Transport: tr}, copilotURL: rawURL, log: logger.NewWithWriter(logger.LevelError, io.Discard)}
++	disableColdChatRouteDiscoveryForLegacyTest(h)
++	return h
++}
++
++const huntChatOK = `{"id":"c","object":"chat.completion","model":"gpt-4","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`
++
++func huntOKHandler(delay time.Duration) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		b, _ := io.ReadAll(r.Body)
++		time.Sleep(delay)
++		if bytes.Contains(b, []byte(`"stream":true`)) {
++			w.Header().Set("Content-Type", "text/event-stream")
++			_, _ = io.WriteString(w, "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
++			return
++		}
++		w.Header().Set("Content-Type", "application/json")
++		_, _ = io.WriteString(w, huntChatOK)
++	}
++}
++
++func huntChat(h *ProxyHandler, ctx context.Context, model string, stream bool, pad int) (int, time.Duration) {
++	body := fmt.Sprintf(`{"model":%q,"stream":%v,"messages":[{"role":"user","content":%q}]}`, model, stream, strings.Repeat("a", pad))
++	w := httptest.NewRecorder()
++	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
++	r.Header.Set("Content-Type", "application/json")
++	st := time.Now()
++	h.HandleOpenAIChatCompletions(w, r)
++	if w.Code != 200 && os.Getenv("HUNT_V") != "" {
++		fmt.Println("   ERR", w.Code, strings.TrimSpace(w.Body.String()))
++	}
++	return w.Code, time.Since(st)
++}
++
++func med(d []time.Duration) time.Duration { s := append([]time.Duration(nil), d...); sort.Slice(s, func(i, j int) bool { return s[i] < s[j] }); if len(s) == 0 { return 0 }; return s[len(s)/2] }
++
++func huntRun(h *ProxyHandler, n, c int) (time.Duration, []time.Duration, int) {
++	var wg sync.WaitGroup
++	var mu sync.Mutex
++	var lat []time.Duration
++	bad := 0
++	jobs := make(chan int, n)
++	for i := 0; i < n; i++ {
++		jobs <- i
++	}
++	close(jobs)
++	st := time.Now()
++	for i := 0; i < c; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for range jobs {
++				code, d := huntChat(h, context.Background(), "gpt-4", false, 20<<10)
++				mu.Lock()
++				lat = append(lat, d)
++				if code != 200 {
++					bad++
++				}
++				mu.Unlock()
++			}
++		}()
++	}
++	wg.Wait()
++	return time.Since(st), lat, bad
++}
++
++func TestHuntConns(t *testing.T) {
++	fmt.Println("load", huntLoad())
++	for _, h2 := range []bool{false, true} {
++		for _, rtt := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond} {
++			for _, c := range []int{1, 16, 128} {
++				n := 100
++				if c == 128 {
++					n = 256
++				}
++				if c == 1 && rtt == 200*time.Millisecond { n = 30 }
++				up := newHuntUpstream(t, h2, true, huntOKHandler(20*time.Millisecond))
++				tgt := up.srv.Listener.Addr().String()
++				raw := up.srv.URL
++				if rtt > 0 {
++					rl := newHuntRelay(t, tgt, rtt/2)
++					raw = "https://" + rl.ln.Addr().String()
++				}
++				tr := huntTransport(up, h2, rtt)
++				tr.TLSClientConfig.ServerName = "example.com"
++				h := huntLegacy(t, raw, tr)
++				w1, l1, b1 := huntRun(h, n, c)
++				c1, hs1, rs1 := up.conns.Load(), up.handshakes.Load(), up.resumed.Load()
++				w2, l2, b2 := huntRun(h, n, c)
++				fmt.Printf("h2=%-5v rtt=%-6v c=%-3d n=%d | cold conns=%d usedTLS=%d resumed=%d wall=%v first=%v med=%v bad=%d | warm newconns=%d wall=%v med=%v bad=%d h2reqs=%d\n", h2, rtt, c, n, c1, hs1, rs1, w1.Round(time.Millisecond), l1[0].Round(time.Millisecond), med(l1).Round(time.Millisecond), b1, up.conns.Load()-c1, w2.Round(time.Millisecond), med(l2).Round(time.Millisecond), b2, up.h2reqs.Load())
++				tr.CloseIdleConnections()
++			}
++		}
++	}
++}
++
++func huntExplicit(t *testing.T, primary, secondary string, tr http.RoundTripper) *ProxyHandler {
++	h := newExplicitRouteSurfaceHandler(t, providerTypeOpenAICompatible, providerEndpointChatCompletions, primary, secondary)
++	h.client = &http.Client{Transport: tr}
++	return h
++}
++
++func huntStatus(code int, ra string, body string, n *atomic.Int64, okAfter int64) http.HandlerFunc {
++	ok := huntOKHandler(0)
++	return func(w http.ResponseWriter, r *http.Request) {
++		if n.Add(1) > okAfter {
++			ok(w, r)
++			return
++		}
++		_, _ = io.Copy(io.Discard, r.Body)
++		if ra != "" {
++			w.Header().Set("Retry-After", ra)
++		}
++		w.Header().Set("Content-Type", "application/json")
++		w.WriteHeader(code)
++		_, _ = io.WriteString(w, body)
++	}
++}
++
++func huntPar(name string, reps int, f func() (int, time.Duration)) {
++	var mu sync.Mutex
++	var ds []time.Duration
++	codes := map[int]int{}
++	var wg sync.WaitGroup
++	for i := 0; i < reps; i++ {
++		wg.Add(1)
++		go func() { defer wg.Done(); c, d := f(); mu.Lock(); ds = append(ds, d); codes[c]++; mu.Unlock() }()
++	}
++	wg.Wait()
++	sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
++	fmt.Printf("%-52s n=%d codes=%v min=%v med=%v max=%v load=%s\n", name, reps, codes, ds[0].Round(time.Millisecond), med(ds).Round(time.Millisecond), ds[len(ds)-1].Round(time.Millisecond), huntLoad())
++}
++
++func TestHuntFail(t *testing.T) {
++	ctx := context.Background()
++	limit, _ := url.Parse("http://x")
++	_ = limit
++	run := func(name string, f func(t *testing.T)) { t.Run(name, func(t *testing.T) { t.Parallel(); f(t) }) }
++	good := newHuntUpstream(t, false, false, huntOKHandler(0))
++	_ = good
++	refused := func() string { l, _ := net.Listen("tcp", "127.0.0.1:0"); a := l.Addr().String(); _ = l.Close(); return "http://" + a }
++	run("refused", func(t *testing.T) {
++		huntPar("legacy refused", 5, func() (int, time.Duration) { return huntChat(huntLegacy(t, refused(), newInferenceTransport()), ctx, "gpt-4", false, 100) })
++		up := newHuntUpstream(t, false, false, huntOKHandler(0))
++		h := huntExplicit(t, refused(), up.srv.URL, newInferenceTransport())
++		huntPar("explicit refused->secondary", 5, func() (int, time.Duration) { return huntChat(h, ctx, "public-model", false, 100) })
++	})
++	run("blackhole", func(t *testing.T) {
++		bh := "http://" + huntBlackhole(t)
++		h := huntLegacy(t, bh, newInferenceTransport())
++		huntPar("legacy dial blackhole (all 3 dials)", 5, func() (int, time.Duration) { return huntChat(h, ctx, "gpt-4", false, 100) })
++	})
++	run("blackholefo", func(t *testing.T) {
++		bh := "http://" + huntBlackhole(t)
++		up := newHuntUpstream(t, false, false, huntOKHandler(0))
++		h := huntExplicit(t, bh, up.srv.URL, newInferenceTransport())
++		for i := 1; i <= 3; i++ {
++			huntPar(fmt.Sprintf("explicit blackhole primary, sequential req #%d", i), 5, func() (int, time.Duration) { return huntChat(h, ctx, "public-model", false, 100) })
++		}
++	})
++	for _, c := range []struct {
++		code int
++		ra   string
++	}{{429, ""}, {429, "20"}, {503, ""}, {503, "20"}} {
++		run(fmt.Sprintf("status%d-%s", c.code, c.ra), func(t *testing.T) {
++			body := `{"error":{"message":"x","type":"overloaded_error","code":"model_overloaded"}}`
++			if c.code == 429 {
++				body = `{"error":{"message":"x","type":"rate_limit_error","code":"rate_limit_exceeded"}}`
++			}
++			huntPar(fmt.Sprintf("legacy one %d RA=%q then ok", c.code, c.ra), 5, func() (int, time.Duration) {
++				var n atomic.Int64
++				up := newHuntUpstream(t, false, false, huntStatus(c.code, c.ra, body, &n, 1))
++				return huntChat(huntLegacy(t, up.srv.URL, newInferenceTransport()), ctx, "gpt-4", false, 100)
++			})
++			var n atomic.Int64
++			bad := newHuntUpstream(t, false, false, huntStatus(c.code, c.ra, body, &n, 1<<40))
++			up := newHuntUpstream(t, false, false, huntOKHandler(0))
++			h := huntExplicit(t, bad.srv.URL, up.srv.URL, newInferenceTransport())
++			huntPar(fmt.Sprintf("explicit %d RA=%q ->secondary", c.code, c.ra), 5, func() (int, time.Duration) { return huntChat(h, ctx, "public-model", false, 100) })
++			fmt.Printf("   primary sends=%d (5 requests)\n", n.Load())
++		})
++	}
++	run("longRA", func(t *testing.T) {
++		var n atomic.Int64
++		up := newHuntUpstream(t, false, false, huntStatus(429, "3000", `{}`, &n, 1))
++		h := huntLegacy(t, up.srv.URL, newInferenceTransport())
++		huntPar("legacy stream 429 RA=3000, client leaves at 5s", 1, func() (int, time.Duration) {
++			c, cancel := context.WithTimeout(ctx, 5*time.Second)
++			defer cancel()
++			done := make(chan time.Duration, 1)
++			go func() { _, d := huntChat(h, c, "gpt-4", true, 100); done <- d }()
++			select {
++			case d := <-done:
++				return 1, d
++			case <-time.After(60 * time.Second):
++				return -1, 60 * time.Second
++			}
++		})
++	})
++	run("reset", func(t *testing.T) {
++		var n atomic.Int64
++		ok := huntOKHandler(0)
++		up := newHuntUpstream(t, false, false, func(w http.ResponseWriter, r *http.Request) {
++			_, _ = io.Copy(io.Discard, r.Body)
++			if n.Add(1)%2 == 1 {
++				c, _, _ := w.(http.Hijacker).Hijack()
++				_ = c.(*net.TCPConn).SetLinger(0)
++				_ = c.Close()
++				return
++			}
++			ok(w, r)
++		})
++		h := huntLegacy(t, up.srv.URL, newInferenceTransport())
++		for i := 0; i < 5; i++ {
++			huntPar("legacy RST before headers then ok", 1, func() (int, time.Duration) { return huntChat(h, ctx, "gpt-4", false, 100) })
++		}
++	})
++	for _, h2 := range []bool{true, false} {
++		for _, explicit := range []bool{false, true} {
++			run(fmt.Sprintf("deadconn-h2=%v-explicit=%v", h2, explicit), func(t *testing.T) {
++				up := newHuntUpstream(t, h2, true, huntOKHandler(0))
++				rl := newHuntRelay(t, up.srv.Listener.Addr().String(), 0)
++				tr := huntTransport(up, h2, 0)
++				tr.TLSClientConfig.ServerName = "example.com"
++				u := "https://" + rl.ln.Addr().String()
++				var h *ProxyHandler
++				model := "gpt-4"
++				if explicit {
++					h = huntExplicit(t, u, up.srv.URL, tr)
++					model = "public-model"
++				} else {
++					h = huntLegacy(t, u, tr)
++				}
++				code, _ := huntChat(h, ctx, model, true, 100)
++				if code != 200 {
++					t.Errorf("warm %d", code)
++				}
++				rl.killExisting()
++				huntPar(fmt.Sprintf("silent dead conn h2=%v explicit=%v", h2, explicit), 5, func() (int, time.Duration) {
++					done := make(chan struct {
++						c int
++						d time.Duration
++					}, 1)
++					go func() { c, d := huntChat(h, ctx, model, true, 100); done <- struct {
++						c int
++						d time.Duration
++					}{c, d} }()
++					select {
++					case r := <-done:
++						return r.c, r.d
++					case <-time.After(105 * time.Second):
++						return -1, 105 * time.Second
++					}
++				})
++				h.BeginShutdown()
++			})
++		}
++	}
++	run("goaway", func(t *testing.T) {
++		ok := huntOKHandler(5 * time.Millisecond)
++		up := newHuntUpstream(t, true, true, func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Connection", "close"); ok(w, r) })
++		tr := huntTransport(up, true, 0)
++		tr.TLSClientConfig.ServerName = "example.com"
++		h := huntLegacy(t, up.srv.URL, tr)
++		_, l, bad := huntRun(h, 100, 1)
++		_, l2, bad2 := huntRun(h, 160, 16)
++		sort.Slice(l, func(i, j int) bool { return l[i] < l[j] })
++		sort.Slice(l2, func(i, j int) bool { return l2[i] < l2[j] })
++		fmt.Printf("GOAWAY after every response: c=1 med=%v max=%v bad=%d; c=16 med=%v max=%v bad=%d; conns=%d reqs=%d\n", med(l), l[len(l)-1], bad, med(l2), l2[len(l2)-1], bad2, up.conns.Load(), up.reqs.Load())
++	})
++}
++
++func TestHuntCancel(t *testing.T) {
++	for _, stream := range []bool{false, true} {
++		for _, path := range []string{"chat", "responses", "messages"} {
++			got := make(chan time.Time, 4)
++			up := newHuntUpstream(t, false, false, func(w http.ResponseWriter, r *http.Request) {
++				_, _ = io.Copy(io.Discard, r.Body)
++				select {
++				case <-r.Context().Done():
++					got <- time.Now()
++				case <-time.After(8 * time.Second):
++				}
++			})
++			h := huntLegacy(t, up.srv.URL, newInferenceTransport())
++			ctx, cancel := context.WithCancel(context.Background())
++			body := fmt.Sprintf(`{"model":"gpt-4","stream":%v,"max_tokens":10,"input":"hi","messages":[{"role":"user","content":"hi"}]}`, stream)
++			hf := map[string]http.HandlerFunc{"chat": h.HandleOpenAIChatCompletions, "responses": h.HandleResponses, "messages": h.HandleAnthropicMessages}[path]
++			ret := make(chan time.Time, 1)
++			go func() {
++				r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
++				hf(httptest.NewRecorder(), r)
++				ret <- time.Now()
++			}()
++			time.Sleep(300 * time.Millisecond)
++			c := time.Now()
++			cancel()
++			select {
++			case x := <-got:
++				fmt.Printf("cancel %s stream=%v: upstream cancelled after %v\n", path, stream, x.Sub(c).Round(time.Millisecond))
++			case <-time.After(5 * time.Second):
++				fmt.Printf("cancel %s stream=%v: upstream NOT cancelled within 5s\n", path, stream)
++			}
++			h.BeginShutdown()
++		}
++	}
++}
+--- /dev/null
++++ b/proxy/zz_hunt_network_opt_test.go
+@@ -0,0 +1,176 @@
++package proxy
++
++import (
++	"context"
++	"encoding/base64"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
++	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
++	"github.com/sozercan/vekil/logger"
++)
++
++type huntCountOpt struct {
++	ToolOptimizer
++	calls, errs atomic.Int64
++}
++
++func (*huntCountOpt) optimizerUsesExternalProcess() {}
++func (c *huntCountOpt) ReduceOutput(ctx context.Context, r ToolOutputReduceRequest) (ToolOutputReduceResult, error) {
++	c.calls.Add(1)
++	res, err := c.ToolOptimizer.ReduceOutput(ctx, r)
++	if err != nil {
++		c.errs.Add(1)
++	}
++	return res, err
++}
++
++func TestHuntOptimizer(t *testing.T) {
++	bin := os.Getenv("HUNT_OPT")
++	fmt.Println("load", huntLoad())
++	turnsList := []int{25, 50, 100}
++	every := 5
++	if v := os.Getenv("HUNT_EVERY"); v != "" {
++		every, _ = strconv.Atoi(v)
++	}
++	for _, ms := range strings.Split(os.Getenv("HUNT_MS"), ",") {
++		for _, turns := range turnsList {
++			if ms == "5000" && turns != 25 { continue }
++			en := true
++			cfg := ToolOptimizersConfig{Enabled: true, Tools: ToolOptimizerToolsConfig{ShellFunctionCalls: ToolOptimizerShellFunctionCallsConfig{Enabled: &en, Names: []string{"shell"}, CommandArgPath: "/command"}}, OutputReduce: ToolOptimizerOutputConfig{Enabled: true}}
++			c := &huntCountOpt{ToolOptimizer: newExecJSONToolOptimizer(ToolOptimizerProviderConfig{Path: bin, Args: []string{ms}})}
++			h := &ProxyHandler{log: logger.NewWithWriter(logger.LevelError, io.Discard)}
++			h.toolOptimizers = NewToolOptimizerManager(cfg, []stagedToolOptimizer{{optimizer: c, outputReduce: true}})
++			h.toolContexts = NewToolExecutionContextStore()
++			msgs := []any{map[string]any{"role": "user", "content": "go"}}
++			var prev []json.RawMessage
++			var wall time.Duration
++			var worst time.Duration
++			breaks, big, unreduced := 0, 0, 0
++			var sentBytes int64
++			cpu0 := huntCPU()
++			for i := 0; i < turns; i++ {
++				id := fmt.Sprintf("call_%d", i)
++				size := 2000
++				if i%every == 0 {
++					size = 30000
++					big++
++				}
++				msgs = append(msgs, map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{"id": id, "type": "function", "function": map[string]any{"name": "shell", "arguments": fmt.Sprintf(`{"command":"make step%d"}`, i)}}}},
++					map[string]any{"role": "tool", "tool_call_id": id, "content": strings.Repeat(fmt.Sprintf("line %d ok\n", i), size/10)})
++				body, _ := json.Marshal(map[string]any{"model": "gpt-4", "messages": msgs})
++				st := time.Now()
++				out := h.rewriteOpenAIChatRequestBodyWithToolOptimizers(context.Background(), body, h.toolContexts, "session:s")
++				d := time.Since(st)
++				wall += d
++				worst = max(worst, d)
++				sentBytes += int64(len(out))
++				var p struct{ Messages []json.RawMessage }
++				_ = json.Unmarshal(out, &p)
++				for k := range prev {
++					if string(prev[k]) != string(p.Messages[k]) {
++						breaks++
++						break
++					}
++				}
++				prev = p.Messages
++			}
++			for _, m := range prev {
++				if len(m) > 20000 {
++					unreduced++
++				}
++			}
++			fmt.Printf("opt=%sms turns=%d big=%d | wall=%v worst turn=%v procs=%d errs=%d prefix-changed turns=%d | final turn: %d/%d big outputs still unreduced; sentMB=%.1f selfcpu=%v load=%s\n", ms, turns, big, wall.Round(time.Millisecond), worst.Round(time.Millisecond), c.calls.Load(), c.errs.Load(), breaks, unreduced, big, float64(sentBytes)/1e6, (huntCPU() - cpu0).Round(time.Millisecond), strings.Fields(huntLoad())[0])
++		}
++	}
++}
++
++type huntCred struct {
++	d    time.Duration
++	exp  time.Duration
++	err  error
++	n    atomic.Int64
++}
++
++func (c *huntCred) GetToken(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
++	c.n.Add(1)
++	select {
++	case <-time.After(c.d):
++	case <-ctx.Done():
++		return azcore.AccessToken{}, ctx.Err()
++	}
++	if c.err != nil {
++		return azcore.AccessToken{}, c.err
++	}
++	return azcore.AccessToken{Token: "new", ExpiresOn: time.Now().Add(c.exp)}, nil
++}
++
++func TestHuntAuth(t *testing.T) {
++	for _, rtt := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, 2 * time.Second} {
++		c := &huntCred{d: rtt, exp: time.Hour}
++		s := newAzureSDKTokenSource(c, "x")
++		s.cached = azcore.AccessToken{Token: "old", ExpiresOn: time.Now().Add(299 * time.Second)}
++		st := time.Now()
++		tok, err := s.AccessToken(context.Background())
++		fmt.Printf("azure: token valid 299s more, token RTT %v -> request waited %v tok=%s err=%v\n", rtt, time.Since(st).Round(time.Millisecond), tok, err)
++	}
++	c := &huntCred{d: 2 * time.Second, err: fmt.Errorf("imds down")}
++	s := newAzureSDKTokenSource(c, "x")
++	s.cached = azcore.AccessToken{Token: "old", ExpiresOn: time.Now().Add(299 * time.Second)}
++	for i := 0; i < 3; i++ {
++		st := time.Now()
++		tok, err := s.AccessToken(context.Background())
++		fmt.Printf("azure: token still valid 299s, refresh fails after 2s -> waited %v tok=%q err=%v\n", time.Since(st).Round(time.Millisecond), tok, err)
++	}
++}
++
++func huntCodexAuth(tb testing.TB) *openAICodexAuth {
++	dir := tb.TempDir()
++	tb.Setenv("CODEX_HOME", dir)
++	jwt := func(exp int64) string {
++		return "eyJhbGciOiJub25lIn0." + huntB64(fmt.Sprintf(`{"exp":%d,"pad":%q}`, exp, strings.Repeat("x", 1200))) + ".sig"
++	}
++	tk := jwt(time.Now().Add(48 * time.Hour).Unix())
++	b, _ := json.Marshal(map[string]any{"tokens": map[string]any{"id_token": tk, "access_token": tk, "refresh_token": "r", "account_id": "a"}, "last_refresh": time.Now().UTC().Format(time.RFC3339)})
++	_ = os.WriteFile(dir+"/auth.json", b, 0o600)
++	a, err := newOpenAICodexAuth()
++	if err != nil {
++		tb.Fatal(err)
++	}
++	return a
++}
++
++func BenchmarkHuntCodexCredentials(b *testing.B) {
++	a := huntCodexAuth(b)
++	b.ReportAllocs()
++	for b.Loop() {
++		if _, err := a.credentials(context.Background(), http.DefaultClient); err != nil {
++			b.Fatal(err)
++		}
++	}
++}
++
++func BenchmarkHuntCodexCredentialsParallel(b *testing.B) {
++	a := huntCodexAuth(b)
++	b.ReportAllocs()
++	b.RunParallel(func(pb *testing.PB) {
++		for pb.Next() {
++			_, _ = a.credentials(context.Background(), http.DefaultClient)
++		}
++	})
++}
++
++var _ = httptest.NewRecorder
++
++func huntB64(s string) string { return huntRawURL(s) }
++func huntRawURL(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+--- /dev/null
++++ b/proxy/zz_hunt_network_dead_test.go
+@@ -0,0 +1,172 @@
++package proxy
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"os/exec"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type huntPorts struct {
++	mu    sync.Mutex
++	ports []string
++}
++
++func (p *huntPorts) add(c net.Conn) {
++	_, port, _ := net.SplitHostPort(c.RemoteAddr().String())
++	p.mu.Lock()
++	p.ports = append(p.ports, port)
++	p.mu.Unlock()
++}
++
++var huntIPT sync.Mutex
++
++func (p *huntPorts) cut() {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	huntIPT.Lock()
++	defer huntIPT.Unlock()
++	for _, port := range p.ports {
++		for _, dir := range []string{"--sport", "--dport"} {
++			if out, err := exec.Command("iptables", "-w", "-A", "INPUT", "-p", "tcp", dir, port, "-j", "DROP").CombinedOutput(); err != nil {
++				panic(string(out))
++			}
++		}
++	}
++}
++
++func TestHuntDead(t *testing.T) {
++	if os.Getenv("HUNT_NS") == "" {
++		t.Skip()
++	}
++	limitS, _ := strconv.Atoi(os.Getenv("HUNT_LIMIT"))
++	limit := time.Duration(limitS) * time.Second
++	var out sync.Mutex
++	type key struct{ kind, when string }
++	res := map[key][]string{}
++	for _, kind := range []string{"h2", "h1", "native-ws"} {
++		for _, when := range []string{"between-turns", "while-thinking"} {
++			for rep := 0; rep < 5; rep++ {
++				t.Run(fmt.Sprintf("%s-%s-%d", kind, when, rep), func(t *testing.T) {
++					t.Parallel()
++					var ports huntPorts
++					var turns atomic.Int64
++					var think atomic.Bool
++					reached := make(chan struct{}, 8)
++					ok := huntOKHandler(0)
++					hf := func(w http.ResponseWriter, r *http.Request) {
++						if kind == "native-ws" {
++							c, err := responsesWebSocketUpgrader.Upgrade(w, r, nil)
++							if err != nil {
++								http.Error(w, "x", 400)
++								return
++							}
++							defer func() { _ = c.Close() }()
++							for {
++								var m map[string]any
++								if c.ReadJSON(&m) != nil {
++									return
++								}
++								reached <- struct{}{}
++								if think.Load() {
++									time.Sleep(3 * time.Second)
++								}
++								id := fmt.Sprintf("resp-native-%d", turns.Add(1))
++								_ = c.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{"id": id, "status": "completed", "output": []any{}}})
++							}
++						}
++						reached <- struct{}{}
++						if turns.Add(1) == 2 && think.Load() {
++							time.Sleep(3 * time.Second)
++						}
++						ok(w, r)
++					}
++					up := newHuntUpstream(t, kind == "h2", kind != "native-ws", hf)
++					st0 := up.srv.Config.ConnState
++					_ = st0
++					ln := up.srv.Listener
++					_ = ln
++					tr := huntTransport(up, kind == "h2", 0)
++					base := tr.DialContext
++					tr.DialContext = func(ctx context.Context, n, a string) (net.Conn, error) {
++						c, err := base(ctx, n, a)
++						if err == nil {
++							_, port, _ := net.SplitHostPort(c.LocalAddr().String())
++							ports.mu.Lock()
++							ports.ports = append(ports.ports, port)
++							ports.mu.Unlock()
++						}
++						return c, err
++					}
++					h := huntLegacy(t, up.srv.URL, tr)
++					if tr.TLSClientConfig != nil {
++						tr.TLSClientConfig.ServerName = "example.com"
++					}
++					var turn func() string
++					if kind == "native-ws" {
++						h.responsesWS = ResponsesWebSocketConfig{Enabled: true, NativeUpstream: true, DisableAutoCompact: true}
++						advertiseNativeWebSocketForTest(h)
++						conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
++						prev := ""
++						turn = func() string {
++							req := newResponsesWebSocketCreateRequest([]any{map[string]string{"role": "user", "content": "hi"}})
++							if prev != "" {
++								req["previous_response_id"] = prev
++							}
++							if err := conn.WriteJSON(req); err != nil {
++								return err.Error()
++							}
++							for {
++								var f map[string]any
++								if err := conn.ReadJSON(&f); err != nil {
++									return "client-err " + err.Error()
++								}
++								if f["type"] == "response.completed" {
++									prev, _ = f["response"].(map[string]any)["id"].(string)
++									return "completed"
++								}
++								if f["type"] == "error" || f["type"] == "response.failed" {
++									return fmt.Sprint(f["type"])
++								}
++							}
++						}
++					} else {
++						turn = func() string { c, _ := huntChat(h, context.Background(), "gpt-4", true, 200); return strconv.Itoa(c) }
++					}
++					first := turn()
++					<-reached
++					think.Store(when == "while-thinking")
++					if !think.Load() {
++						ports.cut()
++					} else {
++						go func() { <-reached; time.Sleep(500 * time.Millisecond); ports.cut() }()
++					}
++					st := time.Now()
++					done := make(chan string, 1)
++					go func() { done <- turn() }()
++					var r string
++					select {
++					case s := <-done:
++						r = fmt.Sprintf("%.1fs:%s", time.Since(st).Seconds(), s)
++					case <-time.After(limit):
++						r = fmt.Sprintf(">%ds", limitS)
++					}
++					out.Lock()
++					res[key{kind, when}] = append(res[key{kind, when}], first+"|"+r)
++					fmt.Println(kind, when, first, r)
++					out.Unlock()
++				})
++			}
++		}
++	}
++}
++
++var _ = httptest.NewRecorder
+--- a/proxy/handler.go
++++ b/proxy/handler.go
+@@ -10,6 +10,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"regexp"
+@@ -17,6 +18,7 @@
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/google/uuid"
+@@ -25,6 +27,7 @@
+ 	"github.com/sozercan/vekil/logger"
+ 	"github.com/sozercan/vekil/models"
+ 	"golang.org/x/net/http2"
++	"golang.org/x/sys/unix"
+ )
+ 
+ const (
+@@ -261,6 +264,7 @@
+ 	responsesWSSessions              map[*responsesWebSocketSession]struct{}
+ 	responsesWSDraining              bool
+ 	streamingUpstreamTimeout         time.Duration
++	dialCooldowns                    routeDialCooldowns
+ 	compactChunkBodyBytes            int
+ 	compactChunkConfigured           bool
+ 	compactChunkConcurrency          int
+@@ -988,6 +992,19 @@
+ 	transport.MaxIdleConnsPerHost = 100
+ 	transport.IdleConnTimeout = 55 * time.Second
+ 	transport.ForceAttemptHTTP2 = true
++	transport.DialContext = (&net.Dialer{
++		Timeout: 10 * time.Second,
++		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3},
++		Control: func(_, _ string, raw syscall.RawConn) error {
++			var optErr error
++			if err := raw.Control(func(fd uintptr) {
++				optErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT, 30000)
++			}); err != nil {
++				return err
++			}
++			return optErr
++		},
++	}).DialContext
+ 
+ 	tlsConfig := transport.TLSClientConfig
+ 	if tlsConfig == nil {
+@@ -1002,8 +1019,8 @@
+ 	transport.TLSClientConfig = tlsConfig
+ 
+ 	if h2Transport, err := http2.ConfigureTransports(transport); err == nil {
+-		h2Transport.ReadIdleTimeout = 30 * time.Second
+-		h2Transport.PingTimeout = 15 * time.Second
++		h2Transport.ReadIdleTimeout = 10 * time.Second
++		h2Transport.PingTimeout = 5 * time.Second
+ 	}
+ 
+ 	return transport
+--- a/proxy/route_executor.go
++++ b/proxy/route_executor.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"net/http"
+ 	"net/http/httptrace"
+ 	"strconv"
+@@ -2733,7 +2734,7 @@
+ 	var failures []routeAttemptFailure
+ 	retryTargetID := ""
+ 	for {
+-		targets := orderedRouteTargets(route, operation, endpoint)
++		targets := h.dialCooldowns.demote(route, operation, endpoint, orderedRouteTargets(route, operation, endpoint))
+ 		sameTargetRetry := retryTargetID != ""
+ 		if sameTargetRetry {
+ 			if retryTarget, ok := route.targetByID(retryTargetID); ok {
+@@ -2972,6 +2973,9 @@
+ 		}
+ 		if sendErr != nil {
+ 			delivery := observation.deliveryForError()
++			if ctx.Err() == nil && isDialError(sendErr) {
++				h.dialCooldowns.fail(target)
++			}
+ 			outcome := routeAttemptOutcomeTransportError
+ 			if routeAttemptSendWasCanceled(ctx, sendErr) {
+ 				outcome = routeAttemptOutcomeCanceled
+@@ -3018,6 +3022,7 @@
+ 			break
+ 		}
+ 
++		h.dialCooldowns.ok(target)
+ 		traffic.observe(resp.StatusCode, resp.Header)
+ 		if !stream && endpoint == providerEndpointResponses && target.provider.kind == providerTypeAzureOpenAI {
+ 			resp = prepareAzureRouteJSONRejection(resp, target, traffic)
+@@ -3759,3 +3764,51 @@
+ 		return false
+ 	}
+ }
++
++const routeDialCooldown = 30 * time.Second
++
++type routeDialCooldowns struct {
++	mu    sync.Mutex
++	until map[string]time.Time
++}
++
++func isDialError(err error) bool {
++	var opErr *net.OpError
++	return errors.As(err, &opErr) && opErr.Op == "dial"
++}
++
++func (c *routeDialCooldowns) fail(target targetBinding) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.until == nil {
++		c.until = make(map[string]time.Time)
++	}
++	c.until[target.provider.id] = time.Now().Add(routeDialCooldown)
++}
++
++func (c *routeDialCooldowns) ok(target targetBinding) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	delete(c.until, target.provider.id)
++}
++
++func (c *routeDialCooldowns) demote(route *modelRoute, operation *routeOperation, _ string, targets []targetBinding) []targetBinding {
++	if len(targets) < 2 || route.policy.mode != routeModePriorityFailover || operation.pinnedTarget() != "" {
++		return targets
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	now := time.Now()
++	ordered := make([]targetBinding, 0, len(targets))
++	var cooling []targetBinding
++	for _, target := range targets {
++		if until, ok := c.until[target.provider.id]; ok && now.Before(until) {
++			cooling = append(cooling, target)
++			continue
++		} else if ok {
++			c.until[target.provider.id] = now.Add(routeDialCooldown)
++		}
++		ordered = append(ordered, target)
++	}
++	return append(ordered, cooling...)
++}

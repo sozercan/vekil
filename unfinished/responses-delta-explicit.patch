@@ -1,0 +1,700 @@
+--- /dev/null
++++ b/proxy/zz_hunt_respstream_test.go
+@@ -0,0 +1,487 @@
++package proxy
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"runtime"
++	"sort"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sozercan/vekil/logger"
++)
++
++type huntBody struct {
++	data  []byte
++	off   int
++	chunk int
++	delim bool
++	ctx   context.Context
++}
++
++func (b *huntBody) Read(p []byte) (int, error) {
++	if b.off >= len(b.data) {
++		return 0, io.EOF
++	}
++	rest := b.data[b.off:]
++	n := len(rest)
++	if b.delim {
++		if i := bytes.Index(rest, []byte("\n\n")); i >= 0 {
++			n = i + 2
++		}
++	} else if b.chunk > 0 && n > b.chunk {
++		n = b.chunk
++	}
++	n = copy(p, rest[:n])
++	b.off += n
++	return n, nil
++}
++func (b *huntBody) Close() error { return nil }
++
++type huntRT struct {
++	stream []byte
++	chunk  int
++	delim  bool
++	ctype  string
++}
++
++func (rt *huntRT) RoundTrip(req *http.Request) (*http.Response, error) {
++	if req.Body != nil {
++		_, _ = io.Copy(io.Discard, req.Body)
++		_ = req.Body.Close()
++	}
++	ct := rt.ctype
++	if ct == "" {
++		ct = "text/event-stream"
++	}
++	return &http.Response{StatusCode: 200, Status: "200 OK", Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
++		Header: http.Header{"Content-Type": []string{ct}}, Body: &huntBody{data: rt.stream, chunk: rt.chunk, delim: rt.delim}, ContentLength: -1, Request: req}, nil
++}
++
++type huntWriter struct {
++	h       http.Header
++	bytes   int64
++	writes  int
++	flushes int
++	first   time.Time
++	keep    *bytes.Buffer
++}
++
++func (w *huntWriter) Header() http.Header { return w.h }
++func (w *huntWriter) WriteHeader(int)     {}
++func (w *huntWriter) Write(p []byte) (int, error) {
++	if w.writes == 0 {
++		w.first = time.Now()
++	}
++	w.writes++
++	w.bytes += int64(len(p))
++	if w.keep != nil {
++		w.keep.Write(p)
++	}
++	return len(p), nil
++}
++func (w *huntWriter) Flush() { w.flushes++ }
++
++func huntRotID(i int) string { return fmt.Sprintf("%0300d", i) }
++
++func huntEvent(b *bytes.Buffer, typ, data string) {
++	b.WriteString("event: " + typ + "\ndata: " + data + "\n\n")
++}
++
++func huntStream(kind string, deltas, terminalBytes int, rotate bool) []byte {
++	var b bytes.Buffer
++	id := func(i int) string {
++		if rotate {
++			return huntRotID(i)
++		}
++		return "msg_0123456789abcdef0123456789abcdef0123456789abcdef"
++	}
++	huntEvent(&b, "response.created", `{"type":"response.created","sequence_number":0,"response":{"id":"resp_abc","object":"response","status":"in_progress","model":"deployment-a","output":[],"usage":null}}`)
++	huntEvent(&b, "response.in_progress", `{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_abc","object":"response","status":"in_progress","model":"deployment-a","output":[],"usage":null}}`)
++	itemType := map[string]string{"text": "message", "reasoning": "reasoning", "tool": "function_call"}[kind]
++	huntEvent(&b, "response.output_item.added", `{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"`+id(1)+`","type":"`+itemType+`","status":"in_progress","content":[],"role":"assistant"}}`)
++	dt := map[string]string{"text": "response.output_text.delta", "reasoning": "response.reasoning_summary_text.delta", "tool": "response.function_call_arguments.delta"}[kind]
++	for i := 0; i < deltas; i++ {
++		extra := `"content_index":0,"logprobs":[],`
++		if kind != "text" {
++			extra = ""
++		}
++		huntEvent(&b, dt, fmt.Sprintf(`{"type":"%s","sequence_number":%d,"item_id":"%s","output_index":0,%s"delta":" word%d","obfuscation":"abcdefgh"}`, dt, i+3, id(i+2), extra, i%10))
++	}
++	var tb strings.Builder
++	line := "The quick brown fox jumps over the lazy dog.\\n"
++	for tb.Len() < terminalBytes {
++		tb.WriteString(line)
++	}
++	text := tb.String()
++	item := `{"id":"` + id(3) + `","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"` + text + `"}]}`
++	huntEvent(&b, "response.output_text.done", `{"type":"response.output_text.done","item_id":"`+id(4)+`","output_index":0,"content_index":0,"text":"`+text+`"}`)
++	huntEvent(&b, "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":`+item+`}`)
++	huntEvent(&b, "response.completed", `{"type":"response.completed","response":{"id":"resp_abc","object":"response","status":"completed","model":"deployment-a","output":[`+item+`],"usage":{"input_tokens":30000,"output_tokens":2000,"total_tokens":32000,"input_tokens_details":{"cached_tokens":1000},"output_tokens_details":{"reasoning_tokens":10}}}}`)
++	return b.Bytes()
++}
++
++func huntHandler(tb testing.TB, mode string, rt http.RoundTripper) (*ProxyHandler, string) {
++	if mode == "copilot" {
++		h := newTestProxyHandler(tb, func(w http.ResponseWriter, r *http.Request) {})
++		h.client = &http.Client{Transport: rt}
++		h.log = logger.NewWithWriter(logger.LevelError, io.Discard)
++		h.stats = newStatsCollector()
++		return h, "gpt-5.4"
++	}
++	h, _ := newTwoTargetRouteBenchmarkHandler(tb, rt)
++	h.streamingUpstreamTimeout = time.Hour
++	h.log = logger.NewWithWriter(logger.LevelError, io.Discard)
++	h.stats = newStatsCollector()
++	return h, "public-model"
++}
++
++func huntRun(h *ProxyHandler, model string, keep *bytes.Buffer, stream bool) *huntWriter {
++	body := fmt.Sprintf(`{"model":"%s","input":"hi","stream":%t}`, model, stream)
++	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
++	w := &huntWriter{h: http.Header{}, keep: keep}
++	h.HandleResponses(w, req)
++	return w
++}
++
++func huntBench(b *testing.B, mode string, rt *huntRT, stream bool, events int) {
++	h, model := huntHandler(b, mode, rt)
++	b.SetBytes(int64(len(rt.stream)))
++	b.ReportAllocs()
++	b.ResetTimer()
++	cpu0 := huntCPU()
++	var flushes int
++	var ttft time.Duration
++	for i := 0; i < b.N; i++ {
++		start := time.Now()
++		w := huntRun(h, model, nil, stream)
++		if w.bytes < int64(len(rt.stream)/3) {
++			b.Fatalf("short output %d of %d", w.bytes, len(rt.stream))
++		}
++		flushes = w.flushes
++		ttft += w.first.Sub(start)
++	}
++	cpu := huntCPU() - cpu0
++	b.ReportMetric(float64(cpu.Microseconds())/float64(b.N), "cpu-us/op")
++	if events > 0 {
++		b.ReportMetric(float64(cpu.Nanoseconds())/float64(b.N)/float64(events), "cpu-ns/event")
++	}
++	b.ReportMetric(float64(flushes), "flushes")
++	b.ReportMetric(float64(ttft.Microseconds())/float64(b.N), "ttft-us")
++	if events > 0 {
++		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(events), "ns/event")
++	}
++}
++
++func BenchmarkHuntDeltas(b *testing.B) {
++	for _, mode := range []string{"copilot", "explicit"} {
++		for _, kind := range []string{"text", "reasoning", "tool"} {
++			for _, n := range []int{100, 1000, 10000, 100000} {
++				if kind != "text" && n != 10000 {
++					continue
++				}
++				s := huntStream(kind, n, 1000, mode == "copilot")
++				b.Run(fmt.Sprintf("%s/%s/n=%d", mode, kind, n), func(b *testing.B) {
++					huntBench(b, mode, &huntRT{stream: s, delim: true}, true, n)
++				})
++			}
++		}
++	}
++}
++
++func BenchmarkHuntChunking(b *testing.B) {
++	for _, mode := range []string{"copilot", "explicit"} {
++		s := huntStream("text", 5000, 1000, mode == "copilot")
++		for _, c := range []int{1, 17, 1400, 4096, 65536} {
++			b.Run(fmt.Sprintf("%s/chunk=%d", mode, c), func(b *testing.B) {
++				huntBench(b, mode, &huntRT{stream: s, chunk: c}, true, 5000)
++			})
++		}
++	}
++}
++
++func BenchmarkHuntTerminal(b *testing.B) {
++	for _, mode := range []string{"copilot", "explicit"} {
++		for _, n := range []int{10 << 10, 100 << 10, 1 << 20, 4 << 20, 10 << 20} {
++			s := huntStream("text", 100, n, mode == "copilot")
++			b.Run(fmt.Sprintf("%s/term=%dKB", mode, n>>10), func(b *testing.B) {
++				if mode == "explicit" && n > 7<<20 {
++					b.Skip("explicit fails closed above 8 MiB")
++				}
++				huntBench(b, mode, &huntRT{stream: s, chunk: 16384}, true, 0)
++			})
++		}
++	}
++}
++
++func BenchmarkHuntJSON(b *testing.B) {
++	for _, mode := range []string{"copilot", "explicit"} {
++		for _, n := range []int{10 << 10, 1 << 20, 10 << 20} {
++			text := strings.Repeat("The quick brown fox jumps over the lazy dog.\\n", n/46)
++			s := []byte(`{"id":"resp_abc","object":"response","status":"completed","model":"deployment-a","output":[{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"text":"` + text + `"}]}],"usage":{"input_tokens":30000,"output_tokens":2000,"total_tokens":32000}}`)
++			b.Run(fmt.Sprintf("%s/%dKB", mode, n>>10), func(b *testing.B) {
++				huntBench(b, mode, &huntRT{stream: s, chunk: 16384, ctype: "application/json"}, false, 0)
++			})
++		}
++	}
++}
++
++func huntCPU() time.Duration {
++	var r syscall.Rusage
++	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &r)
++	return time.Duration(r.Utime.Nano() + r.Stime.Nano())
++}
++
++func huntFill(tb testing.TB, n int) *stateBindingStore {
++	s, err := newStateBindingStore(stateBindingStoreConfig{})
++	if err != nil {
++		tb.Fatal(err)
++	}
++	for i := 0; i < n; i++ {
++		s.bind(stateBindingTypeEncryptedContent, fmt.Sprintf("old-%d", i), stateBindingOwner{routeID: "route-benchmark", targetID: "target-primary"})
++	}
++	return s
++}
++
++func BenchmarkHuntStateBind(b *testing.B) {
++	for _, n := range []int{0, 1000, 10000, 50000, 200000} {
++		b.Run(fmt.Sprintf("entries=%d", n), func(b *testing.B) {
++			s := huntFill(b, n)
++			owner := stateBindingOwner{routeID: "route-benchmark", targetID: "target-primary"}
++			b.ResetTimer()
++			c := huntCPU()
++			for i := 0; i < b.N; i++ {
++				s.bindAll([]stateBindingToken{{stateType: stateBindingTypeResponseID, value: fmt.Sprintf("new-%d", i)}}, owner)
++			}
++			b.ReportMetric(float64((huntCPU()-c).Nanoseconds())/float64(b.N), "cpu-ns/op")
++		})
++	}
++}
++
++func huntAgentStream(items int) []byte {
++	var b bytes.Buffer
++	huntEvent(&b, "response.created", `{"type":"response.created","response":{"id":"resp_abc","status":"in_progress","model":"deployment-a","output":[]}}`)
++	huntEvent(&b, "response.in_progress", `{"type":"response.in_progress","response":{"id":"resp_abc","status":"in_progress","model":"deployment-a","output":[]}}`)
++	var out []string
++	for i := 0; i < items; i++ {
++		item := fmt.Sprintf(`{"id":"rs_%d","type":"reasoning","summary":[],"encrypted_content":"enc-%d-%s"}`, i, i, strings.Repeat("Q", 1500))
++		huntEvent(&b, "response.output_item.added", fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":%s}`, i, item))
++		huntEvent(&b, "response.output_item.done", fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":%s}`, i, item))
++		out = append(out, item)
++	}
++	huntEvent(&b, "response.completed", `{"type":"response.completed","response":{"id":"resp_abc","status":"completed","model":"deployment-a","output":[`+strings.Join(out, ",")+`],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}`)
++	return b.Bytes()
++}
++
++func BenchmarkHuntAgentTurn(b *testing.B) {
++	for _, n := range []int{0, 1000, 10000, 50000, 200000} {
++		b.Run(fmt.Sprintf("entries=%d", n), func(b *testing.B) {
++			rt := &huntRT{stream: huntAgentStream(3), delim: true}
++			h, model := huntHandler(b, "explicit", rt)
++			s := huntFill(b, n)
++			h.stateBindingsOnce.Do(func() { h.stateBindings = s })
++			b.ReportAllocs()
++			b.ResetTimer()
++			c := huntCPU()
++			for i := 0; i < b.N; i++ {
++				huntRun(h, model, nil, true)
++			}
++			b.ReportMetric(float64((huntCPU()-c).Microseconds())/float64(b.N), "cpu-us/op")
++		})
++	}
++}
++
++func huntChatStream(kind string, n int) []byte {
++	var b bytes.Buffer
++	for i := 0; i < n; i++ {
++		if kind == "tool" {
++			first := ""
++			frag := "a"
++			if i == 0 {
++				first = `"id":"call_1","type":"function",`
++				frag = `{\\"x\\":\\"`
++			} else if i == n-1 {
++				frag = `\\"}`
++			}
++			name := ""
++			if i == 0 {
++				name = `"name":"shell",`
++			}
++			fmt.Fprintf(&b, "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,%s\"function\":{%s\"arguments\":\"%s\"}}]}}]}\n\n", first, name, frag)
++			continue
++		}
++		fmt.Fprintf(&b, "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" word%d\"}}]}\n\n", i%10)
++	}
++	reason := map[string]string{"text": "stop", "tool": "tool_calls"}[kind]
++	fmt.Fprintf(&b, "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\ndata: [DONE]\n\n", reason)
++	return b.Bytes()
++}
++
++func BenchmarkHuntOverChat(b *testing.B) {
++	for _, kind := range []string{"text", "tool"} {
++		for _, n := range []int{100, 1000, 10000, 100000} {
++			stream := huntChatStream(kind, n)
++			b.Run(fmt.Sprintf("%s/n=%d", kind, n), func(b *testing.B) {
++				b.ReportAllocs()
++				c := huntCPU()
++				h := &ProxyHandler{}
++				for i := 0; i < b.N; i++ {
++					w := &huntWriter{h: http.Header{}, keep: nil}
++					req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
++					resp := &http.Response{StatusCode: 200, Body: &huntBody{data: stream, delim: true}, Request: req}
++					tr := policyResponsesChatRequest{Stream: true, CallableTools: policyResponsesToolMap{"shell": {Name: "shell"}}}
++					h.streamResponsesOverChat(w, req, req.Context(), resp, tr, "m", "")
++					if w.writes < n {
++						b.Fatalf("writes=%d", w.writes)
++					}
++				}
++				cpu := huntCPU() - c
++				b.ReportMetric(float64(cpu.Nanoseconds())/float64(b.N)/float64(n), "cpu-ns/event")
++			})
++		}
++	}
++}
++
++func TestHuntCanonicalOutput(t *testing.T) {
++	out := os.Getenv("HUNT_OUT")
++	if out == "" {
++		t.Skip()
++	}
++	f, _ := os.Create(out)
++	defer f.Close()
++	for _, mode := range []string{"copilot", "explicit"} {
++		for _, kind := range []string{"text", "reasoning", "tool"} {
++			for _, c := range []int{1, 7, 1400, 65536} {
++				var keep bytes.Buffer
++				h, model := huntHandler(t, mode, &huntRT{stream: huntStream(kind, 200, 5000, mode == "copilot"), chunk: c})
++				huntRun(h, model, &keep, true)
++				for _, line := range strings.Split(keep.String(), "\n") {
++					if data, ok := strings.CutPrefix(line, "data: "); ok {
++						var v any
++						if json.Unmarshal([]byte(data), &v) != nil {
++							t.Fatal(line)
++						}
++						canon, _ := json.Marshal(v)
++						line = "data: " + string(canon)
++					}
++					fmt.Fprintln(f, mode, kind, line)
++				}
++			}
++		}
++	}
++}
++
++type huntLat struct{ first, med, p95 time.Duration }
++
++func huntClient(tb testing.TB, url string, model string) huntLat {
++	resp, err := http.Post(url, "application/json", strings.NewReader(`{"model":"`+model+`","input":"hi","stream":true}`))
++	if err != nil {
++		tb.Fatal(err)
++	}
++	defer resp.Body.Close()
++	var lats []time.Duration
++	var out huntLat
++	buf := make([]byte, 64<<10)
++	var pend []byte
++	for {
++		n, err := resp.Body.Read(buf)
++		now := time.Now().UnixNano()
++		pend = append(pend, buf[:n]...)
++		for {
++			i := bytes.Index(pend, []byte("\n\n"))
++			if i < 0 {
++				break
++			}
++			ev := pend[:i]
++			pend = pend[i+2:]
++			if j := bytes.Index(ev, []byte(`"delta":"T`)); j >= 0 {
++				var ts int64
++				_, _ = fmt.Sscanf(string(ev[j+10:]), "%d", &ts)
++				lats = append(lats, time.Duration(now-ts))
++			}
++		}
++		if err != nil {
++			break
++		}
++	}
++	if len(lats) == 0 {
++		tb.Fatal("no deltas")
++	}
++	out.first = lats[0]
++	sort.Slice(lats, func(i, j int) bool { return lats[i] < lats[j] })
++	out.med, out.p95 = lats[len(lats)/2], lats[len(lats)*95/100]
++	return out
++}
++
++func TestHuntLatency(t *testing.T) {
++	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		_, _ = io.Copy(io.Discard, r.Body)
++		w.Header().Set("Content-Type", "text/event-stream")
++		f := w.(http.Flusher)
++		id := huntRotID(1)
++		send := func(e, d string) { fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e, d); f.Flush() }
++		send("response.created", `{"type":"response.created","response":{"id":"resp_abc","status":"in_progress","model":"m","output":[]}}`)
++		time.Sleep(20 * time.Millisecond)
++		send("response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"id":"`+id+`","type":"message"}}`)
++		for i := 0; i < 200; i++ {
++			send("response.output_text.delta", fmt.Sprintf(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"%s","logprobs":[],"delta":"T%d "}`, huntRotID(i), time.Now().UnixNano()))
++			time.Sleep(2 * time.Millisecond)
++		}
++		send("response.completed", `{"type":"response.completed","response":{"id":"resp_abc","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}`)
++	}))
++	defer up.Close()
++	h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {})
++	h.copilotURL = up.URL
++	h.client = &http.Client{}
++	px := httptest.NewServer(http.HandlerFunc(h.HandleResponses))
++	defer px.Close()
++	for i := 0; i < 5; i++ {
++		d := huntClient(t, up.URL, "gpt-5.4")
++		p := huntClient(t, px.URL, "gpt-5.4")
++		fmt.Printf("latency direct first=%v med=%v p95=%v | proxy first=%v med=%v p95=%v\n", d.first, d.med, d.p95, p.first, p.med, p.p95)
++	}
++}
++
++func TestHuntSlowAndDisconnect(t *testing.T) {
++	stream := huntStream("text", 100000, 1000, true)
++	for _, mode := range []string{"copilot", "explicit"} {
++		h, model := huntHandler(t, mode, &huntRT{stream: stream, delim: true})
++		px := httptest.NewServer(http.HandlerFunc(h.HandleResponses))
++		runtime.GC()
++		var m0, m1 runtime.MemStats
++		runtime.ReadMemStats(&m0)
++		g0 := runtime.NumGoroutine()
++		var conns []net.Conn
++		for i := 0; i < 50; i++ {
++			c, err := net.Dial("tcp", px.Listener.Addr().String())
++			if err != nil {
++				t.Fatal(err)
++			}
++			body := `{"model":"` + model + `","input":"hi","stream":true}`
++			fmt.Fprintf(c, "POST /v1/responses HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
++			conns = append(conns, c)
++		}
++		time.Sleep(3 * time.Second)
++		runtime.GC()
++		runtime.ReadMemStats(&m1)
++		g1 := runtime.NumGoroutine()
++		for _, c := range conns {
++			_ = c.Close()
++		}
++		start := time.Now()
++		for runtime.NumGoroutine() > g0+5 && time.Since(start) < 10*time.Second {
++			time.Sleep(5 * time.Millisecond)
++		}
++		fmt.Printf("stalled %s heap/conn=%dKB goroutines/conn=%d; after disconnect drained in %v (left %d over)\n", mode, (int64(m1.HeapAlloc)-int64(m0.HeapAlloc))/50/1024, (g1-g0)/50, time.Since(start), runtime.NumGoroutine()-g0)
++		px.Close()
++	}
++}
+--- a/proxy/responses_item_id_normalization.go
++++ b/proxy/responses_item_id_normalization.go
+@@ -12,7 +12,8 @@
+ )
+ 
+ type responsesItemIDNormalizer struct {
+-	byOutputIndex map[int]string
++	byOutputIndex        map[int]string
++	encodedByOutputIndex map[int][]byte
+ }
+ 
+ func normalizeCopilotResponsesItemIDs(resp *http.Response, endpoint string) {
+@@ -21,6 +22,9 @@
+ 	}
+ 	normalizer := responsesItemIDNormalizer{byOutputIndex: make(map[int]string)}
+ 	wrapResponsesSSEBody(resp, func(raw []byte) ([]byte, bool) {
++		if out, changed, ok := normalizer.rewriteFlatEvent(raw); ok {
++			return out, changed
++		}
+ 		return rewriteResponsesSSEEventData(raw, normalizer.rewrite)
+ 	})
+ }
+@@ -254,6 +258,7 @@
+ 	if eventType == "response.output_item.added" && hasOutputIndex {
+ 		if id := responsesEventItemID(event["item"]); id != "" {
+ 			n.byOutputIndex[outputIndex] = id
++			delete(n.encodedByOutputIndex, outputIndex)
+ 		}
+ 	}
+ 
+@@ -362,3 +367,115 @@
+ 	}
+ 	return rewritten, true
+ }
++
++type responsesFlatEvent struct {
++	data         []byte
++	offset       int
++	outputIndex  int
++	contentIndex int
++	hasOutput    bool
++	delta        []byte
++	itemStart    int
++	itemEnd      int
++	typeRaw      []byte
++}
++
++func scanResponsesFlatEvent(raw []byte) (responsesFlatEvent, bool) {
++	event := responsesFlatEvent{}
++	rest := raw
++	if bytes.HasPrefix(rest, []byte("event: ")) {
++		end := bytes.IndexByte(rest, '\n')
++		if end < 0 {
++			return event, false
++		}
++		event.offset = end + 1
++		rest = rest[end+1:]
++	}
++	if !bytes.HasPrefix(rest, []byte("data: {")) || !bytes.HasSuffix(rest, []byte("}\n\n")) {
++		return event, false
++	}
++	event.offset += len("data: ")
++	event.data = rest[len("data: ") : len(rest)-2]
++	if bytes.IndexByte(event.data, '\n') >= 0 {
++		return event, false
++	}
++	object, ok := newStrictRawJSONObjectScanner(event.data)
++	if !ok {
++		return event, false
++	}
++	var keys [16][]byte
++	count := 0
++	for {
++		key, start, end, done, ok := object.next()
++		if !ok {
++			return event, false
++		}
++		if done {
++			return event, event.typeRaw != nil
++		}
++		if count == len(keys) {
++			return event, false
++		}
++		for _, seen := range keys[:count] {
++			if bytes.Equal(seen, key) {
++				return event, false
++			}
++		}
++		keys[count] = key
++		count++
++		value := event.data[start:end]
++		if value[0] == '{' || value[0] == '[' && len(value) != 2 {
++			return event, false
++		}
++		switch string(key) {
++		case "type":
++			if value[0] != '"' || len(value) == 2 || bytes.IndexByte(value, '\\') >= 0 {
++				return event, false
++			}
++			event.typeRaw = value[1 : len(value)-1]
++		case "item", "response", "part":
++			return event, false
++		case "item_id":
++			event.itemStart, event.itemEnd = start, end
++		case "output_index":
++			event.outputIndex, event.hasOutput = rawJSONInt(value)
++			if !event.hasOutput || event.outputIndex < 0 {
++				return event, false
++			}
++		case "content_index":
++			var valid bool
++			if event.contentIndex, valid = rawJSONInt(value); !valid {
++				return event, false
++			}
++		case "delta":
++			event.delta = value
++		}
++	}
++}
++
++func (n *responsesItemIDNormalizer) rewriteFlatEvent(raw []byte) ([]byte, bool, bool) {
++	event, ok := scanResponsesFlatEvent(raw)
++	if !ok {
++		return nil, false, false
++	}
++	stableID := n.byOutputIndex[event.outputIndex]
++	if !event.hasOutput || stableID == "" || event.itemEnd == 0 {
++		return raw, false, true
++	}
++	encodedID := n.encodedByOutputIndex[event.outputIndex]
++	if encodedID == nil {
++		encodedID, _ = json.Marshal(stableID)
++		if n.encodedByOutputIndex == nil {
++			n.encodedByOutputIndex = make(map[int][]byte)
++		}
++		n.encodedByOutputIndex[event.outputIndex] = encodedID
++	}
++	start, end := event.offset+event.itemStart, event.offset+event.itemEnd
++	if bytes.Equal(raw[start:end], encodedID) {
++		return raw, false, true
++	}
++	out := make([]byte, 0, len(raw)-(end-start)+len(encodedID))
++	out = append(out, raw[:start]...)
++	out = append(out, encodedID...)
++	return append(out, raw[end:]...), true, true
++}
+--- a/proxy/response_model_normalization.go
++++ b/proxy/response_model_normalization.go
+@@ -291,6 +291,9 @@
+ }
+ 
+ func rewriteResponsesSSEEventModel(raw []byte, publicModel string, onEvent func([]byte) error, transforms ...func([]byte) ([]byte, error)) ([]byte, bool, error) {
++	if len(transforms) == 0 && !responsesEventMayCarryState(raw) {
++		return raw, false, nil
++	}
+ 	lines := splitSSEEventLines(raw)
+ 	if len(lines) == 0 {
+ 		return raw, false, nil
+@@ -440,3 +443,8 @@
+ 		}
+ 	}
+ }
++
++func responsesEventMayCarryState(raw []byte) bool {
++	event, ok := scanResponsesFlatEvent(raw)
++	return !ok || responsesLifecycleEventHasResponse(string(event.typeRaw))
++}
+--- a/proxy/route_executor.go
++++ b/proxy/route_executor.go
+@@ -1975,6 +1975,12 @@
+ 		}
+ 		return o.applyStreamingTerminal(routeAttemptOutcomeSucceeded, upstreamProgressTerminalSuccess)
+ 	}
++	if strings.HasSuffix(eventType, ".delta") && !o.captureCopilotUsage && (o.terminal || o.progress == upstreamProgressSemanticOutput || o.progress == upstreamProgressToolActivity) && responsesDeltaMatchesEventName(eventType, data) {
++		if !o.terminal {
++			o.mergeStreamingEventProgress(routeAttemptResponsesEventProgress(responsesWebSocketStreamEvent{Type: eventType}))
++		}
++		return false
++	}
+ 	var event responsesWebSocketStreamEvent
+ 	err := json.Unmarshal([]byte(data), &event)
+ 	if o.captureCopilotUsage {
+@@ -3759,3 +3765,27 @@
+ 		return false
+ 	}
+ }
++
++func responsesDeltaMatchesEventName(eventType, data string) bool {
++	object, ok := newStrictRawJSONObjectScanner([]byte(data))
++	if !ok {
++		return false
++	}
++	matched := false
++	for {
++		key, start, end, done, ok := object.next()
++		if !ok {
++			return false
++		}
++		if done {
++			return matched
++		}
++		if string(key) == "type" {
++			value := data[start:end]
++			matched = len(value) == len(eventType)+2 && value[1:len(value)-1] == eventType
++		}
++		if rawJSONKeyEqualFold(key, "response") || rawJSONKeyEqualFold(key, "item") {
++			return false
++		}
++	}
++}

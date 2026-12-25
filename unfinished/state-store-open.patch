@@ -1,0 +1,557 @@
+--- a/proxy/state_binding_durable.go
++++ b/proxy/state_binding_durable.go
+@@ -7,10 +7,13 @@
+ 	"crypto/sha256"
+ 	"encoding/binary"
+ 	"errors"
++	"hash"
+ 	"io"
+ 	"math"
+ 	"os"
++	"runtime"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	bolt "go.etcd.io/bbolt"
+@@ -44,6 +47,7 @@
+ 
+ var durableStateMetadata = []byte("metadata")
+ var durableStateRecords = []byte("bindings")
++var durableStateRecordDomain = []byte("record")
+ var durableStateFormat = []byte("vekil-state-v1")
+ 
+ const durableStateRecordSize = 1 + 3*sha256.Size + 8 + sha256.Size
+@@ -71,12 +75,12 @@
+ 	if config.Path == "" || config.MaxEntries < 1 {
+ 		return nil, errDurableStateConfig
+ 	}
+-	db, file, created, syncDirectory, err := openDurableStateDatabase(config.Path, allowCreate)
++	db, file, created, verifiedTxID, syncDirectory, err := openDurableStateDatabase(config.Path, allowCreate)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	d := &durableStateBindings{db: db, file: file, maxEntries: config.MaxEntries, now: time.Now}
+-	if err := d.initialize(created); err != nil {
++	if _, err := d.initializeVerified(created, verifiedTxID); err != nil {
+ 		_ = syncDirectory()
+ 		_ = db.Close()
+ 		return nil, err
+@@ -121,7 +125,12 @@
+ 	return removed, nil
+ }
+ 
+-func (d *durableStateBindings) initialize(created bool) (err error) {
++func (d *durableStateBindings) initialize(created bool) error {
++	_, err := d.initializeVerified(created, 0)
++	return err
++}
++
++func (d *durableStateBindings) initializeVerified(created bool, verifiedTxID int) (txid int, err error) {
+ 	defer func() {
+ 		if recover() != nil {
+ 			err = errDurableStateCorrupt
+@@ -129,7 +138,7 @@
+ 	}()
+ 	if created {
+ 		if _, err := rand.Read(d.key[:]); err != nil {
+-			return errDurableStateIO
++			return 0, errDurableStateIO
+ 		}
+ 		if err := d.db.Update(func(tx *bolt.Tx) error {
+ 			meta, err := tx.CreateBucket(durableStateMetadata)
+@@ -145,7 +154,7 @@
+ 			_, err = tx.CreateBucket(durableStateRecords)
+ 			return err
+ 		}); err != nil {
+-			return errDurableStateIO
++			return 0, errDurableStateIO
+ 		}
+ 	}
+ 	err = d.db.View(func(tx *bolt.Tx) error {
+@@ -167,15 +176,16 @@
+ 		if uint64(records.Stats().KeyN) != records.Sequence() {
+ 			return errDurableStateCorrupt
+ 		}
+-		return records.ForEach(func(k, v []byte) error {
+-			_, _, err := d.decode(k, v)
+-			return err
+-		})
++		txid = tx.ID()
++		if verifiedTxID != 0 && txid == verifiedTxID {
++			return nil
++		}
++		return d.verifyRecords()
+ 	})
+ 	if err != nil && !errors.Is(err, errDurableStateCapacity) {
+-		return errDurableStateCorrupt
++		return 0, errDurableStateCorrupt
+ 	}
+-	return err
++	return txid, err
+ }
+ 
+ func (d *durableStateBindings) digest(domain string, parts ...string) [32]byte {
+@@ -252,11 +262,37 @@
+ }
+ 
+ func (d *durableStateBindings) decode(key, value []byte) (stateBindingLookupResult, time.Time, error) {
++	return newDurableRecordDecoder(d.key).decode(key, value)
++}
++
++type durableRecordDecoder struct {
++	mac  hash.Hash
++	data []byte
++	sum  []byte
++}
++
++func newDurableRecordDecoder(key [32]byte) *durableRecordDecoder {
++	return &durableRecordDecoder{mac: hmac.New(sha256.New, key[:])}
++}
++
++func (r *durableRecordDecoder) digest(key, value []byte) []byte {
++	r.data = r.data[:0]
++	for _, part := range [...][]byte{durableStateFormat, durableStateRecordDomain, key, value} {
++		r.data = binary.BigEndian.AppendUint64(r.data, uint64(len(part)))
++		r.data = append(r.data, part...)
++	}
++	r.mac.Reset()
++	_, _ = r.mac.Write(r.data)
++	r.sum = r.mac.Sum(r.sum[:0])
++	return r.sum
++}
++
++func (r *durableRecordDecoder) decode(key, value []byte) (stateBindingLookupResult, time.Time, error) {
+ 	if len(key) != 33 || key[0] < 1 || key[0] > 4 || len(value) != durableStateRecordSize {
+ 		return stateBindingLookupResult{}, time.Time{}, errDurableStateCorrupt
+ 	}
+-	mac := d.digest("record", string(key), string(value[:105]))
+-	if !hmac.Equal(mac[:], value[105:]) {
++	mac := r.digest(key, value[:105])
++	if !hmac.Equal(mac, value[105:]) {
+ 		return stateBindingLookupResult{}, time.Time{}, errDurableStateCorrupt
+ 	}
+ 	result := stateBindingLookupResult{outcome: stateBindingLookupOutcome(value[0])}
+@@ -501,3 +537,51 @@
+ 	}
+ 	return ""
+ }
++
++const durableStateVerifyRangesPerKind = 16
++
++func (d *durableStateBindings) verifyRecords() error {
++	var bounds [][]byte
++	for kind := byte(1); kind <= 4; kind++ {
++		for i := range durableStateVerifyRangesPerKind {
++			bounds = append(bounds, []byte{kind, byte(i * 256 / durableStateVerifyRangesPerKind)})
++		}
++	}
++	workers := min(runtime.GOMAXPROCS(0), 4)
++	errs := make([]error, workers)
++	var next atomic.Int64
++	var wg sync.WaitGroup
++	for worker := range workers {
++		wg.Go(func() {
++			defer func() {
++				if recover() != nil {
++					errs[worker] = errDurableStateCorrupt
++				}
++			}()
++			errs[worker] = d.db.View(func(tx *bolt.Tx) error {
++				decoder := newDurableRecordDecoder(d.key)
++				cursor := tx.Bucket(durableStateRecords).Cursor()
++				for {
++					index := int(next.Add(1)) - 1
++					if index > len(bounds) {
++						return nil
++					}
++					var start, end []byte
++					if index > 0 {
++						start = bounds[index-1]
++					}
++					if index < len(bounds) {
++						end = bounds[index]
++					}
++					for key, value := cursor.Seek(start); key != nil && (end == nil || bytes.Compare(key, end) < 0); key, value = cursor.Next() {
++						if _, _, err := decoder.decode(key, value); err != nil {
++							return err
++						}
++					}
++				}
++			})
++		})
++	}
++	wg.Wait()
++	return errors.Join(errs...)
++}
+--- a/proxy/state_binding_durable_unix.go
++++ b/proxy/state_binding_durable_unix.go
+@@ -13,56 +13,57 @@
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-func openDurableStateDatabase(path string, allowCreate bool) (*bolt.DB, *os.File, bool, func() error, error) {
++func openDurableStateDatabase(path string, allowCreate bool) (*bolt.DB, *os.File, bool, int, func() error, error) {
+ 	return openDurableStateDatabaseWithFilesystemCheck(path, allowCreate, checkDurableStateFilesystem)
+ }
+ 
+-func openDurableStateDatabaseWithFilesystemCheck(path string, allowCreate bool, checkFilesystem func(int) error) (*bolt.DB, *os.File, bool, func() error, error) {
++func openDurableStateDatabaseWithFilesystemCheck(path string, allowCreate bool, checkFilesystem func(int) error) (*bolt.DB, *os.File, bool, int, func() error, error) {
+ 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	dir := filepath.Dir(path)
+ 	info, err := os.Lstat(dir)
+ 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	root, err := os.OpenRoot(dir)
+ 	if err != nil {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	defer func() { _ = root.Close() }()
+ 	directory, err := root.Open(".")
+ 	if err != nil {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	defer func() { _ = directory.Close() }()
+ 	openedInfo, err := directory.Stat()
+ 	if err != nil || !os.SameFile(info, openedInfo) || !openedInfo.IsDir() || openedInfo.Mode().Perm() != 0o700 {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	var stat unix.Stat_t
+ 	if unix.Fstat(int(directory.Fd()), &stat) != nil || stat.Uid != uint32(os.Geteuid()) {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	if err := checkDurableStatePermissions(int(directory.Fd())); err != nil {
+-		return nil, nil, false, nil, err
++		return nil, nil, false, 0, nil, err
+ 	}
+ 	if err := checkFilesystem(int(directory.Fd())); err != nil {
+-		return nil, nil, false, nil, err
++		return nil, nil, false, 0, nil, err
+ 	}
+ 	name := filepath.Base(path)
+ 	before, err := root.Lstat(name)
+ 	created := errors.Is(err, os.ErrNotExist)
+ 	if created && !allowCreate {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	if err != nil && !created {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	if !created && (!before.Mode().IsRegular() || before.Mode().Perm() != 0o600 || before.Size() < 4*int64(os.Getpagesize())) {
+-		return nil, nil, false, nil, errDurableStatePath
++		return nil, nil, false, 0, nil, errDurableStatePath
+ 	}
+ 	var databaseFile *os.File
++	verifiedTxID := 0
+ 	openFile := func(_ string, flags int, mode os.FileMode) (*os.File, error) {
+ 		if created {
+ 			flags |= os.O_EXCL
+@@ -99,32 +100,33 @@
+ 	if !created {
+ 		probe, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: 100 * time.Millisecond, OpenFile: openFile})
+ 		if err != nil {
+-			return nil, nil, false, nil, durableDatabaseOpenError(err)
++			return nil, nil, false, 0, nil, durableDatabaseOpenError(err)
+ 		}
+ 		candidate := &durableStateBindings{db: probe, maxEntries: int(^uint(0) >> 1)}
+-		checkErr := candidate.initialize(false)
++		txid, checkErr := candidate.initializeVerified(false, 0)
++		verifiedTxID = txid
+ 		closeErr := probe.Close()
+ 		if checkErr != nil {
+-			return nil, nil, false, nil, checkErr
++			return nil, nil, false, 0, nil, checkErr
+ 		}
+ 		if closeErr != nil {
+-			return nil, nil, false, nil, errDurableStateIO
++			return nil, nil, false, 0, nil, errDurableStateIO
+ 		}
+ 	}
+ 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 100 * time.Millisecond, OpenFile: openFile})
+ 	if err != nil {
+-		return nil, nil, false, nil, durableDatabaseOpenError(err)
++		return nil, nil, false, 0, nil, durableDatabaseOpenError(err)
+ 	}
+ 	fd, err := unix.FcntlInt(directory.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+ 	if err != nil {
+ 		_ = db.Close()
+-		return nil, nil, false, nil, errDurableStateIO
++		return nil, nil, false, 0, nil, errDurableStateIO
+ 	}
+ 	syncDirectory := func() error {
+ 		syncErr := syncDurableStateDirectory(fd)
+ 		return errors.Join(syncErr, unix.Close(fd))
+ 	}
+-	return db, databaseFile, created, syncDirectory, nil
++	return db, databaseFile, created, verifiedTxID, syncDirectory, nil
+ }
+ 
+ func durableDatabaseOpenError(err error) error {
+--- a/proxy/providers.go
++++ b/proxy/providers.go
+@@ -810,10 +810,8 @@
+ 	needsDynamicModelValidation := h.providerSetupNeedsDynamicModelValidation(setup)
+ 
+ 	if !needsDynamicModelValidation || !validateDynamicModels {
+-		for _, providerID := range providerOrder {
+-			if err := setup.addStaticProviderModels(providerID); err != nil {
+-				return nil, err
+-			}
++		if err := setup.addAllStaticProviderModels(providerOrder); err != nil {
++			return nil, err
+ 		}
+ 		return setup, nil
+ 	}
+@@ -870,13 +868,18 @@
+ 	defer cancel()
+ 
+ 	replacements := make(map[string][]providerModel)
++	selected := func(provider *providerRuntime) bool {
++		return h.providerMayExposeAllowedModel(provider) && providerUsesDynamicModels(provider)
++	}
++	fetches := h.startProviderModelFetches(ctx, setup, "", nil, selected)
+ 	for _, providerID := range setup.providerOrder {
+ 		provider := setup.providerByID(providerID)
+-		if !h.providerMayExposeAllowedModel(provider) || !providerUsesDynamicModels(provider) {
++		fetch, ok := fetches[providerID]
++		if !ok {
+ 			continue
+ 		}
+ 
+-		result, err := h.fetchProviderModels(ctx, provider, "", "")
++		result, err := fetch()
+ 		if err != nil {
+ 			return fmt.Errorf("load models for provider %q: %w", provider.id, err)
+ 		}
+@@ -3481,9 +3484,10 @@
+ 		return filterProviderModels(provider, discovered)
+ 	}
+ 
++	configsByUpstreamID := staticConfigsByUpstreamID(provider, discovered)
+ 	merged := make([]providerModel, 0, len(discovered))
+ 	for _, model := range discovered {
+-		configs := staticConfigsForDiscoveredProviderModel(provider, model, discovered)
++		configs := configsByUpstreamID[model.publicID]
+ 		if len(configs) == 0 {
+ 			if _, reserved := provider.staticConfigs[model.publicID]; reserved {
+ 				continue
+@@ -3826,3 +3830,57 @@
+ 	}
+ 	return merged
+ }
++
++func (h *ProxyHandler) startProviderModelFetches(ctx context.Context, setup *providerSetup, rawQuery string, validators map[string]string, selected func(*providerRuntime) bool) map[string]func() (providerModelsFetchResult, error) {
++	type outcome struct {
++		result providerModelsFetchResult
++		err    error
++	}
++	fetches := make(map[string]func() (providerModelsFetchResult, error), len(setup.providerOrder))
++	for _, providerID := range setup.providerOrder {
++		provider := setup.providerByID(providerID)
++		if !selected(provider) {
++			continue
++		}
++		done := make(chan outcome, 1)
++		go func() {
++			result, err := h.fetchProviderModels(ctx, provider, rawQuery, validators[providerID])
++			done <- outcome{result, err}
++		}()
++		fetches[providerID] = func() (providerModelsFetchResult, error) {
++			o := <-done
++			return o.result, o.err
++		}
++	}
++	return fetches
++}
++
++func staticConfigsByUpstreamID(provider *providerRuntime, discovered []providerModel) map[string][]ProviderModelConfig {
++	present := make(map[string]struct{}, len(discovered))
++	for _, model := range discovered {
++		present[model.publicID] = struct{}{}
++	}
++	index := make(map[string][]ProviderModelConfig, len(provider.staticOrder))
++	for _, publicID := range provider.staticOrder {
++		cfg, ok := provider.staticConfigs[publicID]
++		if !ok {
++			continue
++		}
++		upstreamID := publicID
++		if deployment := strings.TrimSpace(cfg.Deployment); deployment != "" {
++			if _, ok := present[deployment]; ok {
++				upstreamID = deployment
++			}
++		}
++		index[upstreamID] = append(index[upstreamID], cfg)
++	}
++	return index
++}
++
++func (ps *providerSetup) addAllStaticProviderModels(providerOrder []string) error {
++	models := make(map[string][]providerModel, len(providerOrder))
++	for _, providerID := range providerOrder {
++		models[providerID] = orderedStaticProviderModels(ps.providerByID(providerID))
++	}
++	return ps.replaceProviderModelsBatch(models)
++}
+--- a/proxy/handler.go
++++ b/proxy/handler.go
+@@ -1359,6 +1359,21 @@
+ 		return entry, ok, failureErr
+ 	}
+ 
++	if ok && now.Before(entry.expiry.Add(modelsCacheStaleWindow)) && h.beginLifecycleWorker() {
++		go func() {
++			defer h.endLifecycleWorker()
++			refreshCtx, cancel := h.newLifecycleUpstreamContext(modelsUpstreamTimeout)
++			defer cancel()
++			_, _, _ = h.refreshCanonicalModelsCacheEntry(refreshCtx, refreshCtx)
++		}()
++		return entry, true, nil
++	}
++	return h.refreshCanonicalModelsCacheEntry(ctx, waitCtx)
++}
++
++const modelsCacheStaleWindow = time.Hour
++
++func (h *ProxyHandler) refreshCanonicalModelsCacheEntry(ctx, waitCtx context.Context) (cachedModelsResponse, bool, error) {
+ 	result := h.models.doFlight(waitCtx, "", func() modelsCacheFlightResult {
+ 		now := h.models.nowTime()
+ 		entry, ok, failureErr := h.canonicalModelsCacheState(now)
+@@ -1452,12 +1467,18 @@
+ 	}
+ 
+ 	setup := h.providerSetup()
++	var probes []chan error
+ 	for _, providerID := range setup.providerOrder {
+ 		provider := setup.providerByID(providerID)
+ 		if !h.providerWithinAllowedModelScope(provider) {
+ 			continue
+ 		}
+-		if err := h.checkProviderReady(ctx, provider); err != nil {
++		probe := make(chan error, 1)
++		go func() { probe <- h.checkProviderReady(ctx, provider) }()
++		probes = append(probes, probe)
++	}
++	for _, probe := range probes {
++		if err := <-probe; err != nil {
+ 			if shouldSuppressReadyzResponse(r.Context(), err) {
+ 				return
+ 			}
+@@ -1734,13 +1755,17 @@
+ 	sawDynamicProvider := false
+ 	allDynamicProvidersUnchanged := true
+ 
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	fetches := h.startProviderModelFetches(ctx, setup, rawQuery, validators, h.providerWithinAllowedModelScope)
+ 	for _, providerID := range setup.providerOrder {
+ 		provider := setup.providerByID(providerID)
+-		if !h.providerWithinAllowedModelScope(provider) {
++		fetch, ok := fetches[providerID]
++		if !ok {
+ 			continue
+ 		}
+ 
+-		result, err := h.fetchProviderModels(ctx, provider, rawQuery, validators[providerID])
++		result, err := fetch()
+ 		if err != nil {
+ 			return cachedModelsResponse{}, false, err
+ 		}
+--- a/auth/authenticator.go
++++ b/auth/authenticator.go
+@@ -541,6 +541,10 @@
+ 			return token, nil
+ 		}
+ 		if call := a.responsesCall; call != nil && !call.abandoned {
++			if usable := a.usableResponsesTokenLocked(sourceToken); usable != "" {
++				a.responsesMu.Unlock()
++				return usable, nil
++			}
+ 			call.waiters++
+ 			compatible := call.envToken == sourceToken
+ 			a.responsesMu.Unlock()
+@@ -561,8 +565,14 @@
+ 			envToken:   sourceToken,
+ 		}
+ 		a.responsesCall = call
++		usable := a.usableResponsesTokenLocked(sourceToken)
+ 		a.responsesMu.Unlock()
+ 
++		if usable != "" {
++			go a.executeResponsesCall(call)
++			go func() { _, _, _ = a.waitForResponsesCall(context.Background(), call) }()
++			return usable, nil
++		}
+ 		go a.executeResponsesCall(call)
+ 		token, err, _ := a.waitForResponsesCall(ctx, call)
+ 		return token, err
+@@ -1488,3 +1498,12 @@
+ 	}
+ 	return nil
+ }
++
++const responsesTokenRefreshOverlap = 240 * time.Second
++
++func (a *Authenticator) usableResponsesTokenLocked(sourceToken string) string {
++	if a.responsesSourceToken == sourceToken && a.responsesToken != "" && time.Now().Before(a.responsesTokenExpiry.Add(responsesTokenRefreshOverlap)) {
++		return a.responsesToken
++	}
++	return ""
++}
+--- /dev/null
++++ b/proxy/zz_hunt_open_test.go
+@@ -0,0 +1,32 @@
++package proxy
++
++import (
++	"os"
++	"path/filepath"
++	"runtime"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++)
++
++func TestXOpen(t *testing.T) {
++	for _, name := range []string{"s10000.db", "s100000.db", "s1000000.db"} {
++		var a, b runtime.MemStats
++		var u, v syscall.Rusage
++		runtime.GC()
++		runtime.ReadMemStats(&a)
++		syscall.Getrusage(0, &u)
++		w := time.Now()
++		s, err := newDurableStateBindingStore(DurableStateBindingsConfig{Path: filepath.Join(os.Getenv("HUNT_STATE"), name), MaxEntries: 8388608})
++		if err != nil {
++			t.Fatal(err)
++		}
++		wall := time.Since(w)
++		syscall.Getrusage(0, &v)
++		runtime.ReadMemStats(&b)
++		s.close()
++		la, _ := os.ReadFile("/proc/loadavg")
++		t.Logf("%s cpu_ms=%d wall_ms=%d allocMB=%d mallocs=%d load=%s", name, (v.Utime.Nano()+v.Stime.Nano()-u.Utime.Nano()-u.Stime.Nano())/1e6, wall.Milliseconds(), (b.TotalAlloc-a.TotalAlloc)>>20, b.Mallocs-a.Mallocs, strings.Fields(string(la))[0])
++	}
++}
+--- a/proxy/state_binding_durable_unix_test.go
++++ b/proxy/state_binding_durable_unix_test.go
+@@ -66,7 +66,7 @@
+ 					}
+ 					return checkDurableStateFilesystem(fd)
+ 				}
+-				db, _, _, syncDirectory, openErr := openDurableStateDatabaseWithFilesystemCheck(config.Path, false, check)
++				db, _, _, _, syncDirectory, openErr := openDurableStateDatabaseWithFilesystemCheck(config.Path, false, check)
+ 				if db != nil {
+ 					_ = syncDirectory()
+ 					_ = db.Close()

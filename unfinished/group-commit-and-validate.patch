@@ -1,0 +1,905 @@
+--- /dev/null
++++ b/proxy/zz_hunt_database_init_test.go
+@@ -0,0 +1,11 @@
++package proxy
++
++import "os"
++
++func init() {
++	if os.Getenv("HUNTFIX") == "1" {
++		huntFixGroup.Store(true)
++		huntFixLookup.Store(true)
++		huntFixOpen.Store(true)
++	}
++}
+--- /dev/null
++++ b/proxy/zz_hunt_database_test.go
+@@ -0,0 +1,229 @@
++package proxy
++
++import (
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"os"
++	"path/filepath"
++	"runtime"
++	"sort"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	bolt "go.etcd.io/bbolt"
++)
++
++func huntCPU() time.Duration {
++	var u syscall.Rusage
++	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &u)
++	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
++}
++
++func huntLoad() string { b, _ := os.ReadFile("/proc/loadavg"); return strings.TrimSpace(string(b)) }
++
++type huntSample struct {
++	cpu, wall      time.Duration
++	alloc, mallocs uint64
++	syncs, bytes   int64
++}
++
++func huntMeasure(fn func()) huntSample {
++	runtime.GC()
++	var a, b runtime.MemStats
++	runtime.ReadMemStats(&a)
++	s, c, w := bolt.HuntSyncs.Load(), huntCPU(), time.Now()
++	fn()
++	r := huntSample{cpu: huntCPU() - c, wall: time.Since(w), syncs: bolt.HuntSyncs.Load() - s}
++	runtime.ReadMemStats(&b)
++	r.alloc, r.mallocs = b.TotalAlloc-a.TotalAlloc, b.Mallocs-a.Mallocs
++	return r
++}
++
++func huntMedian(in []huntSample) huntSample {
++	f := func(get func(huntSample) int64) int64 {
++		v := make([]int64, len(in))
++		for i := range in {
++			v[i] = get(in[i])
++		}
++		sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
++		return v[len(v)/2]
++	}
++	return huntSample{
++		cpu: time.Duration(f(func(s huntSample) int64 { return int64(s.cpu) })), wall: time.Duration(f(func(s huntSample) int64 { return int64(s.wall) })),
++		alloc: uint64(f(func(s huntSample) int64 { return int64(s.alloc) })), mallocs: uint64(f(func(s huntSample) int64 { return int64(s.mallocs) })),
++		syncs: f(func(s huntSample) int64 { return s.syncs }),
++	}
++}
++
++func huntSSE(id string, reasoning, calls int, seq *atomic.Int64) (string, []any) {
++	var b strings.Builder
++	ev := func(kind string, m map[string]any) {
++		m["type"] = kind
++		raw, _ := json.Marshal(m)
++		b.WriteString("event: " + kind + "\ndata: " + string(raw) + "\n\n")
++	}
++	stub := map[string]any{"id": id, "model": "physical", "status": "in_progress", "output": []any{}}
++	ev("response.created", map[string]any{"response": stub})
++	ev("response.in_progress", map[string]any{"response": stub})
++	var out []any
++	index := 0
++	for i := 0; i < reasoning; i++ {
++		n := seq.Add(1)
++		item := map[string]any{"type": "reasoning", "id": fmt.Sprintf("rs_%d", n), "summary": []any{}, "encrypted_content": fmt.Sprintf("enc%d-", n) + strings.Repeat("gAAAAB", 340)}
++		ev("response.output_item.added", map[string]any{"output_index": index, "item": map[string]any{"type": "reasoning", "id": item["id"], "summary": []any{}}})
++		ev("response.output_item.done", map[string]any{"output_index": index, "item": item})
++		out = append(out, item)
++		index++
++	}
++	for i := 0; i < calls; i++ {
++		n := seq.Add(1)
++		args := fmt.Sprintf(`{"cmd":"sed -n '%d,120p' proxy/file.go","workdir":"/home/user/project/%d"}`, n, n)
++		item := map[string]any{"type": "function_call", "id": fmt.Sprintf("fc_%d", n), "call_id": fmt.Sprintf("call_%d", n), "name": "shell", "arguments": args, "status": "completed"}
++		ev("response.output_item.added", map[string]any{"output_index": index, "item": map[string]any{"type": "function_call", "id": item["id"], "call_id": item["call_id"], "name": "shell", "arguments": "", "status": "in_progress"}})
++		for j := 0; j < 10; j++ {
++			ev("response.function_call_arguments.delta", map[string]any{"output_index": index, "item_id": item["id"], "delta": args[:7]})
++		}
++		ev("response.function_call_arguments.done", map[string]any{"output_index": index, "item_id": item["id"], "arguments": args})
++		ev("response.output_item.done", map[string]any{"output_index": index, "item": item})
++		out = append(out, item)
++		index++
++	}
++	ev("response.completed", map[string]any{"response": map[string]any{"id": id, "model": "physical", "status": "completed", "output": out, "usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
++	b.WriteString("data: [DONE]\n\n")
++	return b.String(), out
++}
++
++type huntUpstream struct {
++	seq, ids         atomic.Int64
++	reasoning, calls int
++	last             []any
++}
++
++func (u *huntUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
++	if strings.HasSuffix(req.URL.Path, "/models") {
++		return routeExecutorTestResponse(req, 200, nil, `{"data":[]}`), nil
++	}
++	_, _ = io.Copy(io.Discard, req.Body)
++	id := fmt.Sprintf("resp_%d", u.ids.Add(1))
++	body, out := huntSSE(id, u.reasoning, u.calls, &u.seq)
++	u.last = out
++	return routeExecutorTestResponse(req, 200, http.Header{"Content-Type": {"text/event-stream"}, "X-Codex-Turn-State": {"turn-" + id}}, body), nil
++}
++
++func huntDir(t *testing.T) string {
++	dir := t.TempDir()
++	if err := os.Chmod(dir, 0o700); err != nil {
++		t.Fatal(err)
++	}
++	return dir
++}
++
++func huntConfig(dir, mode string) ProvidersConfig {
++	cfg := ProvidersConfig{SchemaVersion: 2,
++		StateBindings: &StateBindingsConfig{Mode: "durable", File: filepath.Join(dir, "bindings.db")},
++		Providers: []ProviderConfig{
++			{ID: "east", Type: "azure-openai", BaseURL: "https://east.openai.azure.com/openai/v1", APIKey: "east-test-key"},
++			{ID: "west", Type: "azure-openai", BaseURL: "https://west.openai.azure.com/openai/v1", APIKey: "west-test-key"},
++		},
++		ModelRoutes: []ModelRouteConfig{{
++			ID: "azure", PublicID: "coding", Endpoints: []string{providerEndpointResponses},
++			Targets: []ModelRouteTargetConfig{{ID: "east", Provider: "east", UpstreamModel: "deployment-east"}, {ID: "west", Provider: "west", UpstreamModel: "deployment-west"}},
++			Routing: ModelRouteRoutingConfig{Mode: "priority_failover", MaxTargetAttempts: 2, MaxUpstreamSends: 3},
++		}}}
++	switch mode {
++	case "memory":
++		cfg.StateBindings = &StateBindingsConfig{Mode: "memory"}
++	case "migration":
++		cfg.ConversationMigration = &ConversationMigrationConfig{Routes: []string{"azure"}, MaxSnapshots: 1000000, MaxHistoryBytes: 64 << 20, MaxTotalBytes: 16 << 30}
++	}
++	return cfg
++}
++
++func huntOutputs(out []any, tag string, size int) []any {
++	var r []any
++	for _, item := range out {
++		m := item.(map[string]any)
++		if m["type"] == "function_call" {
++			r = append(r, map[string]any{"type": "function_call_output", "call_id": m["call_id"], "output": tag + strings.Repeat("line of tool output\n", size/20)})
++		}
++	}
++	return r
++}
++
++func huntEnvInt(name string, def int) int {
++	if v, err := strconv.Atoi(os.Getenv(name)); err == nil {
++		return v
++	}
++	return def
++}
++
++func TestHuntE2E(t *testing.T) {
++	maxTurns, reps := huntEnvInt("TURNS", 400), huntEnvInt("REPS", 7)
++	outSize := huntEnvInt("OUTSIZE", 2000)
++	headers := http.Header{"Session_id": {"client-a"}, "Thread-Id": {"client-a"}, "User-Agent": {"codex_cli_rs/0.158.0"}}
++	modes := strings.Split("memory,durable,migration", ",")
++	if m := os.Getenv("MODES"); m != "" {
++		modes = strings.Split(m, ",")
++	}
++	for _, mode := range modes {
++		up := &huntUpstream{reasoning: 1, calls: 1}
++		cfg := huntConfig(huntDir(t), mode)
++		h, _ := newConversationAPIHandler(t, up, &cfg)
++		post := func(input []any, extra map[string]any) {
++			f := map[string]any{"input": input, "stream": true, "store": false}
++			for k, v := range extra {
++				f[k] = v
++			}
++			if r := conversationPOST(t, h, f, headers); r.Code != 200 || !strings.Contains(r.Body.String(), "[DONE]") {
++				t.Fatalf("%s %d %.500s", mode, r.Code, r.Body.String())
++			}
++		}
++		history := []any{map[string]any{"role": "user", "content": "Fix the bug."}}
++		next := 50
++		for turn := 1; turn <= maxTurns+1; turn++ {
++			if turn == next+1 {
++				next *= 2
++				if h.stateBindings.durable != nil {
++					h.stateBindings.durable.db.NoSync = false
++				}
++				base := history[:len(history)-1]
++				call := history[len(history)-2].(map[string]any)
++				results := map[string][]huntSample{}
++				variants := []string{"before"}
++				if mode == "migration" {
++					variants = []string{"before", "after"}
++				}
++				raw, _ := json.Marshal(history)
++				for rep := 0; rep < reps; rep++ {
++					for _, v := range variants {
++						huntFixLookup.Store(v == "after")
++						in := append(append([]any{}, base...), map[string]any{"type": "function_call_output", "call_id": call["call_id"], "output": fmt.Sprintf("%s-%d-", v, rep) + strings.Repeat("line of tool output\n", outSize/20)})
++						results[v] = append(results[v], huntMeasure(func() { post(in, nil) }))
++					}
++				}
++				huntFixLookup.Store(true)
++				for _, v := range variants {
++					m := huntMedian(results[v])
++					fmt.Printf("E2E mode=%s turns=%d items=%d body=%dKB %s cpu=%.2fms wall=%.2fms alloc=%.1fMB mallocs=%d fdatasync=%d load=%s\n", mode, turn-1, len(history), len(raw)>>10, v, m.cpu.Seconds()*1e3, m.wall.Seconds()*1e3, float64(m.alloc)/1e6, m.mallocs, m.syncs, huntLoad())
++				}
++				if h.stateBindings.durable != nil {
++					st, _ := h.stateBindings.durable.file.Stat()
++					fmt.Printf("  db=%dMB\n", st.Size()>>20)
++				}
++			}
++			if h.stateBindings.durable != nil {
++				h.stateBindings.durable.db.NoSync = true
++			}
++			huntFixLookup.Store(true)
++			post(history, nil)
++			history = append(history, up.last...)
++			history = append(history, huntOutputs(up.last, fmt.Sprintf("t%d-", turn), outSize)...)
++		}
++	}
++}
+--- /dev/null
++++ b/proxy/zz_hunt_database_store_test.go
+@@ -0,0 +1,278 @@
++package proxy
++
++import (
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"sort"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	bolt "go.etcd.io/bbolt"
++)
++
++func huntWchar() int64 {
++	b, _ := os.ReadFile("/proc/self/io")
++	var r, w int64
++	_, _ = fmt.Sscanf(string(b), "rchar: %d\nwchar: %d", &r, &w)
++	return w
++}
++
++func TestHuntCommitsPerStream(t *testing.T) {
++	for _, delay := range []time.Duration{0, time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond} {
++		for _, mode := range []string{"durable", "migration"} {
++			for _, items := range []int{0, 1, 3, 10, 100} {
++				if delay > 5*time.Millisecond && items == 100 {
++					continue
++				}
++				up := &huntUpstream{reasoning: items, calls: 1}
++				cfg := huntConfig(huntDir(t), mode)
++				h, _ := newConversationAPIHandler(t, up, &cfg)
++				bolt.HuntSyncDelay.Store(int64(delay))
++				var s []huntSample
++				for i := 0; i < 5; i++ {
++					s = append(s, huntMeasure(func() {
++						if r := conversationPOST(t, h, map[string]any{"input": "hi", "stream": true, "store": false}, nil); r.Code != 200 || !strings.Contains(r.Body.String(), "[DONE]") {
++							t.Fatal(r.Body.String())
++						}
++					}))
++				}
++				bolt.HuntSyncDelay.Store(0)
++				m := huntMedian(s)
++				fmt.Printf("STREAM mode=%s syncdelay=%s reasoning_items=%d commits=%d fdatasync=%d wall=%.2fms cpu=%.2fms load=%s\n", mode, delay, items, m.syncs/2, m.syncs, m.wall.Seconds()*1e3, m.cpu.Seconds()*1e3, huntLoad())
++			}
++		}
++	}
++}
++
++type huntConcurrentUpstream struct{ huntUpstream }
++
++func (u *huntConcurrentUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
++	if strings.HasSuffix(req.URL.Path, "/models") {
++		return routeExecutorTestResponse(req, 200, nil, `{"data":[]}`), nil
++	}
++	_, _ = io.Copy(io.Discard, req.Body)
++	id := fmt.Sprintf("resp_%d", u.ids.Add(1))
++	body, _ := huntSSE(id, u.reasoning, u.calls, &u.seq)
++	return routeExecutorTestResponse(req, 200, http.Header{"Content-Type": {"text/event-stream"}, "X-Codex-Turn-State": {"turn-" + id}}, body), nil
++}
++
++func TestHuntConcurrent(t *testing.T) {
++	for _, delay := range []time.Duration{0} {
++		for _, mode := range strings.Split(os.Getenv("MODES"), ",") {
++			for _, clients := range []int{64} {
++				up := &huntConcurrentUpstream{}
++				up.reasoning, up.calls = 2, 1
++				cfg := huntConfig(huntDir(t), mode)
++				h, _ := newConversationAPIHandler(t, up, &cfg)
++				h.streamingUpstreamTimeout = 60 * time.Second
++				errs := map[bool]int{}
++				res := map[bool][]huntSample{}
++				lat := map[bool][]time.Duration{}
++				per := 2
++				if delay > 0 && clients == 64 {
++					per = 1
++				}
++				for rep := 0; rep < 5; rep++ {
++					for _, fix := range []bool{false, true} {
++						huntFixGroup.Store(fix)
++						bolt.HuntSyncDelay.Store(int64(delay))
++						var mu sync.Mutex
++						res[fix] = append(res[fix], huntMeasure(func() {
++							var wg sync.WaitGroup
++							for c := 0; c < clients; c++ {
++								wg.Add(1)
++								go func() {
++									defer wg.Done()
++									for i := 0; i < per; i++ {
++										start := time.Now()
++										body := `{"model":"coding","input":"hi","stream":true,"store":false}`
++										req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
++										req.Header.Set("Content-Type", "application/json")
++										rec := httptest.NewRecorder()
++										h.HandleResponses(rec, req)
++										if rec.Code != 200 || !strings.Contains(rec.Body.String(), "[DONE]") {
++											mu.Lock()
++											errs[fix]++
++											mu.Unlock()
++										}
++										mu.Lock()
++										lat[fix] = append(lat[fix], time.Since(start))
++										mu.Unlock()
++									}
++								}()
++							}
++							wg.Wait()
++						}))
++						bolt.HuntSyncDelay.Store(0)
++					}
++				}
++				huntFixGroup.Store(false)
++				for _, fix := range []bool{false, true} {
++					m := huntMedian(res[fix])
++					l := lat[fix]
++					sort.Slice(l, func(i, j int) bool { return l[i] < l[j] })
++					fmt.Printf("CONC mode=%s delay=%s clients=%d group=%t streams=%d errors=%d commits/stream=%.2f p50=%.1fms p95=%.1fms cpu/stream=%.2fms load=%s\n", mode, delay, clients, fix, clients*per, errs[fix], float64(m.syncs)/2/float64(clients*per), l[len(l)/2].Seconds()*1e3, l[len(l)*95/100].Seconds()*1e3, m.cpu.Seconds()*1e3/float64(clients*per), huntLoad())
++				}
++			}
++		}
++	}
++}
++
++func huntSeed(t *testing.T, path string, n int) *stateBindingStore {
++	s, err := newDurableStateBindingStore(DurableStateBindingsConfig{Path: path})
++	if err != nil {
++		t.Fatal(err)
++	}
++	s.durable.db.NoSync = true
++	owner := durableFixtureOwner()
++	base := time.Now().Add(-240 * time.Hour)
++	for done := 0; done < n; {
++		k := min(n-done, 20000)
++		tokens := make([]stateBindingToken, k)
++		for i := range tokens {
++			tokens[i] = stateBindingToken{stateBindingTypeResponseID, fmt.Sprintf("seed-%d", done+i)}
++		}
++		s.durable.now = func() time.Time { return base }
++		if r := s.bindAll(tokens, owner); r.err != nil {
++			t.Fatal(r.err)
++		}
++		done += k
++	}
++	s.durable.db.NoSync = false
++	if err := s.durable.db.Sync(); err != nil {
++		t.Fatal(err)
++	}
++	s.durable.now = time.Now
++	return s
++}
++
++func TestHuntOpenLookupPrune(t *testing.T) {
++	for _, n := range []int{1000, 100000, huntEnvInt("BIG", 1000000)} {
++		path := filepath.Join(huntDir(t), "bindings.db")
++		s := huntSeed(t, path, n)
++		owner := durableFixtureOwner()
++		bindN := func(tag string, k int) {
++			var smp []huntSample
++			var wc []int64
++			for i := 0; i < k; i++ {
++				w := huntWchar()
++				smp = append(smp, huntMeasure(func() {
++					if r := s.bindAll([]stateBindingToken{{stateBindingTypeResponseID, fmt.Sprintf("%s-%d", tag, i)}}, owner); r.err != nil {
++						t.Fatal(r.err)
++					}
++				}))
++				wc = append(wc, huntWchar()-w)
++			}
++			sort.Slice(wc, func(i, j int) bool { return wc[i] < wc[j] })
++			m := huntMedian(smp)
++			fmt.Printf("BIND n=%d phase=%s cpu=%.0fus wall=%.0fus written=%dB syncs=%d alloc=%dB load=%s\n", n, tag, m.cpu.Seconds()*1e6, m.wall.Seconds()*1e6, wc[len(wc)/2], m.syncs, m.alloc, huntLoad())
++		}
++		bindN("full", 21)
++		m := huntMeasure(func() {
++			for i := 0; i < 20000; i++ {
++				if r := s.lookup(stateBindingTypeResponseID, fmt.Sprintf("seed-%d", (i*7919)%n)); r.outcome != stateBindingLookupKnown {
++					t.Fatal("missing")
++				}
++			}
++		})
++		fmt.Printf("LOOKUP n=%d cpu=%.2fus/op\n", n, m.cpu.Seconds()*1e6/20000)
++		m = huntMeasure(func() {
++			for i := 0; i < 1000; i++ {
++				s.dashboardStats()
++			}
++		})
++		fmt.Printf("DASHSTATS n=%d cpu=%.2fus/op\n", n, m.cpu.Seconds()*1e6/1000)
++		st, _ := os.Stat(path)
++		closeDurableStoreFixture(t, s)
++		var o []huntSample
++		for i := 0; i < 5; i++ {
++			o = append(o, huntMeasure(func() {
++				s, _ = newDurableStateBindingStore(DurableStateBindingsConfig{Path: path})
++			}))
++			closeDurableStoreFixture(t, s)
++		}
++		m = huntMedian(o)
++		fmt.Printf("OPEN n=%d db=%dMB cpu=%.1fms wall=%.1fms alloc=%.1fMB load=%s\n", n, st.Size()>>20, m.cpu.Seconds()*1e3, m.wall.Seconds()*1e3, float64(m.alloc)/1e6, huntLoad())
++		m = huntMeasure(func() {
++			removed, err := PruneDurableStateBindings(path, time.Now().Add(-time.Hour).Truncate(time.Second))
++			if err != nil || removed != n {
++				t.Fatal(removed, err)
++			}
++		})
++		fmt.Printf("PRUNE n=%d cpu=%.1fms wall=%.1fms alloc=%.1fMB\n", n, m.cpu.Seconds()*1e3, m.wall.Seconds()*1e3, float64(m.alloc)/1e6)
++		s, err := newDurableStateBindingStore(DurableStateBindingsConfig{Path: path})
++		if err != nil {
++			t.Fatal(err)
++		}
++		bindN("afterprune", 21)
++		closeDurableStoreFixture(t, s)
++	}
++}
++
++func TestHuntHistoryOpen(t *testing.T) {
++	size := huntEnvInt("OUTSIZE", 2000)
++	for _, turns := range []int{100, 400, 1000} {
++		path := filepath.Join(huntDir(t), "bindings.db")
++		b, err := newDurableStateBindingStore(DurableStateBindingsConfig{Path: path})
++		if err != nil {
++			t.Fatal(err)
++		}
++		cfg := ConversationMigrationConfig{MaxSnapshots: 1000000, MaxHistoryBytes: 64 << 20, MaxTotalBytes: 16 << 30}
++		h, err := newConversationHistoryStore(b.durable, cfg)
++		if err != nil {
++			t.Fatal(err)
++		}
++		b.durable.db.NoSync = true
++		var input []json.RawMessage
++		owner := durableFixtureOwner()
++		for i := 0; i < turns; i++ {
++			for j := 0; j < 2; j++ {
++				raw, _ := json.Marshal(map[string]any{"type": "function_call_output", "call_id": fmt.Sprintf("c%d-%d", i, j), "output": strings.Repeat("x", size/2)})
++				input = append(input, raw)
++			}
++			snap := &conversationSnapshot{ResponseID: fmt.Sprintf("r%d", i), RouteID: owner.routeID, TargetID: owner.targetID, Identity: owner.identity, Root: "root", Scope: "scope", Created: time.Now().Unix(), Input: input}
++			snap.Indexes = h.anchorIndexes(snap.RouteID, []conversationAnchor{{"item", fmt.Sprintf("i%d", i)}, {"encrypted", fmt.Sprintf("e%d", i)}, {"item", fmt.Sprintf("f%d", i)}})
++			p := h.prefixIndexes(snap.RouteID, snap.Scope, snap.Input)
++			snap.Indexes = append(snap.Indexes, p[len(p)-1])
++			if err := h.save(snap); err != nil {
++				t.Fatal(err)
++			}
++		}
++		b.durable.db.NoSync = false
++		_ = b.durable.db.Sync()
++		var recordBytes, blobBytes int
++		_ = b.durable.db.View(func(tx *bolt.Tx) error {
++			_ = tx.Bucket(conversationSnapshotsBucket).ForEach(func(_, v []byte) error { recordBytes += len(v); return nil })
++			return tx.Bucket(conversationBlobsBucket).ForEach(func(_, v []byte) error { blobBytes += len(v); return nil })
++		})
++		res := map[bool][]huntSample{}
++		for i := 0; i < 5; i++ {
++			for _, fix := range []bool{false, true} {
++				huntFixOpen.Store(fix)
++				res[fix] = append(res[fix], huntMeasure(func() {
++					if _, err := newConversationHistoryStore(b.durable, cfg); err != nil {
++						t.Fatal(err)
++					}
++				}))
++			}
++		}
++		for _, fix := range []bool{false, true} {
++			m := huntMedian(res[fix])
++			fmt.Printf("HISTOPEN turns=%d fix=%t records=%.1fMB blobs=%.1fMB cpu=%.1fms wall=%.1fms alloc=%.1fMB load=%s\n", turns, fix, float64(recordBytes)/1e6, float64(blobBytes)/1e6, m.cpu.Seconds()*1e3, m.wall.Seconds()*1e3, float64(m.alloc)/1e6, huntLoad())
++		}
++		closeDurableStoreFixture(t, b)
++		m := huntMeasure(func() {
++			if _, err := PruneConversationHistory(path, time.Now().Truncate(time.Second)); err != nil {
++				t.Fatal(err)
++			}
++		})
++		fmt.Printf("HISTPRUNE turns=%d cpu=%.1fms alloc=%.1fMB\n", turns, m.cpu.Seconds()*1e3, float64(m.alloc)/1e6)
++	}
++}
+--- a/proxy/state_binding_durable.go
++++ b/proxy/state_binding_durable.go
+@@ -11,6 +11,7 @@
+ 	"math"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	bolt "go.etcd.io/bbolt"
+@@ -48,7 +49,11 @@
+ 
+ const durableStateRecordSize = 1 + 3*sha256.Size + 8 + sha256.Size
+ 
++var huntFixGroup atomic.Bool
++
+ type durableStateBindings struct {
++	queueMu      sync.Mutex
++	queue        []*durableCommitOp
+ 	mu           sync.Mutex
+ 	db           *bolt.DB
+ 	file         *os.File
+@@ -339,6 +344,219 @@
+ 		return stateBindingLookupResult{outcome: stateBindingLookupConflict}
+ 	}
+ 	owner = d.encodeOwner(owner)
++	if !huntFixGroup.Load() {
++		return d.bindSerial(keys, owner, claim)
++	}
++	var result stateBindingLookupResult
++	unchanged := true
++	op := &durableCommitOp{}
++	op.check = func(tx *bolt.Tx) (bool, error) {
++		result, unchanged = stateBindingLookupResult{outcome: stateBindingLookupKnown, owner: owner}, true
++		err := func() error {
++			for _, key := range keys {
++				value := tx.Bucket(durableStateRecords).Get(key)
++				if value == nil {
++					unchanged = false
++					return nil
++				}
++				prior, _, err := d.decode(key, value)
++				if err != nil {
++					return err
++				}
++				if claim {
++					result = prior
++					return nil
++				}
++				if prior.outcome != stateBindingLookupKnown || prior.owner != owner {
++					unchanged = false
++					return nil
++				}
++			}
++			return nil
++		}()
++		return unchanged, err
++	}
++	op.apply = func(tx *bolt.Tx) error {
++		records := tx.Bucket(durableStateRecords)
++		newKeys := 0
++		conflicts := make([][]byte, 0)
++		hasConflict := false
++		for _, key := range keys {
++			value := records.Get(key)
++			if value == nil {
++				newKeys++
++				continue
++			}
++			prior, _, err := d.decode(key, value)
++			if err != nil {
++				return err
++			}
++			if claim {
++				result = prior
++				return nil
++			}
++			if prior.outcome == stateBindingLookupConflict {
++				hasConflict = true
++				continue
++			}
++			if prior.owner != owner {
++				hasConflict = true
++				conflicts = append(conflicts, key)
++			}
++		}
++		if hasConflict {
++			for _, key := range conflicts {
++				if err := records.Put(key, d.encode(key, stateBindingOwner{}, stateBindingLookupConflict, d.now())); err != nil {
++					return err
++				}
++			}
++			result = stateBindingLookupResult{outcome: stateBindingLookupConflict}
++		} else {
++			if uint64(newKeys) > uint64(d.maxEntries)-records.Sequence() {
++				return errDurableStateCapacity
++			}
++			for _, key := range keys {
++				if records.Get(key) == nil {
++					if err := records.Put(key, d.encode(key, owner, stateBindingLookupKnown, d.now())); err != nil {
++						return err
++					}
++				}
++			}
++			if err := records.SetSequence(records.Sequence() + uint64(newKeys)); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++	if err := d.commitGroup(op); err != nil {
++		return stateBindingLookupResult{err: err}
++	}
++	return result
++}
++
++type durableCommitOp struct {
++	check     func(*bolt.Tx) (bool, error)
++	apply     func(*bolt.Tx) error
++	committed func()
++	begin     func()
++	done      bool
++	err       error
++}
++
++func (d *durableStateBindings) commitGroup(op *durableCommitOp) error {
++	d.queueMu.Lock()
++	d.queue = append(d.queue, op)
++	d.queueMu.Unlock()
++	d.mu.Lock()
++	defer d.mu.Unlock()
++	if op.done {
++		return op.err
++	}
++	d.queueMu.Lock()
++	ops := d.queue
++	d.queue = nil
++	d.queueMu.Unlock()
++	fail := func(err error) error {
++		for _, op := range ops {
++			if !op.done {
++				op.done, op.err = true, err
++			}
++		}
++		return op.err
++	}
++	if d.failed != nil {
++		return fail(d.failed)
++	}
++	if d.db == nil {
++		return fail(errDurableStateClosed)
++	}
++	pending := make([]*durableCommitOp, 0, len(ops))
++	err := d.db.View(func(tx *bolt.Tx) error {
++		for _, op := range ops {
++			if op.check != nil {
++				unchanged, err := op.check(tx)
++				if err != nil {
++					return err
++				}
++				if unchanged {
++					op.done = true
++					continue
++				}
++			}
++			pending = append(pending, op)
++		}
++		return nil
++	})
++	if err != nil {
++		d.failed = errDurableStateIO
++		return fail(d.failed)
++	}
++	if len(pending) == 0 {
++		return op.err
++	}
++	for _, op := range pending {
++		if op.begin != nil {
++			op.begin()
++			break
++		}
++	}
++	err = d.db.Update(func(tx *bolt.Tx) error {
++		rejected := 0
++		for _, op := range pending {
++			op.err = op.apply(tx)
++			if op.err != nil {
++				if !durableOpRejected(op.err) {
++					return op.err
++				}
++				rejected++
++			}
++		}
++		if rejected == len(pending) {
++			return errDurableGroupRejected
++		}
++		if d.beforeCommit != nil {
++			return d.beforeCommit()
++		}
++		return nil
++	})
++	if errors.Is(err, errDurableGroupRejected) {
++		for _, op := range pending {
++			op.done = true
++		}
++		return op.err
++	}
++	if err == nil {
++		for _, op := range pending {
++			if op.committed != nil {
++				op.committed()
++				break
++			}
++		}
++	}
++	if err == nil && d.afterCommit != nil {
++		err = d.afterCommit()
++	}
++	if err != nil {
++		d.failed = errDurableStateIO
++		for _, op := range pending {
++			op.done, op.err = true, d.failed
++		}
++		return op.err
++	}
++	for _, op := range pending {
++		op.done = true
++	}
++	return op.err
++}
++
++var errDurableGroupRejected = errors.New("rejected")
++
++func durableOpRejected(err error) bool {
++	return errors.Is(err, errDurableStateCapacity) || errors.Is(err, errConversationHistoryCapacity) || errors.Is(err, errConversationHistoryUncertain)
++}
++
++func (d *durableStateBindings) bindSerial(keys [][]byte, owner stateBindingOwner, claim bool) stateBindingLookupResult {
++	var err error
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
+ 	if d.failed != nil {
+--- a/proxy/conversation_history.go
++++ b/proxy/conversation_history.go
+@@ -10,6 +10,7 @@
+ 	"math"
+ 	"net/http"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	bolt "go.etcd.io/bbolt"
+@@ -42,6 +43,8 @@
+ 	conversationBlobKeyBytes       = 32
+ )
+ 
++var huntFixLookup, huntFixOpen atomic.Bool
++
+ type conversationSnapshot struct {
+ 	ResponseID      string            `json:"response_id"`
+ 	RouteID         string            `json:"route_id"`
+@@ -82,6 +85,7 @@
+ 	active    map[string]string
+ 	streaming map[string]string
+ 	counts    conversationHistoryCounts
++	staged    conversationHistoryCounts
+ }
+ 
+ type conversationHistoryCounts struct {
+@@ -147,6 +151,7 @@
+ 	blobs := tx.Bucket(conversationBlobsBucket)
+ 	*counts = conversationHistoryCounts{}
+ 	var total uint64
++	owned, resolved := 0, 0
+ 	add := func(cost uint64) error {
+ 		if math.MaxUint64-total < cost {
+ 			return errConversationHistoryStorage
+@@ -173,9 +178,19 @@
+ 		if historyBytes > s.config.MaxHistoryBytes {
+ 			return errConversationHistoryCapacity
+ 		}
+-		for _, anchor := range record.Indexes {
++		for i, anchor := range record.Indexes {
+ 			ref := index.Get(anchor)
+-			if !bytes.Equal(ref, key) && !bytes.Equal(ref, []byte{0}) {
++			if bytes.Equal(ref, key) {
++				first := true
++				for _, prior := range record.Indexes[:i] {
++					first = first && !bytes.Equal(prior, anchor)
++				}
++				if first {
++					owned++
++				}
++				continue
++			}
++			if !bytes.Equal(ref, []byte{0}) {
+ 				return errConversationHistoryStorage
+ 			}
+ 		}
+@@ -202,6 +217,10 @@
+ 		if len(key) != 32 || (len(value) != 32 && !bytes.Equal(value, []byte{0})) {
+ 			return errConversationHistoryStorage
+ 		}
++		if len(value) == 32 && huntFixOpen.Load() {
++			resolved++
++			return nil
++		}
+ 		if len(value) == 32 {
+ 			record, err := s.decodeRecord(value, snapshots.Get(value))
+ 			if err != nil || !record.hasIndex(key) {
+@@ -212,6 +231,9 @@
+ 	}); err != nil {
+ 		return err
+ 	}
++	if huntFixOpen.Load() && owned != resolved {
++		return errConversationHistoryStorage
++	}
+ 	if err := pending.ForEach(func(key, value []byte) error {
+ 		_, err := s.pendingCreated(key, value)
+ 		if err == nil {
+@@ -481,7 +503,14 @@
+ 	err := s.view(func(tx *bolt.Tx) error {
+ 		index, snapshots := tx.Bucket(conversationIndexBucket), tx.Bucket(conversationSnapshotsBucket)
+ 		var chosen *conversationSnapshotRecord
+-		for _, key := range keys {
++		for i := range keys {
++			key := keys[i]
++			if huntFixLookup.Load() {
++				if chosen != nil {
++					break
++				}
++				key = keys[len(keys)-1-i]
++			}
+ 			ref := index.Get(key)
+ 			if len(ref) != 32 {
+ 				continue
+@@ -590,6 +619,17 @@
+ 
+ func (s *conversationHistoryStore) update(fn func(*bolt.Tx, *conversationHistoryCounts) error) error {
+ 	d := s.d
++	if huntFixGroup.Load() {
++		err := d.commitGroup(&durableCommitOp{
++			begin:     func() { s.staged = s.counts },
++			apply:     func(tx *bolt.Tx) error { return fn(tx, &s.staged) },
++			committed: func() { s.counts = s.staged },
++		})
++		if err != nil && !durableOpRejected(err) {
++			return errConversationHistoryStorage
++		}
++		return err
++	}
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
+ 	if d.failed != nil || d.db == nil {
+@@ -702,15 +742,20 @@
+ 		if existing != nil && !delivered {
+ 			pendingCount--
+ 		}
+-		cost, err := s.put(tx, key, snapshot, encoded)
+-		if err != nil {
+-			return err
++		cost := conversationSnapshotCost(snapshot, encoded.value)
++		for blobKey, content := range encoded.blobs {
++			if tx.Bucket(conversationBlobsBucket).Get([]byte(blobKey)) == nil {
++				cost += conversationBlobCost(content)
++			}
+ 		}
+ 		if counts.snapshots+pendingCount+1 > s.config.MaxSnapshots ||
+ 			cost > uint64(s.config.MaxTotalBytes) ||
+ 			snapshots.Sequence()+cost+uint64(pendingCount*conversationPendingBytes) > uint64(s.config.MaxTotalBytes) {
+ 			return errConversationHistoryCapacity
+ 		}
++		if _, err := s.put(tx, key, snapshot, encoded); err != nil {
++			return err
++		}
+ 		for _, anchor := range snapshot.Indexes {
+ 			ref := key
+ 			if prior := index.Get(anchor); prior != nil && !bytes.Equal(prior, key) {
