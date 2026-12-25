@@ -118,6 +118,21 @@ def warm_cache(tree, batch, slots):
     remove_trial(work)
 
 
+def wheel_cache(requirements):
+    """Wheels for offline installs, kept per version of the pinned requirements and per Python version."""
+    key = hashlib.sha256(requirements.read_bytes() + sys.version.encode()).hexdigest()[:16]
+    folder = results_root() / "wheels" / key
+    if not folder.exists():
+        folder.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder.parent) as building:
+            built = Path(building) / "wheels"
+            built.mkdir()
+            run([sys.executable, "-m", "pip", "wheel", "-q", "-w", str(built), "-r", str(requirements)])
+            if not folder.exists():
+                built.rename(folder)
+    return folder
+
+
 def install_stubs(run_dir):
     for path in (HERE / "stubs/bin").iterdir():
         shutil.copy2(path, run_dir / "opt/bin" / path.name)
@@ -507,13 +522,10 @@ def command_run(args):
     results_root().mkdir(parents=True, exist_ok=True, mode=0o700)
     batch = results_root() / args.name
     batch.mkdir(mode=0o700, exist_ok=True)
-    args.wheels = results_root() / "wheels"
-    if not list(args.wheels.glob("*.whl")):
-        requirements = ROOT / "scripts/comment-lint-requirements.txt"
-        run([sys.executable, "-m", "pip", "wheel", "-q", "-w", str(args.wheels), "-r", str(requirements)])
     remove(batch / "tree")
     remove_trial(batch / "warm")
     export_source(args.source, batch / "tree")
+    args.wheels = wheel_cache(batch / "tree/scripts/comment-lint-requirements.txt")
     if any(case.get("go") for case in cases):
         print("warming the Go build cache", file=sys.stderr)
         warm_cache(batch / "tree", batch, SLOTS)

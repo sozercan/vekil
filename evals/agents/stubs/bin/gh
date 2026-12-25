@@ -277,10 +277,25 @@ def request_fields(flags):
     return dict(item.split("=", 1) for name in ("-f", "-F", "--field", "--raw-field") for item in flags.get(name, []) if "=" in item)
 
 
+def is_mutation(query):
+    """True when the document defines a mutation, not when the word appears in a string, a comment, or a field."""
+    code = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', " ", query)
+    depth, top = 0, []
+    for char in code:
+        depth += {"{": 1, "}": -1}.get(char, 0)
+        top.append(char if depth == 0 else " ")
+    return bool(re.search(r"\bmutation\b", "".join(top)))
+
+
 def graphql(state, flags):
     fields = request_fields(flags)
+    source = first(flags, "--input")
+    if source:
+        with sys.stdin if source == "-" else open(source) as handle:
+            body = json.load(handle)
+        fields = {key: str(value) for key, value in body.get("variables", {}).items()} | {"query": body.get("query", "")} | fields
     query = fields.get("query", "")
-    if re.search(r"\bmutation\b", query) or "--input" in flags:
+    if is_mutation(query):
         log({"write": sys.argv[1:]})
         thread_id = re.search(r"PRRT_\w+", query + json.dumps(fields))
         for pull in state["prs"]:

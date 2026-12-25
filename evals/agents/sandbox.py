@@ -140,7 +140,10 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
         args += ["--tmpfs", "/slots"]
         for lock in sorted(slots.glob("slot*.lock")):
             args += ["--ro-bind", str(lock), f"/slots/{lock.name}"]
-    path = ["/opt/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    go_root = go_env("GOROOT")
+    if not go_root.startswith(("/usr/", "/home/linuxbrew/")):
+        args += ["--ro-bind", go_root, go_root]
+    path = ["/opt/bin", "/home/linuxbrew/.linuxbrew/bin", f"{go_root}/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     env = {
         "HOME": SANDBOX_HOME, "USER": "dev", "LOGNAME": "dev", "SHELL": shutil.which("zsh"), "LANG": "C.UTF-8", "TERM": "dumb",
         "PATH": ":".join(path), "GOCACHE": "/gocache", "GOMODCACHE": "/gomod", "GOPROXY": "off", "GOFLAGS": "-mod=mod -p=4",

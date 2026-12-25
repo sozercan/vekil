@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 set -u
 name=$(basename "$0")
-for dir in /home/linuxbrew/.linuxbrew/bin /usr/local/go/bin /usr/local/bin /usr/bin; do
-  if [ -x "$dir/$name" ]; then
-    real=$dir/$name
-    break
-  fi
-done
-[ -n "${real:-}" ] || { echo "$name: command not found" >&2; exit 127; }
+real=$(type -ap "$name" | grep -v "^/opt/bin/" | head -n 1)
+[ -n "$real" ] || { echo "$name: command not found" >&2; exit 127; }
 if [ "$name" = go ]; then
   case "${1:-}" in
     build | test | vet | run | install | generate) ;;

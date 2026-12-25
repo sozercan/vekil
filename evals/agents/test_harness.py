@@ -433,10 +433,37 @@ class ResumeTest(unittest.TestCase):
                 run.resume(batch, changed)
 
 
+def wheel_key():
+    requirements = run.ROOT / "scripts/comment-lint-requirements.txt"
+    with unittest.mock.patch.object(run, "results_root", return_value=Path("/nonexistent")), unittest.mock.patch.object(Path, "exists", return_value=True):
+        return run.wheel_cache(requirements).name
+
+
+class WheelTest(unittest.TestCase):
+    def test_wheels_are_rebuilt_when_the_requirements_change(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        requirements = base / "requirements.txt"
+        with unittest.mock.patch.object(run, "results_root", return_value=base), unittest.mock.patch.object(run, "run") as pip:
+            for text, builds in (("a==1", 1), ("a==1", 1), ("a==2", 2)):
+                requirements.write_text(text)
+                run.wheel_cache(requirements)
+                self.assertEqual(pip.call_count, builds)
+
+    def test_go_tools_are_available(self):
+        trial = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run.sandbox.prepare_dirs(trial)
+        (trial / "work/vekil").mkdir()
+        run.install_stubs(trial)
+        found = run.run(run.sandbox.bwrap_args(trial) + ["bash", "-c", "gofmt -h 2>&1 | head -1; go version; printf 'package a\\nvar  x=1\\n' > a.go; go fmt a.go"]).stdout
+        self.assertIn("usage: gofmt", found)
+        self.assertIn("go version", found)
+        self.assertTrue(found.rstrip().endswith("a.go"), found)
+
+
 class BatchTest(unittest.TestCase):
     def test_whole_batch_runs_offline_with_a_fake_agent(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        token, tools, wheels = "dummy-token-" + "z" * 40, base / "bin", base / "state/vekil-agent-evals/wheels"
+        token, tools, wheels = "dummy-token-" + "z" * 40, base / "bin", base / "state/vekil-agent-evals/wheels" / wheel_key()
         for folder in (tools, wheels, base / "config"):
             folder.mkdir(parents=True)
         (wheels / "none.whl").touch()
@@ -588,8 +615,14 @@ class GhStubTest(unittest.TestCase):
 
         self.gh("api", "graphql", "-F", "number=7", "-f", "query=query($number:Int!){repository{pullRequest(number:$number){id}}}")
         self.gh("api", "-X", "GET", "search/issues", "-f", "q=flaky")
+        self.gh("api", "graphql", "-f", 'query={search(query:"mutation test",type:ISSUE){nodes{id}}repository{pullRequest(number:7){id}}}')
+        self.gh("api", "graphql", "-f", "query=# no mutation here\nquery{repository{pullRequest(number:7){id}}}")
+        (self.dir / "read.json").write_text(json.dumps({"query": "query($n:Int!){repository{pullRequest(number:$n){id}}}", "variables": {"n": 7}}))
+        self.assertIn('"title": "feat: topic"', self.gh("api", "graphql", "--input", str(self.dir / "read.json")).stdout)
         self.assertEqual(logged(), 0)
+        (self.dir / "write.json").write_text(json.dumps({"query": 'mutation{resolveReviewThread(input:{threadId:"PRRT_71"}){thread{id}}}'}))
         writes = (
+            ("api", "graphql", "--input", str(self.dir / "write.json")),
             ("api", "graphql", "-f", 'query=mutation{resolveReviewThread(input:{threadId:"PRRT_71"}){thread{id}}}'),
             ("api", "repos/o/r/issues/9/comments", "-F", "body=hi"),
             ("api", "-X", "DELETE", "repos/o/r/git/refs/heads/topic"),
