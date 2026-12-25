@@ -313,7 +313,7 @@ func withRequestLog(next http.Handler, log *logger.Logger, handler *proxy.ProxyH
 		if tracked && !summary.StatsSuppressed() {
 			handler.RecordRequest(summary, statsStatus, r.Header.Get("User-Agent"), elapsed)
 		}
-		if log != nil && log.Enabled(logger.LevelWarn) {
+		if level := requestLogLevel(r.Method, r.URL.Path, status, statsStatus, elapsed); log.Enabled(level) {
 			fields := []logger.Field{
 				logger.F("method", r.Method),
 				logger.F("path", r.URL.Path),
@@ -339,7 +339,9 @@ func withRequestLog(next http.Handler, log *logger.Logger, handler *proxy.ProxyH
 				fields = append(fields, logger.F("stats_status", statsStatus))
 			}
 			switch {
-			case statusIsSuccess(status) && statsStatus == status:
+			case level == logger.LevelDebug:
+				log.Debug("request completed", fields...)
+			case level == logger.LevelInfo:
 				log.Info("request completed", fields...)
 			case statsStatus != status:
 				log.Warn("request failed after response headers were committed", fields...)
@@ -348,6 +350,26 @@ func withRequestLog(next http.Handler, log *logger.Logger, handler *proxy.ProxyH
 			}
 		}
 	})
+}
+
+func requestLogLevel(method, path string, status, statsStatus int, elapsed time.Duration) logger.Level {
+	if statsStatus != status {
+		return logger.LevelWarn
+	}
+	switch path {
+	case "/healthz", "/readyz", "/stats.json":
+		if status == http.StatusOK && elapsed < time.Second {
+			return logger.LevelDebug
+		}
+	case "/mcp/web-search":
+		if method == http.MethodGet && status == http.StatusMethodNotAllowed {
+			return logger.LevelDebug
+		}
+	}
+	if statusIsSuccess(status) {
+		return logger.LevelInfo
+	}
+	return logger.LevelWarn
 }
 
 func servesTrustedBrowserContent(r *http.Request) bool {
