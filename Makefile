@@ -16,6 +16,9 @@ SPARKLE_FEED_URL ?= https://github.com/sozercan/vekil/releases/latest/download/a
 SPARKLE_PUBLIC_ED_KEY ?=
 PYTHON ?= python3
 COMMENT_BASE ?=
+ifndef CI
+export GOFLAGS := $(strip $(filter-out -trimpath,$(shell go env GOFLAGS 2>/dev/null)) -trimpath)
+endif
 
 .PHONY: build build-app build-tray-linux test-app test test-race compaction-lab vet lint lint-comments clean docker-build docker-build-rtk docker-rtk-e2e
 

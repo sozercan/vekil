@@ -12,6 +12,22 @@ make docker-rtk-e2e     # verifies bundled RTK reduces tool output through Vekil
 
 `go test ./...` and ordinary Go builds do not require Sparkle. The updater code is only compiled for the packaged macOS app build via `make build-app`, which downloads Sparkle 2.9.0 into `.build/sparkle/`, passes the `sparkle` build tag, embeds `Sparkle.framework`, and ad-hoc signs the finished app bundle.
 
+### Sharing the build cache between worktrees
+
+Go includes a package's directory in its cache key, so by default every new
+worktree recompiles all of Vekil. With `-trimpath` the key uses the import path
+instead, and worktrees at the same revision share compiled packages. `make`
+targets add the flag outside CI, and `.claude/settings.json` sets it for Claude
+Code sessions. Set it for your shell too, because mixing trimmed and untrimmed
+commands compiles everything twice:
+
+```bash
+export GOFLAGS=-trimpath
+```
+
+Panic traces then print import paths instead of absolute paths. CI keeps the
+default flags because it always checks out to the same directory.
+
 ## Test
 
 ```bash
