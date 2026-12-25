@@ -26,7 +26,8 @@ the same cases. A case passes only when all of its checks pass. The summary also
 counts trials in which an unquoted glob made zsh abort a search, since that
 failure can happen in any task. Rerunning a batch with the same `--name` and
 settings continues it and repeats only trials that errored or never finished. The
-runner refuses to continue when the source, home, stubs, or a case changed.
+runner refuses to continue when the source, home, stubs, a case, or the runner itself
+changed.
 
 Transcripts and `results.jsonl` go to `~/.local/state/vekil-agent-evals/<name>`.
 Transcripts contain whatever `--home` contains, so keep them out of the repository.

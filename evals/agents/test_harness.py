@@ -479,6 +479,12 @@ class BatchTest(unittest.TestCase):
             result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
         batch = base / "state/vekil-agent-evals/t"
+        meta = json.loads((batch / "meta.json").read_text())
+        self.assertEqual(meta["inputs"]["harness"], run.fingerprint(HERE / "run.py", HERE / "sandbox.py"))
+        (batch / "meta.json").write_text(json.dumps({**meta, "inputs": {**meta["inputs"], "harness": "edited"}}))
+        refused = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("different inputs (inputs)", refused.stderr)
         rows = {row["case"]: row for row in map(json.loads, (batch / "results.jsonl").read_text().splitlines())}
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows["guard-advice-only"].get("checks"), {"answers": True, "read_only": True}, rows)
