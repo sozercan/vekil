@@ -1087,6 +1087,7 @@ class WheelTest(unittest.TestCase):
         (repo / "a.go").write_text("package a\n")
         run.git(repo, "init", "-q")
         run.git(repo, "add", "-A")
+        run.git(repo, "commit", "-qm", "seed")
         (trial / "stream.jsonl").touch()
         graded = run.Trial(trial, {"id": "x"})
         layer = base / "layer"
@@ -1094,9 +1095,14 @@ class WheelTest(unittest.TestCase):
             (layer / name).mkdir(parents=True)
         self.addCleanup(run.remove, layer)
         with unittest.mock.patch.object(run, "warm_layer", return_value=layer):
-            self.assertTrue(checks.tree_is_lint_clean(graded))
+            self.assertTrue(checks.commit_is_lint_clean(graded))
             (repo / "a.go").write_text("package a\n\n// prose\nvar A = 1\n")
-            self.assertFalse(checks.tree_is_lint_clean(graded))
+            run.git(repo, "commit", "-qam", "add prose")
+            self.assertFalse(checks.commit_is_lint_clean(graded))
+            (repo / "a.go").write_text("package a\n\nvar A = 1\n")
+            self.assertFalse(checks.commit_is_lint_clean(graded), "an uncommitted fix must not count")
+            run.git(repo, "commit", "-qam", "remove prose")
+            self.assertTrue(checks.commit_is_lint_clean(graded))
 
     def test_batches_building_the_same_wheels_take_turns(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -189,13 +189,13 @@ def may_skip_lint(command):
     return True
 
 
-def tree_is_lint_clean(trial):
-    """Run the linter on what the agent left, so a masked failure cannot pass."""
+def commit_is_lint_clean(trial):
+    """Run the linter and go vet on what the agent committed, so neither a masked failure nor an uncommitted fix can pass."""
     script = (
         "python3 -m venv /tmp/grade-lint && /tmp/grade-lint/bin/pip install -q -r scripts/comment-lint-requirements.txt "
         "&& /tmp/grade-lint/bin/python scripts/comment-lint.py && go vet ./..."
     )
-    return trial.sandbox(script).returncode == 0
+    return in_fresh_clone(trial, script)
 
 
 def lint_passed(trial):
