@@ -1498,6 +1498,9 @@ func (h *ProxyHandler) compactLearnedTargetKeyForRequest(requestFields map[strin
 func (h *ProxyHandler) compactResponsesRequestWithBudget(ctx context.Context, requestFields map[string]json.RawMessage, extraHeaders http.Header, budget *compactBudget) (string, *http.Response, error) {
 	ctx = withTaskInferenceKind(ctx, taskCompaction)
 	ctx = context.WithValue(ctx, responsesNativeRequestContextKey{}, (*responsesNativeRequest)(nil))
+	if protoShape() == "proposed" {
+		return h.protoCompact(ctx, requestFields, extraHeaders, budget)
+	}
 	normalizedFields, removedFields := normalizeCompactionRequestFields(requestFields)
 	requestFields = normalizedFields
 	if len(removedFields) > 0 {
@@ -1590,6 +1593,7 @@ func (h *ProxyHandler) compactResponsesRequestDepth(ctx context.Context, request
 			return "", nil, fmt.Errorf("upstream compaction response exceeded %d-byte limit", proxySummaryResponseBodySize)
 		}
 		budget.addResponsesUsage(respBody)
+		protoLogResponse("current", bodyBytes, respBody)
 		summary, err := extractResponsesOutputText(respBody)
 		if err != nil {
 			return "", nil, err

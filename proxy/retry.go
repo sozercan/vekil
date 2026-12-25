@@ -399,6 +399,9 @@ func (h *ProxyHandler) sendRetryRequest(req *http.Request, inference bool) (resu
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
+	if perr := protoCountSend(req); perr != nil {
+		return nil, perr
+	}
 	receipt := h.beginTaskInferenceSend(req)
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
