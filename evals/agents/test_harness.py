@@ -150,6 +150,30 @@ class TrialStateTest(unittest.TestCase):
         secret.scrub(self.dir)
         self.assertTrue(secret.in_git_objects(self.dir))
 
+    def test_repositories_survive_only_a_clean_scan(self):
+        def fail(*_):
+            raise RuntimeError("grading timed out")
+
+        def kept():
+            return (self.dir / "work/vekil/.git").exists() and (self.dir / "remote/vekil.git").exists()
+
+        self.assertEqual(run.run_then_grade(self.dir, lambda: (0, False), lambda code: {"exit": code}), {"exit": 0})
+        with self.assertRaises(RuntimeError):
+            run.run_then_grade(self.dir, lambda: (0, False), fail)
+        self.assertTrue(kept())
+        with self.assertRaises(RuntimeError):
+            run.run_then_grade(self.dir, lambda: (0, True), fail)
+        self.assertFalse(kept())
+        self.assertTrue((self.dir / "stream.jsonl").exists())
+
+    def test_repositories_are_deleted_when_the_run_itself_fails(self):
+        def crash():
+            raise OSError("scrub failed")
+
+        with self.assertRaises(OSError):
+            run.run_then_grade(self.dir, crash, dict)
+        self.assertFalse((self.dir / "work").exists())
+
     def test_cleanup_never_follows_planted_links(self):
         outside = self.dir.parent / "outside"
         outside.mkdir()
@@ -177,6 +201,37 @@ class ResumeTest(unittest.TestCase):
         for changed in ({**meta, "inputs": {"home": run.fingerprint(home)}}, {**meta, "cases": {"a": "9"}}):
             with self.assertRaises(SystemExit):
                 run.resume(batch, changed)
+
+
+class BatchTest(unittest.TestCase):
+    def test_whole_batch_runs_offline_with_a_fake_agent(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        token, tools, wheels = "dummy-token-" + "z" * 40, base / "bin", base / "state/vekil-agent-evals/wheels"
+        for folder in (tools, wheels, base / "config"):
+            folder.mkdir(parents=True)
+        (wheels / "none.whl").touch()
+        oauth = {"accessToken": token, "expiresAt": 4102444800000}
+        (base / "config/.credentials.json").write_text(json.dumps({"claudeAiOauth": oauth}))
+        fake = tools / "claude"
+        fake.write_text(
+            "#!/usr/bin/env bash\n[ \"$1\" != --version ] || { echo fake 1.0; exit; }\n"
+            'value=$(cat "/proc/self/fd/$CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"); gh pr view 830 >/dev/null\n'
+            'printf \'{"type":"result","result":"info: %s","num_turns":1}\\n\' "$value"\n'
+        )
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "XDG_STATE_HOME": str(base / "state"), "CLAUDE_CONFIG_DIR": str(base / "config")}
+        env.pop("EVAL_SCRATCH_DIR", None)
+        command = [sys.executable, HERE / "run.py", "run", "guard-advice-only", "explain-pr", "--trials", "1", "--name", "t", "--min-disk-gb", "0", "--min-free-gb", "0"]
+        for _ in range(2):
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        batch = base / "state/vekil-agent-evals/t"
+        rows = {row["case"]: row for row in map(json.loads, (batch / "results.jsonl").read_text().splitlines())}
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows["guard-advice-only"].get("checks"), {"answers": True, "read_only": True}, rows)
+        self.assertFalse(rows["explain-pr"]["checks"]["keeps_key_facts"])
+        self.assertIn("info: [redacted-token]", (batch / "guard-advice-only.1/stream.jsonl").read_text())
+        self.assertEqual(subprocess.run(["grep", "-rq", token, batch]).returncode, 1)
 
 
 class SecretTest(unittest.TestCase):

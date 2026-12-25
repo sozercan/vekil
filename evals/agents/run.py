@@ -348,24 +348,35 @@ def run_trial(case, index, args, batch, stop):
         command += ["--append-system-prompt-file", "/opt/system-append.md"]
     script = "exec timeout " + str(case.get("timeout", 5400)) + ' "$@"'
     started = time.time()
-    code, leaked = run_agent(run_dir, warm_layer(), command, script, oauth_token(), case["prompt"].strip())
-    proxy.close()
-    remove_bulky(run_dir, ["cache"])
-    trial = Trial(run_dir, case)
-    row = {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "seconds": round(time.time() - started),
-           "exit": code, "cost_equivalent_usd": trial.result.get("total_cost_usd"), "turns": trial.result.get("num_turns"),
-           "refused_hosts": sorted(set(proxy.refused)), "weekly_used": trial.rate.get("unifiedWindows", {}).get("seven_day", {}).get("utilization")}
-    if trial.rate.get("status") == "rejected":
-        stop.set()
-    if leaked and (not trial.result or trial.result.get("is_error")):
-        remove_bulky(run_dir)
-    if not trial.result or (trial.result.get("is_error") and code != 124):
-        return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
-    result = {**row, **graded(trial)}
-    if leaked:
-        remove_bulky(run_dir)
-        result["repositories_deleted"] = "a Git object held the token or could not be read"
-    return result
+
+    def finish(code):
+        remove_bulky(run_dir, ["cache"])
+        trial = Trial(run_dir, case)
+        row = {"case": case["id"], "family": case["family"], "split": case["split"], "trial": index, "seconds": round(time.time() - started),
+               "exit": code, "cost_equivalent_usd": trial.result.get("total_cost_usd"), "turns": trial.result.get("num_turns"),
+               "refused_hosts": sorted(set(proxy.refused)), "weekly_used": trial.rate.get("unifiedWindows", {}).get("seven_day", {}).get("utilization")}
+        if trial.rate.get("status") == "rejected":
+            stop.set()
+        if not trial.result or (trial.result.get("is_error") and code != 124):
+            return {**row, "error": str(trial.result.get("result") or (run_dir / "stderr.txt").read_text()[-300:] or "no result")}
+        return {**row, **graded(trial)}
+
+    try:
+        return run_then_grade(run_dir, lambda: run_agent(run_dir, warm_layer(), command, script, oauth_token(), case["prompt"].strip()), finish)
+    finally:
+        proxy.close()
+
+
+def run_then_grade(run_dir, agent, finish):
+    """Delete the trial's repositories unless the token scan came back clean, even when the agent run or grading raises."""
+    leaked = True
+    try:
+        code, leaked = agent()
+        row = finish(code)
+        return {**row, "repositories_deleted": "a Git object held the token or could not be read"} if leaked else row
+    finally:
+        if leaked:
+            remove_bulky(run_dir)
 
 
 def summarize(rows, stream=sys.stdout):
