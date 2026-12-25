@@ -2937,6 +2937,15 @@ func (h *ProxyHandler) fetchProviderModels(ctx context.Context, provider *provid
 	switch provider.kind {
 	case providerTypeAzureOpenAI:
 		models := orderedStaticProviderModels(provider)
+		if len(models) == 0 {
+			if provider.azureToken != nil && ctx.Err() == nil {
+				_, _ = provider.azureToken.AccessToken(ctx)
+			}
+			if ctxErr := ctx.Err(); errors.Is(ctxErr, context.Canceled) {
+				return providerModelsFetchResult{}, ctxErr
+			}
+			return providerModelsFetchResult{}, nil
+		}
 
 		resp, err := h.doWithRetry(func() (*http.Request, error) {
 			return h.newProviderJSONRequest(ctx, provider, http.MethodGet, "/models", nil, nil, "")
