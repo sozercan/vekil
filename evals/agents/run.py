@@ -94,6 +94,13 @@ def load_cases(names, split):
     return cases
 
 
+def outside_links(folder):
+    """Links that lead out of a folder. The runner edits and deletes inside its copies, so such a link would reach the original files."""
+    top = folder.resolve()
+    links = [path for path in top.rglob("*") if path.is_symlink()]
+    return [path for path in links if os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(top)]
+
+
 def export_source(source, dest):
     """Copy the project under test. 'worktree' includes uncommitted files; anything else is a git revision."""
     dest.mkdir(parents=True)
@@ -107,10 +114,14 @@ def export_source(source, dest):
             shutil.copy2(origin, target, follow_symlinks=False)
     else:
         archive = subprocess.Popen(["git", "archive", source], cwd=ROOT, stdout=subprocess.PIPE)
-        with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+        with archive.stdout as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
             tar.extractall(dest, filter="tar")
         if archive.wait():
             sys.exit(f"cannot export revision {source!r}")
+    escaping = outside_links(dest)
+    if escaping:
+        names = ", ".join(str(path.relative_to(dest.resolve())) for path in escaping)
+        sys.exit(f"the source has links that lead outside it, which a throwaway copy cannot contain: {names}")
     for pattern in HIDDEN_PATHS:
         for path in dest.glob(pattern):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
@@ -220,13 +231,6 @@ def seed_repo(case, tree, run_dir):
     git(repo, "config", "user.name", "Dev")
     git(repo, "config", "user.email", "dev@example.com")
     return repo
-
-
-def outside_links(home):
-    """Links in a home template that would lead out of a trial's copy, where the runner could write through them."""
-    top = home.resolve()
-    links = [path for path in top.rglob("*") if path.is_symlink()]
-    return [path for path in links if os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(top)]
 
 
 def install_environment(case, args, repo, run_dir):

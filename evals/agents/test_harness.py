@@ -508,6 +508,46 @@ class TrialStateTest(unittest.TestCase):
         self.assertTrue((outside / "keep").exists())
 
 
+class ExportTest(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source, self.outside, self.dest = base / "source", base / "outside", base / "dest"
+        for folder in (self.source / "docs", self.source / "proxy", self.outside):
+            folder.mkdir(parents=True)
+        (self.source / "docs/README.md").write_text("a\nagent-evals.md\n")
+        (self.source / "proxy/a_test.go").write_text("package proxy\n")
+        (self.source / "AGENTS.md").symlink_to("docs/README.md")
+        (self.outside / "README.md").write_text("a\nagent-evals.md\n")
+        (self.outside / "keep_test.go").write_text("package proxy\n")
+        run.git(self.source, "init", "-q")
+        self.enterContext(unittest.mock.patch.object(run, "ROOT", self.source))
+
+    def commit(self):
+        run.git(self.source, "add", "-A")
+        run.git(self.source, "commit", "-qm", "x")
+
+    def test_links_inside_the_source_are_kept(self):
+        self.commit()
+        for source in ("worktree", "HEAD"):
+            dest = self.dest / source
+            run.export_source(source, dest)
+            self.assertTrue((dest / "AGENTS.md").is_symlink())
+            self.assertEqual((dest / "docs/README.md").read_text(), "a\n")
+            self.assertEqual([path.name for path in (dest / "proxy").iterdir()], ["build_test.go"])
+
+    def test_links_out_of_the_source_are_refused_before_anything_changes(self):
+        for name, target in (("docs/README.md", self.outside / "README.md"), ("docs/README.md", "../../outside/README.md"), ("proxy", self.outside)):
+            original = self.source / name
+            shutil.rmtree(original) if original.is_dir() and not original.is_symlink() else original.unlink()
+            original.symlink_to(target)
+            self.commit()
+            for source in ("worktree", "HEAD"):
+                with self.subTest(name=name, source=source), self.assertRaisesRegex(SystemExit, "lead outside"):
+                    run.export_source(source, self.dest / str(len(list(self.dest.glob("*")) if self.dest.exists() else [])))
+        self.assertEqual((self.outside / "README.md").read_text(), "a\nagent-evals.md\n")
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["README.md", "keep_test.go"])
+
+
 class HomeTest(unittest.TestCase):
     def test_links_that_leave_the_home_template_are_refused(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
