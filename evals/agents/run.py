@@ -264,7 +264,7 @@ class Trial:
         Exit code 1 is git's plain "no". Any other failure raises, so a broken repository can never grade as an unchanged one.
         """
         script = f'set -o pipefail; git -c "safe.directory=*" -C "$@" | head -c {MAX_AGENT_OUTPUT}'
-        command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV) + ["bash", "-c", script, "_", folder, *args]
+        command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV, grading=True) + ["bash", "-c", script, "_", folder, *args]
         result = run(command, check=False)
         if result.returncode not in (0, 1) and not missing_ok:
             raise RuntimeError(f"cannot inspect the repository: git {args[0]} exited {result.returncode}: {result.stderr[-300:]}")
@@ -299,7 +299,7 @@ class Trial:
         with_cache = Path(tempfile.mkdtemp(prefix="check-", dir=warm_layer().parent))
         for name in ("up", "wk"):
             (with_cache / name).mkdir()
-        cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS)
+        cmd = sandbox.bwrap_args(self.dir, warm_layer(), with_cache, SLOTS, grading=True)
         result = run(cmd + ["bash", "-c", script], check=False, timeout=3600)
         remove(with_cache)
         return result

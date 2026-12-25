@@ -81,11 +81,12 @@ def go_env(name):
     return subprocess.run(["go", "env", name], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None):
+def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, grading=False):
     """Build the bwrap command prefix. The sandbox sees run_dir subfolders, system tools, and nothing else of HOME.
 
     /gocache stacks the host cache, then the shared warm layer, both read-only, under a per-run layer.
     Without a layer, writes go to the warm layer itself. Without warm, there is no Go build cache.
+    While grading, the log folder is a throwaway one, because the real logs are already scrubbed and are kept.
     """
     claude = Path(shutil.which("claude")).resolve()
     limits = ["-p", "TasksMax=512", "-p", "MemoryMax=6G", "-p", f"RuntimeMaxSec={MAX_SECONDS}"]
@@ -102,7 +103,8 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None):
     args += ["--bind", str(run_dir / "home"), SANDBOX_HOME, "--ro-bind", go_env("GOMODCACHE"), "/gomod"]
     args += ["--bind", str(run_dir / "work"), "/work", "--bind", str(run_dir / "remote"), "/srv/git"]
     args += ["--ro-bind", str(run_dir / "net"), "/net"]
-    args += ["--ro-bind", str(run_dir / "opt"), "/opt", "--bind", str(run_dir / "log"), "/opt/log"]
+    args += ["--ro-bind", str(run_dir / "opt"), "/opt"]
+    args += ["--tmpfs", "/opt/log"] if grading else ["--bind", str(run_dir / "log"), "/opt/log"]
     args += ["--ro-bind", str(claude), "/opt/claude"]
     if warm:
         args += ["--overlay-src", go_env("GOCACHE")]

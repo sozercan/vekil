@@ -154,12 +154,14 @@ class TrialStateTest(unittest.TestCase):
     def test_repository_configuration_cannot_run_commands_on_the_host(self):
         marker = self.dir.parent / "escaped"
         hook = self.repo / "monitor.sh"
-        hook.write_text(f"#!/bin/sh\ntouch /tmp/ran {marker}\n")
+        (self.dir / "log/gh.jsonl").write_text("{}\n")
+        hook.write_text(f"#!/bin/sh\ntouch /tmp/ran {marker}\necho added >> /opt/log/gh.jsonl\necho new > /opt/log/new\n")
         hook.chmod(0o755)
         self.local("config", "core.fsmonitor", "/work/vekil/monitor.sh")
         self.trial.git("status", "--porcelain")
         self.assertTrue((self.dir / "tmp/ran").exists(), "the helper should have run inside the sandbox")
         self.assertFalse(marker.exists())
+        self.assertEqual({path.name: path.read_text() for path in (self.dir / "log").iterdir()}, {"gh.jsonl": "{}\n"})
 
     def test_scrub_handles_sparse_files_and_chunk_boundaries(self):
         secret = run.sandbox.Secret("dummy-token-" + "w" * 40)
@@ -207,8 +209,9 @@ class TrialStateTest(unittest.TestCase):
             path.chmod(0)
         run.keep_known_logs(self.dir / "log")
         self.assertEqual(list((self.dir / "log").iterdir()), [])
-        run.remove(self.dir / "tmp/locked")
-        self.assertFalse((self.dir / "tmp/locked").exists())
+        (self.dir / "tmp").chmod(0)
+        run.remove_bulky(self.dir, ["tmp"])
+        self.assertFalse((self.dir / "tmp").exists())
 
     def test_scan_errors_are_not_mistaken_for_the_end_of_a_file(self):
         secret = run.sandbox.Secret("dummy-token-" + "u" * 40)
