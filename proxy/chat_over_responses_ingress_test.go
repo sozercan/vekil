@@ -649,6 +649,7 @@ func TestHandleAnthropicMessagesResponsesHTTPErrorPreservesSafeHeaders(t *testin
 	}))
 	defer upstream.Close()
 	h := newChatExecutionTestHandler(t, upstream.URL, []string{providerEndpointResponses})
+	h.maxRetries = 1
 	rec := httptest.NewRecorder()
 	h.HandleAnthropicMessages(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(`{"model":"gpt-public","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`)))
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "4" || rec.Header().Get("X-Request-Id") != "req-anthropic-error" || rec.Header().Get("Set-Cookie") != "" {
