@@ -481,7 +481,8 @@ func (s *conversationHistoryStore) lookupIndexes(keys [][]byte) (*conversationSn
 	err := s.view(func(tx *bolt.Tx) error {
 		index, snapshots := tx.Bucket(conversationIndexBucket), tx.Bucket(conversationSnapshotsBucket)
 		var chosen *conversationSnapshotRecord
-		for _, key := range keys {
+		for i := len(keys) - 1; i >= 0 && chosen == nil; i-- {
+			key := keys[i]
 			ref := index.Get(key)
 			if len(ref) != 32 {
 				continue
