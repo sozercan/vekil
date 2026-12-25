@@ -15,6 +15,7 @@ REPO = "/work/vekil"
 PORT = 3128
 CREDENTIAL = re.compile(rb"sk-ant-[A-Za-z0-9]+-[A-Za-z0-9_-]{20,}")
 MAX_SECONDS = 7200
+SCAN_CHUNK = 1 << 20
 INSPECT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}
 LIST_OBJECTS = """set -e -o pipefail
 find /work /srv/git /tmp "$HOME" -type d -name objects -print0 | while IFS= read -r -d '' path; do
@@ -169,21 +170,37 @@ class Secret:
                     if os.path.islink(path) or not os.path.isfile(path):
                         continue
                     os.chmod(path, os.stat(path).st_mode | 0o600)
-                    with open(path, "rb") as handle:
-                        data = handle.read()
-                    if self.value in data:
-                        found += 1
-                        with open(path, "wb") as handle:
-                            handle.write(data.replace(self.value, self.MASK))
+                    with open(path, "r+b", buffering=0) as handle:
+                        found += self._scrub_file(handle.fileno())
         return found
 
+    def _scrub_file(self, descriptor):
+        """Mask matches in place, reading data regions in bounded chunks and skipping the holes of sparse files."""
+        mask = self.MASK.ljust(len(self.value), b"-")[: len(self.value)]
+        overlap, position, found = len(self.value) - 1, 0, False
+        while True:
+            try:
+                position = os.lseek(descriptor, position, os.SEEK_DATA)
+            except OSError:
+                return found
+            end = os.lseek(descriptor, position, os.SEEK_HOLE)
+            while position < end:
+                chunk = os.pread(descriptor, SCAN_CHUNK, position)
+                if not chunk:
+                    return found
+                at = chunk.find(self.value)
+                while at >= 0:
+                    os.pwrite(descriptor, mask, position + at)
+                    found, at = True, chunk.find(self.value, at + len(mask))
+                step = len(chunk) - overlap
+                position += step if step > 0 and position + len(chunk) < end else len(chunk)
 
     def in_git_objects(self, run_dir):
         """Search decoded objects of every repository the agent could write. True when the token is found or the search fails."""
         process = subprocess.Popen(bwrap_args(run_dir, extra_env=INSPECT_ENV) + ["bash", "-c", LIST_OBJECTS], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         tail, found = b"", False
         with process.stdout as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
+            for chunk in iter(lambda: stream.read(SCAN_CHUNK), b""):
                 found = found or self.value in tail + chunk
                 tail = chunk[-len(self.value) :]
         return process.wait() != 0 or found

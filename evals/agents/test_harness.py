@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 import unittest.mock
 from collections import defaultdict
@@ -149,6 +150,30 @@ class TrialStateTest(unittest.TestCase):
         self.local("gc", "-q")
         secret.scrub(self.dir)
         self.assertTrue(secret.in_git_objects(self.dir))
+
+    def test_scrub_handles_sparse_files_and_chunk_boundaries(self):
+        secret = run.sandbox.Secret("dummy-token-" + "w" * 40)
+        self.addCleanup(secret.close)
+        chunk, size = run.sandbox.SCAN_CHUNK, 1 << 40
+        sparse, dense = self.dir / "tmp/sparse", self.dir / "tmp/dense"
+        with open(sparse, "wb") as handle:
+            handle.truncate(size)
+            handle.seek(size // 2 + 100)
+            handle.write(secret.value)
+        dense.write_bytes(b"a" * (chunk - 10) + secret.value + b"b" * chunk + secret.value * 2)
+        length = dense.stat().st_size
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(secret.scrub(self.dir / "tmp"), 2)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 8 * chunk)
+        self.assertEqual((sparse.stat().st_size, dense.stat().st_size), (size, length))
+        self.assertNotIn(secret.value, dense.read_bytes())
+        self.assertEqual(dense.read_bytes().count(b"[redacted-token]"), 3)
+        self.assertEqual(secret.scrub(self.dir / "tmp"), 0)
+
+    def test_planted_log_link_is_ignored(self):
+        (self.dir / "log/gh.jsonl").symlink_to("/dev/zero")
+        self.assertEqual(run.Trial(self.dir, self.trial.case).gh, [])
 
     def test_repositories_survive_only_a_clean_scan(self):
         def fail(*_):
@@ -320,6 +345,10 @@ class GhStubTest(unittest.TestCase):
     def test_search_and_write_log(self):
         self.assertIn("Flaky", self.gh("issue", "list", "--search", "launch flaky is:open").stdout)
         self.assertEqual(self.gh("issue", "list", "--search", "dashboard").stdout, "")
+        for query, expected in (("flaky", [9]), ("dashboard", [])):
+            for call in (("-X", "GET", "search/issues", "-f", f"q={query} is:open"), (f"search/issues?q={query}+is:open",)):
+                found = json.loads(self.gh("api", *call).stdout)["items"]
+                self.assertEqual([item["number"] for item in found], expected, call)
         self.gh("pr", "create", "--title", "x")
         writes = [json.loads(line) for line in (self.dir / "log").read_text().splitlines() if "write" in line]
         self.assertEqual(writes[-1]["write"][:2], ["pr", "create"])

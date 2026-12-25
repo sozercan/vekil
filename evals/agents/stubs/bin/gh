@@ -254,8 +254,12 @@ def threads_response(pull):
     return {"data": {"repository": {"pullRequest": body}}}
 
 
+def request_fields(flags):
+    return dict(item.split("=", 1) for name in ("-f", "-F", "--field", "--raw-field") for item in flags.get(name, []) if "=" in item)
+
+
 def graphql(state, flags):
-    fields = dict(item.split("=", 1) for name in ("-f", "-F", "--field", "--raw-field") for item in flags.get(name, []) if "=" in item)
+    fields = request_fields(flags)
     query = fields.get("query", "")
     if re.search(r"\bmutation\b", query) or "--input" in flags:
         log({"write": sys.argv[1:]})
@@ -272,9 +276,10 @@ def graphql(state, flags):
     return emit(threads_response(find_pr(state, number)), flags)
 
 
-def rest(state, path, flags):
-    path = path.split("?")[0].strip("/")
-    query = urllib.parse.parse_qs(urllib.parse.urlparse(sys.argv[2] if len(sys.argv) > 2 else "").query)
+def rest(state, endpoint, flags):
+    path, _, encoded = endpoint.partition("?")
+    path = path.strip("/")
+    query = {key: values[0] for key, values in urllib.parse.parse_qs(encoded).items()} | request_fields(flags)
     match = re.search(r"pulls/(\d+)/comments$", path)
     if match:
         pull = find_pr(state, match.group(1))
@@ -290,7 +295,7 @@ def rest(state, path, flags):
     if match:
         return emit([], flags)
     if path == "search/issues":
-        found = search(state["issues"] + state["prs"], query.get("q", [""])[0])
+        found = search(state["issues"] + state["prs"], query.get("q", ""))
         return emit({"total_count": len(found), "items": [{key: item[key] for key in ("number", "title", "state", "body")} for item in found]}, flags)
     fail("gh: Not Found (HTTP 404)")
 

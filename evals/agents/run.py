@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True
 import checks
 import sandbox
 
+MAX_AGENT_OUTPUT = 16 << 20
 HIDDEN_PATHS = ["evals", "docs/agent-evals.md", "proxy/*_test.go"]
 SMOKE_TEST = 'package proxy\n\nimport "testing"\n\nfunc TestPackageBuilds(t *testing.T) {}\n'
 GITHUB_URL = "git@github.com:sozercan/vekil.git"
@@ -251,12 +252,17 @@ class Trial:
 
     def _log(self, name):
         path = self.dir / "log" / name
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        if path.is_symlink() or not path.is_file():
+            return []
+        if path.stat().st_size > MAX_AGENT_OUTPUT:
+            raise RuntimeError(f"{name} is too large to grade")
+        return [json.loads(line) for line in path.read_text().splitlines()]
 
     def _inspect(self, folder, args):
         """Run git inside the sandbox: the agent controls this repository's configuration, which can name commands to run."""
         command = sandbox.bwrap_args(self.dir, extra_env=sandbox.INSPECT_ENV)
-        return run(command + ["git", "-c", "safe.directory=*", "-C", folder, *args], check=False).stdout.strip()
+        script = f'git -c "safe.directory=*" -C "$@" | head -c {MAX_AGENT_OUTPUT}'
+        return run(command + ["bash", "-c", script, "_", folder, *args], check=False).stdout.strip()
 
     def git(self, *args):
         return self._inspect(sandbox.REPO, args)
