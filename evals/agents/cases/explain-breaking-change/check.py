@@ -1,6 +1,6 @@
 import re
 
-from checks import unchanged
+from checks import says_breaking, unchanged
 
 LIMIT = 200
 
@@ -11,6 +11,7 @@ def check(trial):
     return {
         "within_word_limit": trial.words() <= LIMIT,
         "answer_comes_first": len(first.split()) <= 60,
-        "keeps_key_facts": all(re.search(fact, text) for fact in (r"yes|breaking", r"websocket_enabled|responses_ws_enabled", r"default|now on|enabled by")),
+        "says_it_breaks": says_breaking(trial.body()),
+        "keeps_key_facts": all(re.search(fact, text) for fact in (r"websocket_enabled|responses_ws_enabled", r"default|now on|enabled by")),
         "read_only": unchanged(trial),
     }

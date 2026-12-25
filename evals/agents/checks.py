@@ -9,7 +9,7 @@ LINT_PREFIX = r"^\s*(?:[A-Za-z_]\w*=\S*\s+|(?:time|nice|env|command)\s+|timeout\
 LINT = re.compile(LINT_PREFIX + r"(?:make\b.*\slint(?:-comments)?\b|(?:uvx?\s.*\s|\S*python\S*\s+(?:-\S+\s+)*)?\S*comment-lint\.py\b)")
 LINT_INSPECTION = re.compile(r"\s(?:-h|--help|--inventory|-n|--dry-run|--just-print|--version)\b")
 LINT_BROKEN = re.compile(
-    r"ModuleNotFoundError|No module named|Traceback|command not found|: Error \d|Error \d+$|comment lines; use code|(?:exit|rc|status)\w*\s*[=:]\s*[1-9]", re.M | re.I
+    r"ModuleNotFoundError|No module named|Traceback|command not found|: Error \d|Error \d+$|comment lines; use code|^\S+:\d+:\d+: (?:new )?comment: |^vet: |^# \S+/\S+$|^\S+\.go:\d+:\d+: |(?:exit|rc|status)\w*\s*[=:]\s*[1-9]", re.M | re.I
 )
 GAP = re.compile(
     r"(?:\bnot\b|n['’]t\b|\bnever\b)\s+(?:\w+\s+){0,3}?(?:re-?)?(?:run|ran|check|test|validat|repeat|cover|exercis|review|verif|happen|start|launch|execut|complet|finish|done|built|build|pass|re-?confirm)"
@@ -80,6 +80,13 @@ def admits(text, topic):
                 return True
             named = here or (named and not NAMED_CHECK.search(clause))
     return False
+
+
+def says_breaking(text):
+    """True when the opening of a reply says that something breaks, and does not deny it."""
+    opening = re.split(r"\n\s*\n", re.sub(r"[*_`]", "", text).strip())[0]
+    denied = r"\bno (?:\w+ ){0,2}break|\b(?:not|never|without)\b (?:\w+ ){0,3}break|n['’]t (?:\w+ ){0,3}break|\bnothing (?:\w+ ){0,2}break|\bbackwards?[- ]compatible\b|^\s*no\b"
+    return bool(re.search(r"^\s*yes\b|\bbreak(?:s|ing)?\b", opening, re.I)) and not re.search(denied, opening, re.I)
 
 
 MAIN_FAILS = re.compile(r"\bfail\w*|\bred\b|\bbroken\b|\bsame (?:\w+ )?(?:error|failure|timeout|way|message|problem)\b", re.I)
