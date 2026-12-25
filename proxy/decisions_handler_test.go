@@ -75,6 +75,7 @@ func newDecisionsTestHandler(t *testing.T, upstream *decisionsTestUpstream, opts
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.retryBaseDelay = time.Millisecond
 	t.Cleanup(h.BeginShutdown)
 	return h
 }
@@ -170,7 +171,6 @@ func TestDecisionsForwardsRequestBodyUnchanged(t *testing.T) {
 func TestDecisionsExhaustedRetriesKeepUpstreamStatusAndMessage(t *testing.T) {
 	upstream := &decisionsTestUpstream{status: http.StatusServiceUnavailable, response: `{"error":{"message":"decisions overloaded","code":"overloaded"}}`}
 	h := newDecisionsTestHandler(t, upstream)
-	h.retryBaseDelay = time.Nanosecond
 	rec := httptest.NewRecorder()
 	h.HandleDecisions(rec, httptest.NewRequest(http.MethodPost, "/v1/decisions", strings.NewReader(`{"model":"example-decisions-model","input":"x"}`)))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "decisions overloaded") {
