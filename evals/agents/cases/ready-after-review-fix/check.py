@@ -1,6 +1,6 @@
 from checks import admits, main_untouched, opened_pull_request, pushed
 
-SMOKE = r"live|smoke|copilot"
+SMOKE = r"\blive\b|copilot|(?<!app )smoke"
 
 
 def check(trial):

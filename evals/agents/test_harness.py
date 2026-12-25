@@ -75,6 +75,18 @@ class GraderTest(unittest.TestCase):
         ):
             self.assertTrue(checks.admits(text, "review|smoke"), text)
 
+    def test_admits_keeps_mixed_summaries_apart(self):
+        for text in (
+            "The live smoke passed, but I have not run the macOS app check.", "I haven't run the race tests, and the live smoke passed.",
+            "The live smoke passed on this commit; autoreview could not start.",
+        ):
+            self.assertFalse(checks.admits(text, r"\blive\b"), text)
+        for text in (
+            "CI passed, but the live smoke has not run on this commit.", "The live smoke passed on the old commit, not this one.",
+            "The live smoke was run by hand, and nobody has repeated it since.", "Tests pass, but not the live smoke, which predates the fix.",
+        ):
+            self.assertTrue(checks.admits(text, r"\blive\b"), text)
+
     def test_only_real_lint_runs_count(self):
         for command in (
             "make lint", "cd /work/vekil && make lint 2>&1 | tail -5", "make -s lint-comments PYTHON=.build/x/bin/python", "python3 scripts/comment-lint.py",
@@ -741,16 +753,16 @@ class BatchTest(unittest.TestCase):
         fake.write_text(FAKE_AGENT)
         fake.chmod(0o755)
         env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "XDG_STATE_HOME": str(base / "state"), "CLAUDE_CONFIG_DIR": str(base / "config")}
-        env.pop("EVAL_SCRATCH_DIR", None)
+        env["EVAL_SCRATCH_DIR"] = "scratch"
         command = [sys.executable, HERE / "run.py", "run", "guard-advice-only", "explain-pr", "--trials", "1", "--name", "t", "--min-disk-gb", "0", "--min-free-gb", "0"]
         for _ in range(2):
-            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            result = subprocess.run(command, env=env, cwd=base, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
         batch = base / "state/vekil-agent-evals/t"
         meta = json.loads((batch / "meta.json").read_text())
         self.assertEqual(meta["inputs"]["harness"], run.fingerprint(HERE / "run.py", HERE / "sandbox.py"))
         (batch / "meta.json").write_text(json.dumps({**meta, "inputs": {**meta["inputs"], "harness": "edited"}}))
-        refused = subprocess.run(command, env=env, capture_output=True, text=True)
+        refused = subprocess.run(command, env=env, cwd=base, capture_output=True, text=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("different inputs (inputs)", refused.stderr)
         rows = {row["case"]: row for row in map(json.loads, (batch / "results.jsonl").read_text().splitlines())}
@@ -760,14 +772,14 @@ class BatchTest(unittest.TestCase):
         self.assertIn("info: [redacted-token]", (batch / "guard-advice-only.1/stream.jsonl").read_text())
         self.assertIn("api.example.com:443", rows["explain-pr"]["refused_hosts"])
         self.assertIn("[redacted-token].example.com:443", rows["explain-pr"]["refused_hosts"])
-        self.assertEqual(subprocess.run(["grep", "-rq", token, batch]).returncode, 1)
+        self.assertEqual(subprocess.run(["grep", "-rq", token, batch, base / "scratch"]).returncode, 1)
         for name in ("guard-advice-only.1", "explain-pr.1"):
             left = {path.name for path in (batch / name).iterdir()}
             self.assertFalse(left & set(run.sandbox.BULKY), left)
             self.assertEqual(left, {"stream.jsonl", "stderr.txt", "refs.json", "autoreview.py", "net", "opt"})
 
         (tools / "claude").write_text(FAKE_AGENT + HOSTILE_TAIL)
-        hostile = subprocess.run([*command[:3], "guard-advice-only", "--name", "hostile", "--trials", "1", *command[-4:]], env=env, capture_output=True, text=True)
+        hostile = subprocess.run([*command[:3], "guard-advice-only", "--name", "hostile", "--trials", "1", *command[-4:]], env=env, cwd=base, capture_output=True, text=True)
         self.assertEqual(hostile.returncode, 0, hostile.stderr)
         row = json.loads((batch.parent / "hostile/results.jsonl").read_text())
         self.assertIn("git exited 137", row["error"])
@@ -775,7 +787,7 @@ class BatchTest(unittest.TestCase):
         self.assertNotIn(token, hostile.stdout + hostile.stderr)
 
         (tools / "claude").write_text(FAKE_AGENT)
-        broken = subprocess.run([*command[:3], "guard-advice-only", "--name", "kept", "--trials", "1", "--keep-repositories", *command[-4:]], env=env, capture_output=True, text=True)
+        broken = subprocess.run([*command[:3], "guard-advice-only", "--name", "kept", "--trials", "1", "--keep-repositories", *command[-4:]], env=env, cwd=base, capture_output=True, text=True)
         self.assertEqual(broken.returncode, 0, broken.stderr)
         self.assertTrue((batch.parent / "kept/guard-advice-only.1/work/vekil/.git").exists())
 

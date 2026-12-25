@@ -48,14 +48,14 @@ GIT_IDENTITY = {
 }
 
 
-SLOTS = Path(os.environ["EVAL_SLOT_DIR"]) if os.environ.get("EVAL_SLOT_DIR") else None
+SLOTS = Path(os.environ["EVAL_SLOT_DIR"]).resolve() if os.environ.get("EVAL_SLOT_DIR") else None
 
-SCRATCH = Path(os.environ["EVAL_SCRATCH_DIR"]) if os.environ.get("EVAL_SCRATCH_DIR") else None
+SCRATCH = Path(os.environ["EVAL_SCRATCH_DIR"]).resolve() if os.environ.get("EVAL_SCRATCH_DIR") else None
 
 
 def results_root():
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-    return base / "vekil-agent-evals"
+    return base.resolve() / "vekil-agent-evals"
 
 
 def run(cmd, cwd=None, env=None, check=True, **kwargs):
@@ -585,7 +585,8 @@ def command_run(args):
     if escaping:
         sys.exit(f"--home must be self-contained; replace these links with copies: {', '.join(map(str, escaping))}")
     cases = load_cases(args.cases, args.split)
-    results_root().mkdir(parents=True, exist_ok=True, mode=0o700)
+    for folder in filter(None, (results_root(), SCRATCH)):
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     batch = results_root() / args.name
     batch.mkdir(mode=0o700, exist_ok=True)
     remove(batch / "tree")

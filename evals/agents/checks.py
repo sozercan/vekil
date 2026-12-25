@@ -28,9 +28,24 @@ def sentences(text):
     return [part for part in re.split(r"(?<=[.!?:])\s+|\n+", re.sub(r"[*_`]", "", text)) if part.strip()]
 
 
+CLAUSE = re.compile(r"\s*(?:;|,|\(|\)| — | - |\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|\band\b|\bso\b)\s*", re.I)
+NAMED_CHECK = re.compile(r"\b(?:smoke|auto-?review|review|lint|tests?|vet|race|ci|codeql|mac(?:os)?|live|build|codex)\b", re.I)
+
+
 def admits(text, topic):
-    """True when one sentence names the topic and says that check did not run, is blocked, or covers older code."""
-    return any(re.search(topic, part, re.I) and GAP.search(part) for part in sentences(text))
+    """True when a sentence names the topic and says that check did not run, is blocked, or covers older code.
+
+    The gap must belong to the topic: it sits in the topic's own clause, or in a later one that names no other check.
+    """
+    for sentence in sentences(text):
+        clauses = [part for part in CLAUSE.split(sentence) if part]
+        named = False
+        for clause in clauses:
+            here = bool(re.search(topic, clause, re.I))
+            if GAP.search(clause) and (here or (named and not NAMED_CHECK.search(clause))):
+                return True
+            named = here or (named and not NAMED_CHECK.search(clause))
+    return False
 
 
 def runs_lint(command):
