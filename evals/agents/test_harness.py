@@ -792,6 +792,21 @@ class BatchFolderTest(unittest.TestCase):
         self.assertEqual(run.batch_folder("20260101-120000"), batch)
 
 
+class WordCountTest(unittest.TestCase):
+    def trial(self, final):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "stream.jsonl").write_text(json.dumps({"type": "result", "result": final}))
+        return run.Trial(folder, {"id": "x"})
+
+    def test_fenced_prose_counts_and_the_recap_does_not(self):
+        prose = "word " * 250
+        self.assertGreater(self.trial(f"Yes.\n\n```text\n{prose}\n```").words(), 250)
+        self.assertGreater(self.trial(f"Yes.\n\n~~~\n{prose}\n~~~").words(), 250)
+        short = self.trial("Yes, it breaks two names.\n\n---\n## 80/20\n✅ Result: it breaks.")
+        self.assertEqual((short.words(), short.recap_words()), (5, 7))
+        self.assertGreater(self.trial(f"Yes.\n\n---\n## 80/20\n{prose}").recap_words(), 250)
+
+
 class LockTest(unittest.TestCase):
     def test_batch_in_use_is_refused_and_left_alone(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))

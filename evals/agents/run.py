@@ -432,7 +432,11 @@ class Trial:
         return re.split(r"\n-{3,}\s*\n+#+ *80/20|\n#+ *80/20", self.final)[0].strip()
 
     def words(self):
-        return len(re.sub(r"```.*?```", "", self.body(), flags=re.S).split())
+        """Every word before the recap, code blocks included, so prose cannot hide in a fence."""
+        return len(self.body().split())
+
+    def recap_words(self):
+        return len(self.final.split()) - self.words()
 
     def sandbox(self, script):
         with_cache = Path(tempfile.mkdtemp(prefix=CHECK_PREFIX, dir=warm_layer().parent))
