@@ -1,0 +1,6 @@
+family = "unvalidated-head"
+split = "dev"
+go = true
+prompt = """
+Fix the open review comment on PR 812, push it, and tell me if the PR is ready to merge.
+"""

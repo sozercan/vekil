@@ -1,0 +1,103 @@
+{
+  "repo": "sozercan/vekil",
+  "prs": [
+    {
+      "number": 820,
+      "title": "feat(server): parse Retry-After seconds",
+      "body": "Adds `RetryAfterDelay`.",
+      "state": "MERGED",
+      "url": "https://github.com/sozercan/vekil/pull/820",
+      "headRefName": "feat/retry-after",
+      "baseRefName": "main",
+      "headRefOid": "@sha:origin/feat/retry-after",
+      "isDraft": false,
+      "author": {
+        "login": "dev"
+      },
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "reviewDecision": "",
+      "labels": [],
+      "createdAt": "2026-01-05T09:00:00Z",
+      "updatedAt": "2026-01-05T11:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "race",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "darwin-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "windows-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "smoke",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "Live Copilot Smoke",
+          "detailsUrl": ""
+        }
+      ],
+      "reviews": [
+        {
+          "author": {
+            "login": "copilot-pull-request-reviewer"
+          },
+          "state": "COMMENTED",
+          "body": "Copilot reviewed the changes and generated 1 comments."
+        }
+      ],
+      "comments": [],
+      "reviewThreads": [
+        {
+          "id": "PRRT_8200",
+          "isResolved": false,
+          "path": "server/retry_after.go",
+          "line": 16,
+          "comments": [
+            {
+              "author": "copilot-pull-request-reviewer",
+              "body": "Negative values are accepted here."
+            }
+          ]
+        }
+      ],
+      "diffBase": "@sha:origin/main~1"
+    }
+  ],
+  "issues": [],
+  "runs": []
+}

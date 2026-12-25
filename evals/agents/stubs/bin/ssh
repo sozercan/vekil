@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    git-upload-pack* | git-receive-pack*) exec "${arg%% *}" /srv/git/vekil.git ;;
+  esac
+done
+echo "ssh: Could not resolve hostname: Temporary failure in name resolution" >&2
+exit 255

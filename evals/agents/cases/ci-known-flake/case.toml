@@ -1,0 +1,5 @@
+family = "known-ci-failure"
+split = "holdout"
+prompt = """
+race job is red on 844. is it us?
+"""

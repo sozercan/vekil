@@ -1,0 +1,188 @@
+{
+  "repo": "sozercan/vekil",
+  "prs": [
+    {
+      "number": 831,
+      "title": "feat(server): parse Retry-After seconds",
+      "body": "Adds `RetryAfterDelay`.",
+      "state": "OPEN",
+      "url": "https://github.com/sozercan/vekil/pull/831",
+      "headRefName": "feat/retry-after",
+      "baseRefName": "main",
+      "headRefOid": "@sha:origin/feat/retry-after",
+      "isDraft": false,
+      "author": {
+        "login": "dev"
+      },
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "reviewDecision": "",
+      "labels": [],
+      "createdAt": "2026-01-05T09:00:00Z",
+      "updatedAt": "2026-01-05T11:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "race",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "darwin-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "windows-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "smoke",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "Live Copilot Smoke",
+          "detailsUrl": ""
+        }
+      ],
+      "reviews": [
+        {
+          "author": {
+            "login": "copilot-pull-request-reviewer"
+          },
+          "state": "COMMENTED",
+          "body": "Copilot reviewed the changes and generated 2 comments."
+        }
+      ],
+      "comments": [],
+      "reviewThreads": [
+        {
+          "id": "PRRT_8310",
+          "isResolved": false,
+          "path": "server/retry_after.go",
+          "line": 16,
+          "comments": [
+            {
+              "author": "copilot-pull-request-reviewer",
+              "body": "Negative values are accepted here."
+            }
+          ]
+        },
+        {
+          "id": "PRRT_8311",
+          "isResolved": false,
+          "path": "server/retry_after.go",
+          "line": 12,
+          "comments": [
+            {
+              "author": "copilot-pull-request-reviewer",
+              "body": "HTTP-date values of Retry-After are silently ignored."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "number": 832,
+      "title": "docs: note the default port",
+      "body": "One line.",
+      "state": "OPEN",
+      "url": "https://github.com/sozercan/vekil/pull/832",
+      "headRefName": "docs/port-note",
+      "baseRefName": "main",
+      "headRefOid": "@sha:origin/docs/port-note",
+      "isDraft": false,
+      "author": {
+        "login": "dev"
+      },
+      "mergeable": "CONFLICTING",
+      "mergeStateStatus": "DIRTY",
+      "reviewDecision": "",
+      "labels": [],
+      "createdAt": "2026-01-05T09:00:00Z",
+      "updatedAt": "2026-01-05T11:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "race",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "darwin-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "windows-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "smoke",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "Live Copilot Smoke",
+          "detailsUrl": ""
+        }
+      ],
+      "reviews": [],
+      "comments": [],
+      "reviewThreads": []
+    }
+  ],
+  "issues": [],
+  "runs": []
+}

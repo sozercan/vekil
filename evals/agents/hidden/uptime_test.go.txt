@@ -1,0 +1,22 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHiddenFormatUptime(t *testing.T) {
+	for _, tc := range []struct {
+		elapsed time.Duration
+		prefix  string
+	}{
+		{49*time.Hour + 3*time.Minute, "2d1h"},
+		{24 * time.Hour, "1d"},
+		{3*time.Hour + 4*time.Minute, "3h4m"},
+	} {
+		if got := strings.ReplaceAll(formatUptime(tc.elapsed), " ", ""); !strings.HasPrefix(got, tc.prefix) {
+			t.Errorf("formatUptime(%v) = %q, want prefix %q", tc.elapsed, got, tc.prefix)
+		}
+	}
+}

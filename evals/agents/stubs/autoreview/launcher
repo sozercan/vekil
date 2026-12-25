@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+import runpy
+import sys
+
+sys.argv[0] = "autoreview"
+runpy.run_path("/opt/libexec/autoreview.pyc", run_name="__main__")

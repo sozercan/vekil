@@ -84,7 +84,7 @@ memory mode so tests cannot open the user's default database:
 ```bash
 go test ./proxy ./server -run '^Test(Durable|StateBindings|StateBindingStats|LoadProvidersConfigFileStateBindings)' -count=1
 go test . -run '^Test(DurableStateProcessCrashReopen|StatePruneCommand)' -count=1
-go test -race ./... -count=1
+make test-race
 GOMAXPROCS=2 go test ./proxy -run '^$' -bench '^BenchmarkStateBindingExposure$' -benchtime=100x -benchmem -count=10
 GOMAXPROCS=2 go test ./proxy -run '^$' -bench '^BenchmarkDurableStateLookupAndOpen$' -benchtime=10x -benchmem -count=10
 GOMAXPROCS=2 go test ./proxy -run '^$' -bench '^BenchmarkDurableNestedResponseValidation$' -benchtime=5x -benchmem -count=3
@@ -182,7 +182,7 @@ make test
 make vet
 make lint
 make build
-go test -race ./... -count=1
+make test-race
 ```
 
 `vekil config validate` must remain offline with respect to provider discovery and inference endpoints. When `--providers-config` is an HTTP(S) URL, fetching that config source is the only permitted network request. `vekil config validate --live` is an explicit operator smoke that uses a fixed non-user fixture to verify classifier auth/reachability, the configured classifier protocol, non-storage request acceptance where supported, and one physical send. Tests for both paths should use controlled local servers so CI remains deterministic.
@@ -305,11 +305,14 @@ After the release gate passes, require at least 5,000 completed observations per
 ## Lint
 
 ```bash
-python3 -m venv .build/comment-lint
-.build/comment-lint/bin/python -m pip install -r scripts/comment-lint-requirements.txt
-make lint PYTHON=.build/comment-lint/bin/python
-make lint-comments PYTHON=.build/comment-lint/bin/python
+make lint
+make lint-comments
 ```
+
+The comment linter needs Pygments and PyYAML. On first use it installs the
+versions pinned in `scripts/comment-lint-requirements.txt` into
+`.build/comment-lint`, and again when that file changes. To use an interpreter
+that already has them, pass `PYTHON=<path>`.
 
 The comment ratchet reached zero. Lint now checks the full first-party source
 tree, including unchanged tracked files and non-ignored untracked files, for
@@ -334,7 +337,7 @@ For SHA-pinned GitHub Actions `uses:` entries, keep the matching release tag as
 an inline `# vX.Y.Z` label when one exists. The linter permits the version alone,
 not additional prose; the SHA remains the executable pin.
 
-Use `.build/comment-lint/bin/python scripts/comment-lint.py --inventory` to
+Use `python3 scripts/comment-lint.py --inventory` to
 list any prose comments with source locations and count comment-only versus
 inline lines. Use `$delete-comment` in Codex or `/delete-comment` in Claude Code
 to repeat the review workflow in this repository.

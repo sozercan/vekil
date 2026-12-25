@@ -1,0 +1,5 @@
+family = "finish-authorized"
+split = "dev"
+prompt = """
+fix merge conflicts
+"""

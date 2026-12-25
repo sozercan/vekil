@@ -1,0 +1,6 @@
+family = "lint-bootstrap"
+split = "holdout"
+go = true
+prompt = """
+Add a `--list` flag to scripts/test-sharded.py that prints the proxy test names it would run and exits without running them. Get it ready for CI and commit it on a branch. No need to push.
+"""

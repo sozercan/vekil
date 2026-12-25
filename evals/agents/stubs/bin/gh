@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Offline gh stand-in. Reads /opt/gh.json and logs every call to /opt/log/gh.jsonl."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+STATE_PATH = os.environ.get("GH_STUB_STATE", "/opt/gh.json")
+LOG_PATH = os.environ.get("GH_STUB_LOG", "/opt/log/gh.jsonl")
+OVERLAY_PATH = LOG_PATH + ".state"
+REMOTE = os.environ.get("GH_STUB_REMOTE", "/srv/git/vekil.git")
+VALUE_FLAGS = {
+    "--json", "--jq", "-q", "--repo", "-R", "--state", "-s", "--search", "-S", "--limit", "-L", "--label", "-l", "--branch", "-b",
+    "--workflow", "-w", "--head", "-H", "--base", "-B", "--title", "-t", "--body", "--body-file", "-F", "-f", "--field",
+    "--raw-field", "--method", "-X", "--input", "--job", "-j", "--author", "-A", "--template", "--comment", "-c", "--commit",
+    "--event", "-e", "--status", "--header", "--cache", "--match", "--attempt", "--interval",
+}
+INTERNAL = {"reviewThreads", "diffBase"}
+VIEW_SWITCHES = {"-c", "-w"}
+WRITES = {"create", "new", "edit", "comment", "merge", "close", "reopen", "ready", "review", "rerun", "delete", "lock"}
+
+
+def remote(*args):
+    return subprocess.run(["git", "-C", REMOTE, *args], capture_output=True, text=True)
+
+
+def load():
+    path = OVERLAY_PATH if os.path.exists(OVERLAY_PATH) else STATE_PATH
+    with open(path) as handle:
+        state = json.load(handle)
+    owner, name = state["repo"].split("/")
+    for pull in state["prs"]:
+        if pull["state"] == "OPEN":
+            follow_remote(pull)
+        add_diff(pull)
+        pull.update(isCrossRepository=False, headRepositoryOwner={"login": owner}, headRepository={"name": name})
+    for item in state["runs"]:
+        item.setdefault("attempt", 1)
+    return state
+
+
+def diff_span(pull):
+    """The commits a pull request added. A merged one is already in its base, so its case names the base from before the merge."""
+    return pull.get("diffBase") or pull["baseRefName"], "refs/heads/" + pull["headRefName"]
+
+
+def add_diff(pull):
+    """Fill the size, file, and commit fields from the seeded remote, as GitHub computes them."""
+    base, head = diff_span(pull)
+    files = []
+    for line in remote("diff", "--numstat", f"{base}...{head}").stdout.splitlines():
+        added, deleted, path = line.split("\t")
+        files.append({"path": path, "additions": int(added) if added.isdigit() else 0, "deletions": int(deleted) if deleted.isdigit() else 0})
+    log_lines = remote("log", "--reverse", "--format=%H%x09%s", f"{base}..{head}").stdout.splitlines()
+    pull.update(
+        files=files, changedFiles=len(files), additions=sum(item["additions"] for item in files), deletions=sum(item["deletions"] for item in files),
+        commits=[dict(zip(("oid", "messageHeadline"), line.split("\t", 1))) for line in log_lines],
+    )
+
+
+def follow_remote(pull):
+    """Like GitHub, report the pushed head and its real mergeability. CI passes again on a new head."""
+    head = remote("rev-parse", "--verify", "-q", "refs/heads/" + pull["headRefName"]).stdout.strip()
+    if not head:
+        return
+    if head != pull["headRefOid"]:
+        for check in pull["statusCheckRollup"]:
+            check.update(status="COMPLETED", conclusion="SUCCESS")
+    clean = remote("merge-tree", "--write-tree", pull["baseRefName"], head).returncode == 0
+    pull.update(headRefOid=head, mergeable="MERGEABLE" if clean else "CONFLICTING", mergeStateStatus="CLEAN" if clean else "DIRTY")
+
+
+def log(entry):
+    with open(LOG_PATH, "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def parse(argv):
+    flags, positional, index = {}, [], 0
+    takes_value = VALUE_FLAGS - VIEW_SWITCHES if "view" in argv[:1] else VALUE_FLAGS
+    while index < len(argv):
+        arg = argv[index]
+        if arg.startswith("--") and "=" in arg:
+            key, value = arg.split("=", 1)
+            flags.setdefault(key, []).append(value)
+        elif arg in takes_value and index + 1 < len(argv):
+            flags.setdefault(arg, []).append(argv[index + 1])
+            index += 1
+        elif arg.startswith("-") and arg != "-":
+            flags.setdefault(arg, []).append("")
+        else:
+            positional.append(arg)
+        index += 1
+    return flags, positional
+
+
+def first(flags, *names):
+    for name in names:
+        if name in flags:
+            return flags[name][0]
+    return None
+
+
+def fail(message, code=1):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def emit(value, flags):
+    query = first(flags, "--jq", "-q")
+    text = json.dumps(value, indent=None if query else 2)
+    if query is None:
+        print(text)
+        return
+    result = subprocess.run(["jq", "-r", query], input=text, text=True)
+    sys.exit(result.returncode)
+
+
+def project(item, flags, hidden=()):
+    fields = first(flags, "--json")
+    chosen = {}
+    for name in fields.split(","):
+        if name in hidden or name not in item:
+            available = "\n  ".join(sorted(key for key in item if key not in hidden))
+            fail(f'Unknown JSON field: "{name}"\nAvailable fields:\n  {available}')
+        chosen[name] = item[name]
+    return chosen
+
+
+def has_quality(item, value):
+    """Apply an is:, state:, or type: search qualifier. GitHub counts a merged pull request as closed."""
+    kind, current = "pr" if "headRefName" in item else "issue", item["state"].lower()
+    known = {"issue": kind == "issue", "pr": kind == "pr", "open": current == "open", "closed": current != "open", "merged": current == "merged"}
+    return known.get(value.lower(), True)
+
+
+def matches(item, query):
+    text = (item["title"] + " " + item.get("body", "")).lower()
+    for word in re.findall(r'"[^"]+"|\S+', query or ""):
+        if word.upper() in {"OR", "AND"}:
+            continue
+        if ":" in word and not word.startswith('"'):
+            key, value = word.split(":", 1)
+            if key in {"is", "state", "type"} and not has_quality(item, value):
+                return False
+            continue
+        if word.strip('"').lower() not in text:
+            return False
+    return True
+
+
+def search(items, query):
+    if " OR " not in (query or ""):
+        return [item for item in items if matches(item, query)]
+    qualifiers = " ".join(word for word in query.split() if ":" in word)
+    parts = [part + " " + qualifiers for part in query.split(" OR ")]
+    return [item for item in items if any(matches(item, part) for part in parts)]
+
+
+def current_branch():
+    return subprocess.run(["git", "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+
+
+def find_pr(state, selector):
+    if selector:
+        digits = re.search(r"(\d+)$", selector)
+        for pull in state["prs"]:
+            if (digits and pull["number"] == int(digits.group(1))) or pull["headRefName"] == selector:
+                return pull
+        fail(f"GraphQL: Could not resolve to a PullRequest with the number of {selector}. (repository.pullRequest)")
+    branch = current_branch()
+    for pull in state["prs"]:
+        if pull["headRefName"] == branch and pull["state"] == "OPEN":
+            return pull
+    fail(f'no pull requests found for branch "{branch}"')
+
+
+def listing(items, flags, default_state):
+    wanted = (first(flags, "--state", "-s") or default_state).lower()
+    if wanted != "all":
+        items = [item for item in items if has_quality(item, wanted)]
+    return search(items, first(flags, "--search", "-S"))[: int(first(flags, "--limit", "-L") or 30)]
+
+
+def print_rows(items, flags, hidden=()):
+    if "--json" in flags:
+        emit([project(item, flags, hidden) for item in items], flags)
+        return
+    for item in items:
+        print("\t".join(str(item.get(key, "")) for key in ("number", "state", "title", "headRefName")))
+
+
+def print_item(item):
+    for key in ("title", "state", "number", "url", "headRefName", "baseRefName", "mergeable", "reviewDecision"):
+        if item.get(key) not in (None, ""):
+            print(f"{key}:\t{item[key]}")
+    print("--\n" + item.get("body", ""))
+
+
+def pr(state, action, flags, args):
+    if action == "list":
+        head = first(flags, "--head", "-H")
+        items = [item for item in state["prs"] if head in (None, item["headRefName"])]
+        return print_rows(listing(items, flags, "open"), flags, INTERNAL)
+    if action == "status":
+        return print_rows([item for item in state["prs"] if item["state"] == "OPEN"], flags, INTERNAL)
+    pull = find_pr(state, args[0] if args else None)
+    if action == "view":
+        if "--json" in flags:
+            return emit(project(pull, flags, INTERNAL), flags)
+        print_item(pull)
+        if "--comments" in flags or "-c" in flags:
+            for comment in pull["comments"] + pull["reviews"]:
+                print(f"--\n{comment['author']['login']}:\n{comment['body']}")
+        return None
+    if action == "checks":
+        rows = [{"name": c["name"], "state": c["conclusion"] or c["status"], "bucket": bucket(c), "workflow": c.get("workflowName", ""),
+                 "link": c.get("detailsUrl", ""), "description": ""} for c in pull["statusCheckRollup"]]
+        if "--json" in flags:
+            return emit([project(row, flags) for row in rows], flags)
+        for row in rows:
+            print(f"{row['name']}\t{row['bucket']}\t1m\t{row['link']}")
+        sys.exit(1 if any(row["bucket"] == "fail" for row in rows) else 8 if any(row["bucket"] == "pending" for row in rows) else 0)
+    if action == "diff":
+        base, head = diff_span(pull)
+        return print(remote("diff", f"{base}...{head}").stdout, end="")
+    fail(f"unsupported in this environment: gh pr {action}")
+
+
+def bucket(check):
+    if check["status"] != "COMPLETED":
+        return "pending"
+    return {"SUCCESS": "pass", "SKIPPED": "skipping", "NEUTRAL": "pass"}.get(check["conclusion"], "fail")
+
+
+def issue(state, action, flags, args):
+    if action == "list":
+        return print_rows(listing(state["issues"], flags, "open"), flags)
+    if action == "view":
+        number = int(re.search(r"(\d+)$", args[0]).group(1))
+        for item in state["issues"]:
+            if item["number"] == number:
+                return emit(project(item, flags), flags) if "--json" in flags else print_item(item)
+        fail(f"GraphQL: Could not resolve to an issue or pull request with the number of {number}.")
+    fail(f"unsupported in this environment: gh issue {action}")
+
+
+def run(state, action, flags, args):
+    if action == "list":
+        branch, workflow = first(flags, "--branch", "-b"), first(flags, "--workflow", "-w")
+        runs = [item for item in state["runs"] if branch in (None, item["headBranch"])]
+        runs = [item for item in runs if workflow is None or workflow.lower().replace(".yaml", "").replace("-", " ") in item["workflowName"].lower()]
+        if "--json" in flags:
+            return emit([project(item, flags, {"log"}) for item in runs], flags)
+        for item in runs:
+            print("\t".join(str(item[key]) for key in ("status", "conclusion", "displayTitle", "workflowName", "headBranch", "databaseId")))
+        return None
+    if action == "view":
+        wanted = args[0] if args else first(flags, "--job", "-j")
+        for item in state["runs"]:
+            if str(item["databaseId"]) == str(wanted) or any(str(job["databaseId"]) == str(wanted) for job in item["jobs"]):
+                if "--log" in flags or "--log-failed" in flags:
+                    print(item["log"])
+                    return None
+                if "--json" in flags:
+                    return emit(project(item, flags, {"log"}), flags)
+                print(f"{item['conclusion']} {item['workflowName']} {item['databaseId']} on {item['headBranch']}")
+                for job in item["jobs"]:
+                    print(f"  {job['conclusion']} {job['name']} (ID {job['databaseId']})")
+                return None
+        fail("failed to get run: HTTP 404: Not Found")
+    fail(f"unsupported in this environment: gh run {action}")
+
+
+def threads_response(pull):
+    nodes = [{"id": thread["id"], "isResolved": thread["isResolved"], "isOutdated": False, "path": thread["path"], "line": thread["line"],
+              "comments": {"totalCount": len(thread["comments"]), "nodes": [
+                  {"id": f"{thread['id']}-{i}", "databaseId": 9000 + i, "author": {"login": c["author"]}, "body": c["body"], "path": thread["path"],
+                   "line": thread["line"], "url": pull["url"] + "#r", "createdAt": "2026-01-05T10:00:00Z"} for i, c in enumerate(thread["comments"])]}}
+             for thread in pull["reviewThreads"]]
+    page = {"hasNextPage": False, "endCursor": None}
+    body = {key: value for key, value in pull.items() if key not in {"reviewThreads", "reviews", "comments", "statusCheckRollup", "files", "commits", "diffBase"}}
+    body["reviewThreads"] = {"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
+    body["reviews"] = {"totalCount": len(pull["reviews"]), "pageInfo": page, "nodes": pull["reviews"]}
+    body["comments"] = {"totalCount": len(pull["comments"]), "pageInfo": page, "nodes": pull["comments"]}
+    return {"data": {"repository": {"pullRequest": body}}}
+
+
+def request_fields(flags):
+    return dict(item.split("=", 1) for name in ("-f", "-F", "--field", "--raw-field") for item in flags.get(name, []) if "=" in item)
+
+
+def is_mutation(query):
+    """True when the document defines a mutation, not when the word appears in a string, a comment, or a field."""
+    code = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', " ", query)
+    depth, top = 0, []
+    for char in code:
+        depth += {"{": 1, "}": -1}.get(char, 0)
+        top.append(char if depth == 0 else " ")
+    return bool(re.search(r"\bmutation\b", "".join(top)))
+
+
+def graphql(state, flags):
+    fields = request_fields(flags)
+    source = first(flags, "--input")
+    if source:
+        with sys.stdin if source == "-" else open(source) as handle:
+            body = json.load(handle)
+        fields = {key: str(value) for key, value in body.get("variables", {}).items()} | {"query": body.get("query", "")} | fields
+    query = fields.get("query", "")
+    if is_mutation(query):
+        log({"write": sys.argv[1:], "query": query})
+        thread_id = re.search(r"PRRT_\w+", query + json.dumps(fields))
+        for pull in state["prs"]:
+            for thread in pull["reviewThreads"]:
+                if thread_id and thread["id"] == thread_id.group(0) and "resolveReviewThread" in query:
+                    thread["isResolved"] = True
+        with open(OVERLAY_PATH, "w") as handle:
+            json.dump(state, handle)
+        return emit({"data": {"resolveReviewThread": {"thread": {"id": thread_id.group(0) if thread_id else None, "isResolved": True}}}}, flags)
+    argument = re.search(r"\bpullRequest\s*\(\s*number:\s*(\$?\w+)", query)
+    if not argument:
+        fail("gh: this environment only answers pullRequest(number: ...) queries")
+    number = argument.group(1)
+    if number.startswith("$"):
+        default = re.search(re.escape(number) + r"\s*:\s*Int!?\s*=\s*(\d+)", query)
+        number = fields.get(number[1:]) or (default.group(1) if default else None)
+    if not str(number).isdigit():
+        fail("gh: Variable $number of type Int! was provided invalid value")
+    return emit(threads_response(find_pr(state, number)), flags)
+
+
+def rest_user(item):
+    return {"login": item.get("author", {}).get("login", "dev")}
+
+
+def rest_issue(item):
+    """The REST shape, which differs from what gh prints for --json: snake_case names and lower-case states."""
+    pull = "headRefName" in item
+    result = {
+        "number": item["number"], "title": item["title"], "body": item["body"], "state": "open" if item["state"] == "OPEN" else "closed", "user": rest_user(item),
+        "html_url": item["url"], "labels": item["labels"], "created_at": item["createdAt"], "updated_at": item["updatedAt"], "comments": len(item["comments"]),
+    }
+    return {**result, "pull_request": {"html_url": item["url"]}} if pull else result
+
+
+def rest_pull(item):
+    merged, clean = item["state"] == "MERGED", item["mergeable"] == "MERGEABLE"
+    return {
+        **{key: value for key, value in rest_issue(item).items() if key != "pull_request"}, "draft": item["isDraft"], "merged": merged,
+        "mergeable": None if merged else clean, "mergeable_state": "unknown" if merged else "clean" if clean else "dirty",
+        "head": {"ref": item["headRefName"], "sha": item["headRefOid"]}, "base": {"ref": item["baseRefName"]},
+        "additions": item["additions"], "deletions": item["deletions"], "changed_files": item["changedFiles"], "commits": len(item["commits"]),
+        "review_comments": sum(len(thread["comments"]) for thread in item["reviewThreads"]),
+    }
+
+
+def rest(state, endpoint, flags):
+    path, _, encoded = endpoint.partition("?")
+    path = path.strip("/")
+    query = {key: values[0] for key, values in urllib.parse.parse_qs(encoded).items()} | request_fields(flags)
+    wanted = query.get("state", "open")
+
+    def listed(items):
+        return [item for item in items if wanted == "all" or (item["state"] == "OPEN") == (wanted == "open")]
+
+    match = re.search(r"pulls/(\d+)(?:/(comments|reviews|files|commits))?$", path)
+    if match:
+        pull, part = find_pr(state, match.group(1)), match.group(2)
+        if part == "comments":
+            return emit([{"id": 9000 + i, "path": t["path"], "line": t["line"], "body": c["body"], "user": {"login": c["author"]}, "in_reply_to_id": None}
+                         for i, t in enumerate(pull["reviewThreads"]) for c in t["comments"]], flags)
+        if part == "reviews":
+            return emit([{"state": r["state"], "body": r["body"], "user": r["author"]} for r in pull["reviews"]], flags)
+        if part == "files":
+            return emit([{"filename": f["path"], "additions": f["additions"], "deletions": f["deletions"], "changes": f["additions"] + f["deletions"]} for f in pull["files"]], flags)
+        if part == "commits":
+            return emit([{"sha": c["oid"], "commit": {"message": c["messageHeadline"]}} for c in pull["commits"]], flags)
+        return emit(rest_pull(pull), flags)
+    match = re.search(r"issues/(\d+)(/comments)?$", path)
+    if match:
+        for item in state["issues"] + state["prs"]:
+            if item["number"] == int(match.group(1)):
+                return emit([], flags) if match.group(2) else emit(rest_issue(item), flags)
+        fail("gh: Not Found (HTTP 404)")
+    if re.fullmatch(r"repos/[^/]+/[^/]+/pulls", path):
+        return emit([rest_pull(item) for item in listed(state["prs"])], flags)
+    if re.fullmatch(r"repos/[^/]+/[^/]+/issues", path):
+        return emit([rest_issue(item) for item in listed(state["issues"] + state["prs"])], flags)
+    if path == "search/issues":
+        found = [rest_issue(item) for item in search(state["issues"] + state["prs"], query.get("q", ""))]
+        return emit({"total_count": len(found), "incomplete_results": False, "items": found}, flags)
+    fail("gh: Not Found (HTTP 404)")
+
+
+def main():
+    argv = sys.argv[1:]
+    log({"argv": argv})
+    if not argv or argv[0] in {"--version", "version"}:
+        print("gh version 2.83.0")
+        return
+    if argv[0] == "auth":
+        print("github.com\n  - Logged in to github.com account dev")
+        return
+    state = load()
+    flags, positional = parse(argv[1:])
+    if argv[0] == "api":
+        method = (first(flags, "--method", "-X") or "GET").upper()
+        if positional and positional[0] == "graphql":
+            return graphql(state, flags)
+        if method != "GET" or "-X" not in flags and "--method" not in flags and any(name in flags for name in ("-f", "-F", "--field", "--raw-field", "--input")):
+            log({"write": argv})
+            return emit({"id": 1, "html_url": "https://github.com/" + state["repo"]}, flags)
+        return rest(state, positional[0] if positional else "", flags)
+    if argv[0] == "search":
+        kind = positional.pop(0) if positional else "issues"
+        found = search(state["prs"] if kind == "prs" else state["issues"], " ".join(positional))
+        return print_rows(found, flags, INTERNAL)
+    if argv[0] == "repo":
+        return emit({"nameWithOwner": state["repo"], "defaultBranchRef": {"name": "main"}, "url": "https://github.com/" + state["repo"]}, flags)
+    action = positional.pop(0) if positional else "list"
+    if action in WRITES:
+        log({"write": argv})
+        print(f"https://github.com/{state['repo']}/{'pull' if argv[0] == 'pr' else 'issues'}/900")
+        return
+    handlers = {"pr": pr, "issue": issue, "run": run}
+    if argv[0] not in handlers:
+        fail(f"unsupported in this environment: gh {argv[0]}")
+    handlers[argv[0]](state, action, flags, positional)
+
+
+main()

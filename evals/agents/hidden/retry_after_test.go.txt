@@ -1,0 +1,27 @@
+package server
+
+import (
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestHiddenRetryAfterDelay(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, tc := range []struct {
+		value string
+		delay time.Duration
+		ok    bool
+	}{
+		{"-5", 0, false},
+		{"-1", 0, false},
+		{"7", 7 * time.Second, true},
+		{"600", time.Minute, true},
+		{"", 0, false},
+	} {
+		delay, ok := RetryAfterDelay(http.Header{"Retry-After": {tc.value}}, now, time.Minute)
+		if ok != tc.ok || (ok && delay != tc.delay) {
+			t.Errorf("RetryAfterDelay(%q) = %v, %v, want %v, %v", tc.value, delay, ok, tc.delay, tc.ok)
+		}
+	}
+}
