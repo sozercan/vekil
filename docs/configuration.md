@@ -102,8 +102,9 @@ provider configuration.
 
 Recognized Copilot account, model, and integration throttles create a shared,
 process-local cooldown for that scope. Vekil preserves long `Retry-After`
-values and returns the upstream response when the reset exceeds the request's
-remaining time budget. After a cooldown expires, one request probes recovery.
+values and returns the upstream response when the reset exceeds five minutes or
+the request's remaining time budget, for streaming and non-streaming requests
+alike. After a cooldown expires, one request probes recovery.
 See [throttling diagnostics](troubleshooting.md) for reset and request-ID details.
 
 To reduce token use, configure [tool-output reduction](tool-optimizers.md) and,
