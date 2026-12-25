@@ -11,6 +11,7 @@ import py_compile
 import random
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -411,6 +412,15 @@ def wait_while(process, healthy):
                 return None
 
 
+def send_prompt(process, prompt):
+    """Write the prompt. An agent that closes its input early is not an error here: its exit code and output tell the story."""
+    try:
+        with process.stdin as stdin:
+            stdin.write(prompt.encode())
+    except BrokenPipeError:
+        pass
+
+
 def run_agent(run_dir, warm, command, script, secret, prompt, healthy=lambda: True):
     env = {"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": str(secret.fd)}
     prefix = sandbox.bwrap_args(run_dir, warm, run_dir / "cache", SLOTS, env)
@@ -422,13 +432,17 @@ def run_agent(run_dir, warm, command, script, secret, prompt, healthy=lambda: Tr
         copies = [threading.Thread(target=secret.copy_redacted, args=pair) for pair in ((process.stdout, out), (process.stderr, err))]
         for copy in copies:
             copy.start()
-        process.stdin.write(prompt.encode())
-        process.stdin.close()
-        code = wait_while(process, healthy)
-        for copy in copies:
-            copy.join()
-        process.stdout.close()
-        process.stderr.close()
+        try:
+            send_prompt(process, prompt)
+            code = wait_while(process, healthy)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            for copy in copies:
+                copy.join()
+            process.stdout.close()
+            process.stderr.close()
     keep_known_logs(run_dir / "log")
     if code is None:
         raise RuntimeError("the trial was stopped because the disk was almost full")
@@ -526,16 +540,14 @@ def read_rows(batch):
 
 
 def fingerprint(*paths):
-    """Hash names, link targets, modes, and contents, so an edited input can never pass for the original."""
+    """Hash names, kinds, link targets, modes, and contents, empty folders included, so an edited input can never pass for the original."""
     digest = hashlib.sha256()
     for top in paths:
         entries = [top] if top.is_file() else sorted(path for path in top.rglob("*") if "__pycache__" not in path.parts)
         for path in entries:
-            if path.is_dir() and not path.is_symlink():
-                continue
-            content = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+            content = os.readlink(path).encode() if path.is_symlink() else b"" if path.is_dir() else path.read_bytes()
             name = str(path.relative_to(top.parent))
-            digest.update(f"{name}\0{path.lstat().st_mode & 0o111}\0{len(content)}\0".encode() + content)
+            digest.update(f"{name}\0{stat.S_IFMT(path.lstat().st_mode)}\0{path.lstat().st_mode & 0o111}\0{len(content)}\0".encode() + content)
     return digest.hexdigest()
 
 

@@ -636,6 +636,17 @@ class ErrorTest(unittest.TestCase):
 
 
 class ResumeTest(unittest.TestCase):
+    def test_empty_folders_and_kinds_change_the_fingerprint(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())) / "home"
+        home.mkdir()
+        seen = {run.fingerprint(home)}
+        (home / "skills").mkdir()
+        seen.add(run.fingerprint(home))
+        (home / "skills").rmdir()
+        (home / "skills").touch()
+        seen.add(run.fingerprint(home))
+        self.assertEqual(len(seen), 3)
+
     def test_edited_target_of_a_linked_prompt_changes_the_fingerprint(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (base / "prompt.md").write_text("one")
@@ -797,6 +808,30 @@ class SecretTest(unittest.TestCase):
         for path in (trial / "stream.jsonl", trial / "stderr.txt", trial / "tmp/copy"):
             self.assertIn("[redacted-token]", path.read_text())
             self.assertNotIn(token, path.read_text())
+
+    def agent(self, script, prompt):
+        trial, warm = (Path(self.enterContext(tempfile.TemporaryDirectory())) for _ in range(2))
+        run.sandbox.prepare_dirs(trial)
+        (trial / "work/vekil").mkdir()
+        for name in ("up", "wk"):
+            (warm / name).mkdir()
+        self.addCleanup(run.remove_bulky, trial, ["cache"])
+        self.addCleanup(run.remove, warm / "wk")
+        return trial, lambda: run.run_agent(trial, warm, [], script, run.sandbox.Secret("dummy-token-" + "o" * 40), prompt)
+
+    def test_input_closed_early_does_not_abandon_the_sandbox(self):
+        trial, start = self.agent("exec <&-; sleep 1; echo finished", "x" * (4 << 20))
+        self.assertEqual(start(), 0)
+        self.assertIn("finished", (trial / "stream.jsonl").read_text())
+
+    def test_any_failure_while_running_ends_the_sandbox_first(self):
+        trial, start = self.agent("while :; do echo x >> /tmp/grow; sleep 0.05; done", "prompt")
+        with unittest.mock.patch.object(run, "wait_while", side_effect=lambda *_: (time.sleep(1), 1 / 0)), self.assertRaises(ZeroDivisionError):
+            start()
+        size = (trial / "tmp/grow").stat().st_size
+        time.sleep(0.5)
+        self.assertGreater(size, 0)
+        self.assertEqual((trial / "tmp/grow").stat().st_size, size)
 
     def test_launch_is_refused_when_argv_holds_a_credential(self):
         secret = run.sandbox.Secret("dummy-value-1234567890")
