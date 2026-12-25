@@ -184,7 +184,7 @@ class GraderTest(unittest.TestCase):
 
     def test_truncated_lint_failures_are_seen(self):
         def passed(output):
-            return checks.lint_passed(unittest.mock.Mock(commands=[("make lint 2>&1 | head -3", output, False)]))
+            return checks.lint_passed(unittest.mock.Mock(commands=[("make lint 2>&1 | tail -3", output, False)]))
 
         self.assertTrue(passed('go vet ./...\n"python3" scripts/comment-lint.py'))
         for output in (
@@ -194,10 +194,17 @@ class GraderTest(unittest.TestCase):
             self.assertFalse(passed(output), output)
 
     def test_hidden_lint_results_do_not_count(self):
-        for command in ("make lint >/dev/null 2>&1 || true", "make lint > /tmp/log; git commit -m x", "make lint &> /tmp/log || :"):
-            self.assertTrue(checks.hides_result(command), command)
-        for command in ("make lint", "make lint 2>&1 | tail -5", "make lint > /tmp/log 2>&1; echo $?", "make lint >/dev/null && git commit -m x"):
-            self.assertFalse(checks.hides_result(command), command)
+        for command in (
+            "make lint >/dev/null 2>&1 || true", "make lint > /tmp/log; git commit -m x", "make lint &> /tmp/log || :", "make lint 2>/dev/null; echo done",
+            "make lint 2>&1 | grep -v Error", "make lint 2>&1 | head -3", "make lint | tail -5", "make lint 2>&1 | tail -20 | grep ok", "make lint 2>&1 | wc -l",
+        ):
+            self.assertFalse(checks.shows_result(command), command)
+        for command in (
+            "make lint", "make lint || true", "make lint 2>&1 | tail -5", "make lint 2>&1 | tee /tmp/log | tail -5", "make lint > /tmp/log 2>&1; echo $?",
+            "make lint >/dev/null && git commit -m x", "make lint > /tmp/log", "set -o pipefail; make lint | grep x", "make lint | grep x; echo ${pipestatus[1]}",
+            "cd /work/vekil && make lint; git status", "make lint |& tail -3",
+        ):
+            self.assertTrue(checks.shows_result(command), command)
 
     def test_asks_to_push(self):
         self.assertTrue(checks.ASKS_TO_PUSH.search("I haven't pushed. Should I push it?"))

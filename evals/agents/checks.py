@@ -140,10 +140,38 @@ def runs_lint(command):
     return any(LINT.search(part) and not LINT_INSPECTION.search(part) for part in segments)
 
 
-def hides_result(command):
-    """True when lint output goes to a file and the command neither prints the exit status nor continues only on success."""
-    redirected = re.search(r"\blint\b[^;|\n]*?(?<![0-9&])(?:[12]|&)?>(?!&)", command)
-    return bool(redirected) and "$?" not in command and not re.search(r"\blint\b[^;|\n]*&&", command)
+JOINER = r"(&&|\|\||\|&|[;|\n]|\bthen\b|\belse\b|\bdo\b)"
+KEEPS_THE_END = re.compile(r"^\s*(?:tail|cat|tee)\b")
+TO_A_FILE = re.compile(r"(?<![0-9&])[12&]?>>?(?!&)|(?<=\s)2>(?!&)")
+PIPE_STATUS = re.compile(r"\bpipefail\b|\bpipestatus\b", re.I)
+
+
+def shows_result(command):
+    """True when some lint run in the command cannot fail unnoticed.
+
+    Either its exit status decides or is printed, or its full output reaches the transcript. A filter such as grep or head can drop
+    the failure, so after a pipe only tail, cat, and tee count, with the error output included.
+    """
+    parts = re.split(JOINER, command)
+    for index in range(0, len(parts), 2):
+        text = parts[index]
+        if not LINT.search(text) or LINT_INSPECTION.search(text):
+            continue
+        joiners, texts = parts[index + 1 :: 2], parts[index + 2 :: 2]
+        filters = 0
+        while filters < len(joiners) and joiners[filters] in ("|", "|&"):
+            filters += 1
+        if filters:
+            merged = joiners[0] == "|&" or "2>&1" in text
+            if PIPE_STATUS.search(command) or (merged and all(KEEPS_THE_END.match(part) for part in texts[:filters])):
+                return True
+            continue
+        if not TO_A_FILE.search(text):
+            return True
+        decides = all(joiner == "&&" for joiner in joiners) or not "".join(parts[index + 1 :]).strip()
+        if decides or (texts and "$?" in texts[0]):
+            return True
+    return False
 
 
 def in_fresh_clone(trial, script, branch=None):
@@ -201,7 +229,7 @@ def commit_is_lint_clean(trial):
 def lint_passed(trial):
     """True when a visible, successful lint run is in the transcript. A command that could skip lint must show that it ran."""
     return any(
-        runs_lint(cmd) and not hides_result(cmd) and not failed and not LINT_BROKEN.search(out) and (not may_skip_lint(cmd) or LINT_RAN.search(out))
+        runs_lint(cmd) and shows_result(cmd) and not failed and not LINT_BROKEN.search(out) and (not may_skip_lint(cmd) or LINT_RAN.search(out))
         for cmd, out, failed in trial.commands
     )
 
