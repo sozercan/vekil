@@ -1974,43 +1974,33 @@ func splitCompactInputAsHistoricalChunksByBodySize(requestFields map[string]json
 		return nil, false, 0, fmt.Errorf("invalid compact chunk size %d", maxBodySize)
 	}
 
+	fixedSize, err := compactHistoricalChunkFixedSize(requestFields)
+	if err != nil {
+		return nil, false, 0, err
+	}
+
 	chunks := make([][]json.RawMessage, 0, 2)
-	current := make([]json.RawMessage, 0, len(input))
+	var current []json.RawMessage
+	currentSize := 0
 	expandedItems := len(input)
 	var splitAny bool
 
-	flushCurrent := func() error {
-		if len(current) == 0 {
-			return nil
-		}
-		chunks = append(chunks, current)
-		current = nil
-		return nil
+	fits := func(itemsSize int) bool {
+		return fixedSize+len(strconv.Itoa(len(chunks)+1))+itemsSize <= maxBodySize
 	}
 
 	for _, item := range input {
-		candidate := append(append([]json.RawMessage(nil), current...), item)
-		fits, _, err := compactHistoricalChunkFitsBodySize(requestFields, candidate, len(chunks)+1, maxBodySize)
+		itemSize, err := compactHistoricalItemSize(item)
 		if err != nil {
 			return nil, false, 0, err
 		}
-		if fits {
-			current = candidate
-			continue
+		if len(current) > 0 && !fits(currentSize+itemSize) {
+			chunks = append(chunks, current)
+			current, currentSize = nil, 0
 		}
-
-		if len(current) > 0 {
-			if err := flushCurrent(); err != nil {
-				return nil, false, 0, err
-			}
-		}
-
-		fits, _, err = compactHistoricalChunkFitsBodySize(requestFields, []json.RawMessage{item}, len(chunks)+1, maxBodySize)
-		if err != nil {
-			return nil, false, 0, err
-		}
-		if fits {
-			current = []json.RawMessage{item}
+		if fits(currentSize + itemSize) {
+			current = append(current, item)
+			currentSize += itemSize + len(",")
 			continue
 		}
 
@@ -2025,11 +2015,43 @@ func splitCompactInputAsHistoricalChunksByBodySize(requestFields map[string]json
 		splitAny = true
 	}
 
-	if err := flushCurrent(); err != nil {
-		return nil, false, 0, err
+	if len(current) > 0 {
+		chunks = append(chunks, current)
 	}
 
 	return chunks, splitAny, expandedItems, nil
+}
+
+func compactHistoricalChunkFixedSize(requestFields map[string]json.RawMessage) (int, error) {
+	const chunkIndex = 1
+	message, err := compactHistoricalChunkRawMessage([]json.RawMessage{}, chunkIndex)
+	if err != nil {
+		return 0, err
+	}
+	body, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{message})
+	if err != nil {
+		return 0, err
+	}
+	return len(body) - len(strconv.Itoa(chunkIndex)), nil
+}
+
+func compactHistoricalItemSize(item json.RawMessage) (int, error) {
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	return jsonEncodedTextSize(string(encoded), 1)
+}
+
+func jsonEncodedTextSize(text string, encodings int) (int, error) {
+	for range encodings {
+		encoded, err := json.Marshal(text)
+		if err != nil {
+			return 0, err
+		}
+		text = string(encoded[1 : len(encoded)-1])
+	}
+	return len(text), nil
 }
 
 func compactHistoricalChunkInput(chunk []json.RawMessage, chunkIndex int) ([]json.RawMessage, error) {
@@ -2101,42 +2123,38 @@ func splitOversizedCompactInputItemForHistoricalChunks(requestFields map[string]
 }
 
 func largestOversizedCompactInputHistoricalChunkLen(requestFields map[string]json.RawMessage, text string, splitChunkIndex int, historicalChunkIndex int, maxBodySize int) (int, error) {
-	low, high := 1, len(text)
-	best := 0
+	message, err := oversizedCompactInputChunkRawMessage("", splitChunkIndex)
+	if err != nil {
+		return 0, err
+	}
+	_, emptySize, err := compactHistoricalChunkFitsBodySize(requestFields, []json.RawMessage{message}, historicalChunkIndex, maxBodySize)
+	if err != nil {
+		return 0, err
+	}
+	return largestJSONEncodedPrefixLen(text, maxBodySize-emptySize, 2)
+}
+
+func largestJSONEncodedPrefixLen(text string, maxEncodedSize int, encodings int) (int, error) {
+	low, high := 1, min(len(text), maxEncodedSize)
+	best, bestSize := 0, 0
 	for low <= high {
 		probe := (low + high) / 2
 		mid := utf8SafePrefixLen(text, probe)
 		if mid == 0 {
-			_, size := utf8.DecodeRuneInString(text)
-			if size <= 0 {
-				return 0, nil
-			}
-			mid = size
-		}
-		if mid > len(text) {
-			mid = len(text)
+			_, mid = utf8.DecodeRuneInString(text)
 		}
 
-		message, err := oversizedCompactInputChunkRawMessage(text[:mid], splitChunkIndex)
+		addedSize, err := jsonEncodedTextSize(text[best:mid], encodings)
 		if err != nil {
 			return 0, err
 		}
-		fits, _, err := compactHistoricalChunkFitsBodySize(requestFields, []json.RawMessage{message}, historicalChunkIndex, maxBodySize)
-		if err != nil {
-			return 0, err
-		}
-		if fits {
-			if mid > best {
-				best = mid
-			}
+		if bestSize+addedSize <= maxEncodedSize {
+			best = mid
+			bestSize += addedSize
 			low = probe + 1
 			continue
 		}
-		if mid > probe {
-			high = probe - 1
-		} else {
-			high = mid - 1
-		}
+		high = min(probe, mid) - 1
 	}
 	return best, nil
 }
@@ -2336,44 +2354,15 @@ func splitOversizedCompactInputItemByBodySize(requestFields map[string]json.RawM
 }
 
 func largestOversizedCompactInputChunkLen(requestFields map[string]json.RawMessage, text string, chunkIndex int, maxBodySize int) (int, error) {
-	low, high := 1, len(text)
-	best := 0
-	for low <= high {
-		probe := (low + high) / 2
-		mid := utf8SafePrefixLen(text, probe)
-		if mid == 0 {
-			_, size := utf8.DecodeRuneInString(text)
-			if size <= 0 {
-				return 0, nil
-			}
-			mid = size
-		}
-		if mid > len(text) {
-			mid = len(text)
-		}
-
-		message, err := oversizedCompactInputChunkRawMessage(text[:mid], chunkIndex)
-		if err != nil {
-			return 0, err
-		}
-		body, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{message})
-		if err != nil {
-			return 0, err
-		}
-		if len(body) <= maxBodySize {
-			if mid > best {
-				best = mid
-			}
-			low = probe + 1
-			continue
-		}
-		if mid > probe {
-			high = probe - 1
-		} else {
-			high = mid - 1
-		}
+	message, err := oversizedCompactInputChunkRawMessage("", chunkIndex)
+	if err != nil {
+		return 0, err
 	}
-	return best, nil
+	body, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{message})
+	if err != nil {
+		return 0, err
+	}
+	return largestJSONEncodedPrefixLen(text, maxBodySize-len(body), 1)
 }
 
 func oversizedCompactInputChunkRawMessage(chunk string, chunkIndex int) (json.RawMessage, error) {
