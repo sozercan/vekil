@@ -149,11 +149,15 @@ def warm_layer():
 
 
 def warm_cache(tree, batch, slots):
-    """Compile once at the sandbox path so runs reuse one shared cache layer instead of building their own."""
+    """Compile once at the sandbox path so runs reuse one shared cache layer instead of building their own.
+
+    Modules are downloaded on the host first, because the sandbox has no network for them.
+    """
     work = batch / "warm"
     sandbox.prepare_dirs(work, SCRATCH)
     install_stubs(work)
     shutil.copytree(tree, work / "work/vekil", symlinks=True)
+    run(["go", "mod", "download"], cwd=work / "work/vekil")
     script = "go build ./... && go vet ./... && go test -count=1 -run '^$' ./... >/dev/null"
     with locked(warm_layer().parent / (GO_LAYER + LOCK)):
         run(sandbox.bwrap_args(work, warm_layer(), slots=slots) + ["bash", "-c", script])

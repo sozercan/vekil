@@ -158,6 +158,7 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
 
     /gocache stacks the host cache, then the shared warm layer, both read-only, under a per-run layer.
     Without a layer, writes go to the warm layer itself. Without warm, there is no Go build cache.
+    A host that never built Go code has no caches yet, so both are optional.
     While grading, the log folder is a throwaway one, because the real logs are already scrubbed and are kept.
     """
     claude = Path(shutil.which("claude")).resolve()
@@ -172,18 +173,19 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
             args += ["--symlink", os.readlink(path), str(path)]
         elif path.exists():
             args += ["--ro-bind", str(path), str(path)]
-    args += ["--bind", str(run_dir / "home"), SANDBOX_HOME, "--ro-bind", go_env("GOMODCACHE"), "/gomod"]
+    args += ["--bind", str(run_dir / "home"), SANDBOX_HOME, "--dir", "/gomod", "--ro-bind-try", go_env("GOMODCACHE"), "/gomod"]
     args += ["--bind", str(run_dir / "work"), "/work", "--bind", str(run_dir / "remote"), "/srv/git"]
     args += ["--ro-bind", str(run_dir / "net"), "/net"]
     args += ["--ro-bind", str(run_dir / "opt"), "/opt"]
     args += ["--tmpfs", "/opt/log"] if grading else ["--bind", str(run_dir / "log"), "/opt/log"]
     args += ["--ro-bind", str(claude), "/opt/claude"]
-    if warm:
-        args += ["--overlay-src", go_env("GOCACHE")]
+    host_cache = ["--overlay-src", go_env("GOCACHE")] if Path(go_env("GOCACHE")).is_dir() else []
     if warm and layer:
-        args += ["--overlay-src", str(warm / "up"), "--overlay", str(layer / "up"), str(layer / "wk"), "/gocache"]
+        args += [*host_cache, "--overlay-src", str(warm / "up"), "--overlay", str(layer / "up"), str(layer / "wk"), "/gocache"]
+    elif warm and host_cache:
+        args += [*host_cache, "--overlay", str(warm / "up"), str(warm / "wk"), "/gocache"]
     elif warm:
-        args += ["--overlay", str(warm / "up"), str(warm / "wk"), "/gocache"]
+        args += ["--bind", str(warm / "up"), "/gocache"]
     if slots:
         args += ["--tmpfs", "/slots"]
         for lock in sorted(slots.glob("slot*.lock")):

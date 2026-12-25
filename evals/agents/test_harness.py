@@ -632,6 +632,30 @@ class TrialStateTest(unittest.TestCase):
         self.assertTrue((outside / "keep").exists())
 
 
+class FreshGoTest(unittest.TestCase):
+    def test_sandbox_starts_and_builds_without_any_go_caches(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        real = run.sandbox.go_env
+        missing = {"GOMODCACHE": str(base / "no/mod"), "GOCACHE": str(base / "no/build")}
+        self.enterContext(unittest.mock.patch.object(run.sandbox, "go_env", side_effect=lambda name: missing.get(name) or real(name)))
+        trial, warm = base / "trial", base / "warm"
+        run.sandbox.prepare_dirs(trial)
+        run.install_stubs(trial)
+        for name in ("up", "wk"):
+            (warm / name).mkdir(parents=True)
+        self.addCleanup(run.remove, warm)
+        self.addCleanup(run.remove, trial)
+        repo = trial / "work/vekil"
+        repo.mkdir()
+        (repo / "go.mod").write_text("module example.com/a\n\ngo 1.27\n")
+        (repo / "a.go").write_text("package a\n")
+        self.assertEqual(run.run(run.sandbox.bwrap_args(trial) + ["bash", "-c", "ls -A /gomod; echo started"]).stdout, "started\n")
+        for layer in (None, trial / "cache"):
+            run.run(run.sandbox.bwrap_args(trial, warm, layer) + ["go", "build", "./..."])
+        self.assertTrue(any((warm / "up").iterdir()))
+        self.assertFalse((base / "no").exists())
+
+
 class ExportTest(unittest.TestCase):
     def setUp(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
