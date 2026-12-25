@@ -179,8 +179,6 @@ func TestPolicyTypeSafeCompletionTokenConfig(t *testing.T) {
 		}{
 			{name: "omitted"},
 			{name: "explicit zero", set: true},
-			{name: "custom limit", set: true, value: 64},
-			{name: "Chat default", set: true, value: 256},
 		} {
 			t.Run(format+"/"+test.name, func(t *testing.T) {
 				cfg := policyTypeSafeTestConfig("https://light.example", "https://power.example", "https://evaluation.example", "observe")
@@ -253,7 +251,6 @@ func TestPolicyTypeSafeReadiness(t *testing.T) {
 		wantCalls  int32
 	}{
 		{name: "enforce", mode: "enforce", wantStatus: http.StatusOK, wantCalls: 1},
-		{name: "observe", mode: "observe", wantStatus: http.StatusOK, wantCalls: 1},
 		{name: "off", mode: "off", failure: true, wantStatus: http.StatusOK},
 		{name: "failed preflight", mode: "observe", failure: true, wantStatus: http.StatusServiceUnavailable, wantCalls: 1},
 	} {

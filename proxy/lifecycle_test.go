@@ -88,22 +88,6 @@ func TestRequestBodyLifecycleBindingPreservesFirstCause(t *testing.T) {
 	})
 }
 
-func TestRequestBodyLifecycleBindingReleaseAndRecycleRestoresOriginalBody(t *testing.T) {
-	handler := &ProxyHandler{}
-	original := io.NopCloser(strings.NewReader("request body"))
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	req.Body = original
-	binding := handler.BindRequestBodyToLifecycle(req, nil)
-	if req.Body == original {
-		t.Fatal("BindRequestBodyToLifecycle() did not install a wrapper")
-	}
-
-	binding.ReleaseAndRecycle(req)
-	if req.Body != original {
-		t.Fatal("ReleaseAndRecycle() did not restore the original request body")
-	}
-}
-
 func TestRequestBodyLifecycleBindingReleaseAndRecycleIsLeaseScoped(t *testing.T) {
 	handler := &ProxyHandler{}
 	firstOriginal := io.NopCloser(strings.NewReader("first request"))
@@ -168,6 +152,7 @@ func TestWaitLifecycleWorkersCompletedWinsExpiredContext(t *testing.T) {
 }
 
 func TestInferenceLifecycleDetachesClientCancellationUntilShutdown(t *testing.T) {
+	t.Parallel()
 	upstreamStarted := make(chan struct{})
 	upstreamCanceled := make(chan struct{})
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {

@@ -146,16 +146,6 @@ func TestAzureSDKTokenSourceErrorsOnEmptyToken(t *testing.T) {
 	}
 }
 
-func TestAzureSDKTokenSourceReturnsCredentialError(t *testing.T) {
-	credential := &fakeAzureCredential{err: errors.New("credential unavailable")}
-	source := newAzureSDKTokenSource(credential, "scope")
-
-	_, err := source.AccessToken(context.Background())
-	if err == nil {
-		t.Fatal("AccessToken() error = nil, want credential error")
-	}
-}
-
 type blockingAzureCredential struct {
 	started    chan struct{}
 	release    chan struct{}

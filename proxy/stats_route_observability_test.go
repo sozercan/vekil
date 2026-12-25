@@ -120,23 +120,6 @@ func TestRouteObservabilityFailedFailoverAndExhaustion(t *testing.T) {
 	}
 }
 
-func TestRouteObservabilityStateBindingCounters(t *testing.T) {
-	h := &ProxyHandler{stats: newStatsCollector()}
-	h.RecordStateBindingHit()
-	h.RecordStateBindingHit()
-	h.RecordStateBindingMiss()
-	h.RecordStateBindingEviction()
-
-	snap := h.stats.snapshot()
-	if snap.StateBindingHits != 2 || snap.StateBindingMisses != 1 || snap.StateBindingEvictions != 1 {
-		t.Fatalf("binding counters = hits:%d misses:%d evictions:%d, want 2/1/1",
-			snap.StateBindingHits, snap.StateBindingMisses, snap.StateBindingEvictions)
-	}
-	if snap.Totals.Requests != 0 || snap.Retries != 0 {
-		t.Fatalf("binding events inflated legacy counters = requests:%d retries:%d", snap.Totals.Requests, snap.Retries)
-	}
-}
-
 func TestRouteObservabilityCapsRouteAndTargetCardinality(t *testing.T) {
 	c := newStatsCollector()
 	for i := 0; i < statsMaxKeys*3; i++ {

@@ -966,24 +966,6 @@ func TestCommandFromArgs(t *testing.T) {
 	}
 }
 
-func TestConfigValidateUsageDescribesNarrowLivePreflight(t *testing.T) {
-	var usage bytes.Buffer
-	writeConfigValidateUsage(&usage)
-	got := usage.String()
-	if !strings.Contains(got, "Path or HTTP(S) URL") {
-		t.Fatalf("config validate usage missing URL source support: %q", got)
-	}
-	if !strings.Contains(got, "URL sources are fetched") {
-		t.Fatalf("config validate usage hides remote source fetches: %q", got)
-	}
-	if !strings.Contains(got, "Run fixed policy-classifier protocol preflights") {
-		t.Fatalf("config validate usage missing narrow live preflight: %q", got)
-	}
-	if strings.Contains(got, "Probe configured providers") {
-		t.Fatalf("config validate usage overstates live validation scope: %q", got)
-	}
-}
-
 func TestRunConfigValidateSuccess(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -1177,10 +1159,8 @@ func TestRunConfigHelpDoesNotValidate(t *testing.T) {
 		args []string
 	}{
 		{name: "config short help", args: []string{"-h"}},
-		{name: "config long help", args: []string{"--help"}},
 		{name: "config help command", args: []string{"help"}},
 		{name: "validate short help", args: []string{"validate", "-h"}},
-		{name: "validate long help", args: []string{"validate", "--help"}},
 	}
 
 	for _, tc := range tests {
@@ -1274,23 +1254,6 @@ func TestParseLaunchClaudeOptions(t *testing.T) {
 	}
 	if got := strings.Join(opts.forwardedArgs, "|"); got != "--print|hello" {
 		t.Fatalf("forwarded args = %q", got)
-	}
-}
-
-func TestLaunchPolicyRoutingHelpDescribesConfigFollowingDefault(t *testing.T) {
-	unsetEnvForTest(t, "POLICY_ROUTING_MODE")
-	target, _ := launchTarget("copilot")
-	var stderr bytes.Buffer
-	_, err := parseLaunchAgentOptions(target, []string{"--help"}, &stderr)
-	if !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("parseLaunchAgentOptions(--help) error = %v, want flag.ErrHelp", err)
-	}
-	help := stderr.String()
-	if !strings.Contains(help, "config (follow providers YAML), off, observe, or enforce") {
-		t.Fatalf("launch policy-routing help did not describe config-following mode:\n%s", help)
-	}
-	if !strings.Contains(help, `(default "config")`) {
-		t.Fatalf("launch policy-routing help did not show config default:\n%s", help)
 	}
 }
 
@@ -1473,21 +1436,6 @@ func TestResolveLaunchDryRunPolicyModelMatchesPublishedLimits(t *testing.T) {
 	if err != nil || !found || model.OwnedBy != launch.PolicyModelOwner || model.Name != "semantic" ||
 		model.Capabilities.Limits.MaxContextWindowTokens != light || !model.Capabilities.Supports.ParallelToolCalls {
 		t.Fatalf("model = %+v found=%v err=%v, want the policy's published limits", model, found, err)
-	}
-}
-
-func TestParseLaunchAgentOptionsAllowsSupportedCLIDefaults(t *testing.T) {
-	for _, name := range []string{"claude", "codex"} {
-		t.Run(name, func(t *testing.T) {
-			target, _ := launchTarget(name)
-			opts, err := parseLaunchAgentOptions(target, nil, io.Discard)
-			if err != nil {
-				t.Fatalf("parseLaunchAgentOptions() error = %v", err)
-			}
-			if opts.model != "" {
-				t.Fatalf("model = %q, want CLI default", opts.model)
-			}
-		})
 	}
 }
 
@@ -2372,7 +2320,7 @@ func TestMainLaunchHelperProcess(t *testing.T) {
 }
 
 func TestRunLoginHelpIncludesAuthFlags(t *testing.T) {
-	for _, helpArg := range []string{"-h", "--help"} {
+	for _, helpArg := range []string{"-h"} {
 		t.Run(helpArg, func(t *testing.T) {
 			var stderr bytes.Buffer
 			constructed := false

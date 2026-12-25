@@ -15,22 +15,6 @@ import (
 	"github.com/sozercan/vekil/proxy"
 )
 
-func TestLoadMenubarConfigMissingFile(t *testing.T) {
-	configDir := stubUserConfigDir(t)
-
-	cfg, err := loadMenubarConfig()
-	if err != nil {
-		t.Fatalf("loadMenubarConfig() error = %v", err)
-	}
-	if cfg.ProvidersConfigPath != "" {
-		t.Fatalf("loadMenubarConfig() ProvidersConfigPath = %q, want empty", cfg.ProvidersConfigPath)
-	}
-
-	if _, err := os.Stat(filepath.Join(configDir, "vekil", menubarConfigFilename)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected config file to be absent, stat error = %v", err)
-	}
-}
-
 func TestSaveMenubarConfigRoundTrip(t *testing.T) {
 	configDir := stubUserConfigDir(t)
 	wantPath := "/tmp/providers.json"

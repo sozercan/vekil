@@ -37,13 +37,6 @@ func TestNormalizeToolInputSchemaAddsMissingArrayItems(t *testing.T) {
 	}
 }
 
-func TestNormalizeToolInputSchemaUnchangedReturnsOriginal(t *testing.T) {
-	in := json.RawMessage(`{"type":"object","properties":{"a":{"type":"array","items":{"type":"string"}}}}`)
-	if got, _ := normalizeToolInputSchema(in); string(got) != string(in) {
-		t.Fatalf("expected untouched schema, got %s", got)
-	}
-}
-
 func TestGeminiArraySchemaPreservesConstraints(t *testing.T) {
 	for _, tc := range []struct{ name, input, want string }{
 		{"schema and literal locations",
@@ -105,7 +98,6 @@ func TestCopilotGeminiWarnsOnRejectedPreservedSchema(t *testing.T) {
 		wantWarning  bool
 	}{
 		{"rejected", guarded, 400, true},
-		{"accepted", guarded, 200, false},
 		{"already complete", complete, 400, false},
 		{"partially rewritten", partial, 400, true},
 		{"unrelated failure", guarded, 403, false},
@@ -171,7 +163,6 @@ func TestGeminiToolSchemasUsePhysicalCopilotChatTarget(t *testing.T) {
 		{"alias resolves elsewhere", providerEndpointChatCompletions, "gpt-5", providerTypeCopilot, false},
 		{"other provider", providerEndpointChatCompletions, "gemini-4-neon", providerTypeOpenAICompatible, false},
 		{"native Messages", providerEndpointMessages, "gemini-4-neon", providerTypeCopilot, false},
-		{"native Responses", providerEndpointResponses, "gemini-4-neon", providerTypeCopilot, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := original

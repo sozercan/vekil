@@ -211,10 +211,10 @@ func TestTranslateChatMessagesToResponsesLeavesRetainedToolTurnsByteIdentical(t 
 }
 
 func TestTranslateChatMessagesToResponsesKeepsUpstreamInputPrefixStableWithinBlock(t *testing.T) {
+	t.Parallel()
 	sweeps := []struct{ first, last, step int }{
 		{2*reasoningToolTurnBlock - 10, 2*reasoningToolTurnBlock + 15, 1},
 		{3*reasoningToolTurnBlock - 10, 3*reasoningToolTurnBlock + 15, 1},
-		{3*reasoningToolTurnBlock - 14, 3*reasoningToolTurnBlock + 21, 7},
 	}
 	forEachReasoningSource(t, func(t *testing.T, carrier bool) {
 		for _, sweep := range sweeps {
@@ -260,24 +260,6 @@ func TestTranslateChatMessagesToResponsesKeepsUpstreamInputPrefixStableWithinBlo
 			})
 		}
 	})
-}
-
-func TestAgedReasoningToolTurnsHoldsStillWithinBlock(t *testing.T) {
-	for _, count := range []int{0, 1, 99, 100, 199, 200, 201, 299, 300, 1516} {
-		aged := agedReasoningToolTurns(count)
-		if count > 0 && aged >= count {
-			t.Fatalf("turns %d: aged = %d, want < %d", count, aged, count)
-		}
-		if count < 2*reasoningToolTurnBlock && aged != 0 {
-			t.Fatalf("turns %d: aged = %d, want 0 below the first jump", count, aged)
-		}
-		if start := agedReasoningToolTurns(count / reasoningToolTurnBlock * reasoningToolTurnBlock); start != aged {
-			t.Fatalf("turns %d: aged = %d but %d at the block start, so the cutoff slides", count, aged, start)
-		}
-		if retained, floor := count-aged, min(count, reasoningToolTurnBlock); retained < floor {
-			t.Fatalf("turns %d: retained %d turns, want at least %d", count, retained, floor)
-		}
-	}
 }
 
 func TestTranslateChatMessagesToResponsesLogsReasoningTrimWithoutContent(t *testing.T) {

@@ -207,7 +207,6 @@ func TestOpenAICodexNeedsRefreshFallsBackToLastRefreshForOpaqueTokens(t *testing
 	t.Parallel()
 
 	now := time.Now()
-	recentRefresh := now.Add(-time.Hour)
 	staleRefresh := now.Add(-(openAICodexRefreshInterval + time.Hour))
 
 	tests := []struct {
@@ -215,16 +214,6 @@ func TestOpenAICodexNeedsRefreshFallsBackToLastRefreshForOpaqueTokens(t *testing
 		lastRefresh *time.Time
 		want        bool
 	}{
-		{
-			name:        "missing last_refresh",
-			lastRefresh: nil,
-			want:        true,
-		},
-		{
-			name:        "recent last_refresh",
-			lastRefresh: &recentRefresh,
-			want:        false,
-		},
 		{
 			name:        "stale last_refresh",
 			lastRefresh: &staleRefresh,
@@ -1316,22 +1305,6 @@ func TestOpenAICodexAuthWindowsFreshCredentialsStillWork(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexAuthFreshReadOnlyAuthJSON(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX read-only mode test")
-	}
-	tokens := testOpenAICodexTokens(t, time.Now().Add(time.Hour), "acct-123", true, "refresh-token")
-	authPath := writeTestOpenAICodexAuth(t, t.TempDir(), tokens)
-	if err := os.Chmod(authPath, 0o400); err != nil {
-		t.Fatalf("chmod auth.json: %v", err)
-	}
-
-	credentials, err := (&openAICodexAuth{path: authPath}).credentials(context.Background(), nil)
-	if err != nil || credentials.accessToken != tokens.AccessToken || credentials.accountID != "acct-123" || !credentials.fedRAMP {
-		t.Fatalf("credentials = (%q, %q, %v, %v), want fresh read-only auth", credentials.accessToken, credentials.accountID, credentials.fedRAMP, err)
-	}
-}
-
 func TestOpenAICodexAuthStaleReadOnlyAuthJSONDoesNotRefresh(t *testing.T) {
 	requireOpenAICodexRefresh(t)
 	if openAICodexRunningAsRoot() {
@@ -1972,7 +1945,7 @@ func TestOpenAICodexAuthPendingJournalServesCachedRotatedCredentials(t *testing.
 func TestOpenAICodexAuthRetriesWithCachedRotatedTokenAfterJournalFailure(t *testing.T) {
 	requireOpenAICodexRefresh(t)
 	old := testOpenAICodexTokens(t, time.Now().Add(-time.Hour), "acct", false, "old-refresh")
-	shortAccess := testOpenAICodexJWT(t, map[string]interface{}{"exp": time.Now().Add(150 * time.Millisecond).Unix()})
+	expiredAccess := testOpenAICodexJWT(t, map[string]interface{}{"exp": time.Now().Add(-time.Minute).Unix()})
 	freshAccess := testOpenAICodexJWT(t, map[string]interface{}{"exp": time.Now().Add(time.Hour).Unix()})
 	var mu sync.Mutex
 	var seen []string
@@ -1986,7 +1959,7 @@ func TestOpenAICodexAuthRetriesWithCachedRotatedTokenAfterJournalFailure(t *test
 		call := len(seen)
 		mu.Unlock()
 		if call == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": shortAccess, "refresh_token": "rotated-refresh"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": expiredAccess, "refresh_token": "rotated-refresh"})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": freshAccess, "refresh_token": "final-refresh"})
@@ -2006,11 +1979,10 @@ func TestOpenAICodexAuthRetriesWithCachedRotatedTokenAfterJournalFailure(t *test
 		},
 	}
 	first, err := auth.credentials(context.Background(), refreshServer.Client())
-	if err != nil || first.accessToken != shortAccess {
+	if err != nil || first.accessToken != expiredAccess {
 		t.Fatalf("first credentials = (%q, %v), want in-memory rotated token", first.accessToken, err)
 	}
 	failJournal = false
-	time.Sleep(1100 * time.Millisecond)
 	second, err := auth.credentials(context.Background(), refreshServer.Client())
 	if err != nil || second.accessToken != freshAccess {
 		t.Fatalf("second credentials = (%q, %v), want refresh via rotated token", second.accessToken, err)

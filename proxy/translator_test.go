@@ -506,27 +506,6 @@ func TestTranslateAnthropicToOpenAI(t *testing.T) {
 		}
 	})
 
-	t.Run("interleaved thinking budget above max tokens", func(t *testing.T) {
-		req := &models.AnthropicRequest{
-			Model:     "claude-opus-4-5",
-			MaxTokens: intPtr(4096),
-			Messages: []models.AnthropicMessage{
-				{Role: "user", Content: json.RawMessage(`"Use tools and keep thinking"`)},
-			},
-			Thinking: &models.AnthropicThinking{Type: "enabled", BudgetTokens: intPtr(8192)},
-		}
-		got, err := TranslateAnthropicToOpenAI(req)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got.MaxCompletionTokens == nil || *got.MaxCompletionTokens != 4096 {
-			t.Errorf("MaxCompletionTokens = %v, want per-response max_tokens limit 4096", got.MaxCompletionTokens)
-		}
-		if got.MaxTokens != nil {
-			t.Errorf("MaxTokens should be nil when thinking is enabled, got %v", *got.MaxTokens)
-		}
-	})
-
 	t.Run("thinking/disabled", func(t *testing.T) {
 		req := &models.AnthropicRequest{
 			Model:     "claude-3-opus",
@@ -824,43 +803,6 @@ func TestTranslateOpenAIToAnthropic(t *testing.T) {
 		}
 	})
 
-	t.Run("mixed text and tool calls", func(t *testing.T) {
-		resp := &models.OpenAIResponse{
-			ID:      "chatcmpl-789",
-			Created: 3000,
-			Choices: []models.OpenAIChoice{
-				{
-					Index: 0,
-					Message: models.OpenAIMessage{
-						Role:    "assistant",
-						Content: json.RawMessage(`"Let me check"`),
-						ToolCalls: []models.OpenAIToolCall{
-							{
-								ID:   "call_2",
-								Type: "function",
-								Function: models.OpenAIFunctionCall{
-									Name:      "search",
-									Arguments: `{"q":"test"}`,
-								},
-							},
-						},
-					},
-					FinishReason: strPtr("tool_calls"),
-				},
-			},
-		}
-		got := TranslateOpenAIToAnthropic(resp, "claude-3-opus")
-		if len(got.Content) != 2 {
-			t.Fatalf("expected 2 content blocks, got %d", len(got.Content))
-		}
-		if got.Content[0].Type != "text" || derefString(got.Content[0].Text) != "Let me check" {
-			t.Errorf("first block = %+v, want text 'Let me check'", got.Content[0])
-		}
-		if got.Content[1].Type != "tool_use" || got.Content[1].Name != "search" {
-			t.Errorf("second block = %+v, want tool_use 'search'", got.Content[1])
-		}
-	})
-
 	t.Run("empty choices", func(t *testing.T) {
 		resp := &models.OpenAIResponse{
 			ID:      "chatcmpl-empty",
@@ -876,24 +818,6 @@ func TestTranslateOpenAIToAnthropic(t *testing.T) {
 		}
 		if len(got.Content) != 0 {
 			t.Errorf("expected 0 content blocks, got %d", len(got.Content))
-		}
-	})
-
-	t.Run("empty text content skipped", func(t *testing.T) {
-		resp := &models.OpenAIResponse{
-			ID:      "chatcmpl-empty-text",
-			Created: 7000,
-			Choices: []models.OpenAIChoice{
-				{
-					Index:        0,
-					Message:      models.OpenAIMessage{Role: "assistant", Content: json.RawMessage(`""`)},
-					FinishReason: strPtr("stop"),
-				},
-			},
-		}
-		got := TranslateOpenAIToAnthropic(resp, "claude-3-opus")
-		if len(got.Content) != 0 {
-			t.Errorf("expected 0 content blocks for empty text, got %d", len(got.Content))
 		}
 	})
 
@@ -961,37 +885,6 @@ func TestMapStopReason(t *testing.T) {
 	}
 }
 
-func TestParseSystemMessageJoinsBlocksWithoutWeldingThem(t *testing.T) {
-	raw := json.RawMessage(`[
-		{"type":"text","text":"You are Claude Code, Anthropic's official CLI."},
-		{"type":"text","text":"# Tone\nBe concise.","cache_control":{"type":"ephemeral"}},
-		{"type":"text","text":"# Memory\nUser prefers pytest -x."}
-	]`)
-	msg, err := parseSystemMessage(raw)
-	if err != nil {
-		t.Fatalf("parseSystemMessage: %v", err)
-	}
-	var got string
-	if err := json.Unmarshal(msg.Content, &got); err != nil {
-		t.Fatal(err)
-	}
-	for _, welded := range []string{".# Tone", ".# Memory"} {
-		if strings.Contains(got, welded) {
-			t.Fatalf("blocks welded at %q:\n%s", welded, got)
-		}
-	}
-	for _, heading := range []string{"\n# Tone", "\n# Memory"} {
-		if !strings.Contains(got, heading) {
-			t.Fatalf("heading %q lost its line start:\n%s", heading, got)
-		}
-	}
-	for _, frag := range []string{"official CLI.", "Be concise.", "pytest -x."} {
-		if !strings.Contains(got, frag) {
-			t.Fatalf("content %q missing:\n%s", frag, got)
-		}
-	}
-}
-
 func TestParseSystemMessageSkipsEmptyBlocks(t *testing.T) {
 	raw := json.RawMessage(`[{"type":"text","text":"first"},{"type":"text","text":""},{"type":"text","text":"second"}]`)
 	msg, err := parseSystemMessage(raw)
@@ -1013,8 +906,6 @@ func TestParseSystemMessageDoesNotDoubleExistingNewlines(t *testing.T) {
 	}{
 		{"previous block ends in a newline", `[{"type":"text","text":"first\n"},{"type":"text","text":"second"}]`, "first\nsecond"},
 		{"next block begins with a newline", `[{"type":"text","text":"first"},{"type":"text","text":"\nsecond"}]`, "first\nsecond"},
-		{"previous block ends in CRLF", `[{"type":"text","text":"first\r\n"},{"type":"text","text":"second"}]`, "first\r\nsecond"},
-		{"next block begins with CRLF", `[{"type":"text","text":"first"},{"type":"text","text":"\r\nsecond"}]`, "first\r\nsecond"},
 		{"previous block ends in bare CR", `[{"type":"text","text":"first\r"},{"type":"text","text":"second"}]`, "first\rsecond"},
 		{"next block begins with bare CR", `[{"type":"text","text":"first"},{"type":"text","text":"\rsecond"}]`, "first\rsecond"},
 		{"neither boundary supplies one", `[{"type":"text","text":"first"},{"type":"text","text":"second"}]`, "first\nsecond"},

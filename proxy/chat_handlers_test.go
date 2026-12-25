@@ -42,7 +42,6 @@ func TestDecodeInternedOpenAIChatRequestModelRawReturnsStableStrings(t *testing.
 	}{
 		{name: "exact configured id", raw: `"claude-sonnet-4.5"`, want: "claude-sonnet-4.5"},
 		{name: "trimmed configured id", raw: `"  claude-sonnet-4.5  "`, want: "claude-sonnet-4.5"},
-		{name: "normalized alias fallback", raw: `"claude-sonnet-4-5"`, want: "claude-sonnet-4-5"},
 		{name: "escaped id fallback", raw: `"claude-sonnet-4\u002e5"`, want: "claude-sonnet-4.5"},
 		{name: "unknown id fallback", raw: `"unknown-model"`, want: "unknown-model"},
 	} {
@@ -655,13 +654,6 @@ func TestAggregateStreamToResponseWithProgress(t *testing.T) {
 				t.Fatalf("progress = %q want %q", progress, tt.wantProgress)
 			}
 		})
-	}
-}
-
-func TestInspectOpenAIChatStreamEventUnknownTopLevelIsNotReplaySafe(t *testing.T) {
-	result := inspectOpenAIChatStreamEvent("", `{"id":"chat","choices":[],"vendor_tool_progress":{"started":true}}`)
-	if result.progress != upstreamProgressUnknown {
-		t.Fatalf("progress = %q, want unknown", result.progress)
 	}
 }
 

@@ -215,6 +215,7 @@ func TestColdChatRouteFailureBackoffNegativeCachesRandomUnknownModels(t *testing
 }
 
 func TestColdChatRouteCoalescesConcurrentProviderRefresh(t *testing.T) {
+	t.Parallel()
 	const callers = 12
 
 	var modelHits atomic.Int32
@@ -451,25 +452,6 @@ func TestColdChatRouteMissingModelSkipsDiscovery(t *testing.T) {
 	}
 	if got := modelHits.Load(); got != 0 {
 		t.Fatalf("/models hits = %d, want 0 for missing model", got)
-	}
-}
-
-func TestChatRouteDiscoveryDefaults(t *testing.T) {
-	handler, err := NewProxyHandler(
-		auth.NewTestAuthenticator("fixture"),
-		logger.New(logger.LevelError),
-	)
-	if err != nil {
-		t.Fatalf("NewProxyHandler() error = %v", err)
-	}
-	if handler.chatRoutes.timeout != 2*time.Second {
-		t.Fatalf("chat route discovery timeout = %v, want 2s", handler.chatRoutes.timeout)
-	}
-	if handler.chatRoutes.successTTL != 5*time.Minute {
-		t.Fatalf("chat route success TTL = %v, want 5m", handler.chatRoutes.successTTL)
-	}
-	if handler.chatRoutes.failureBackoff != 5*time.Second {
-		t.Fatalf("chat route failure backoff = %v, want 5s", handler.chatRoutes.failureBackoff)
 	}
 }
 

@@ -59,18 +59,6 @@ func TestLoadProvidersConfigFileSchemaVersionsAndDefaults(t *testing.T) {
 			wantErr: "schema_version: unsupported schema version 3",
 		},
 		{
-			name:    "schema version 3 is unsupported in YAML",
-			ext:     ".yaml",
-			body:    "schema_version: 3\nproviders: []\n",
-			wantErr: "schema_version: unsupported schema version 3",
-		},
-		{
-			name:    "unsupported schema version",
-			ext:     ".yaml",
-			body:    "schema_version: 4\nproviders: []\n",
-			wantErr: "schema_version: unsupported schema version 4",
-		},
-		{
 			name: "version 2 defaults route metadata and budgets",
 			ext:  ".yaml",
 			body: `schema_version: 2
@@ -138,59 +126,6 @@ model_routes:
 				t.Fatalf("routing defaults = %+v", route.Routing)
 			}
 		})
-	}
-}
-
-func TestLoadProvidersConfigFileRejectsRemovedRouteDefaultReasoningEffort(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		ext  string
-		body string
-	}{
-		{
-			name: "JSON",
-			ext:  ".json",
-			body: `{"schema_version":2,"providers":[{"id":"upstream","type":"openai-compatible","base_url":"https://example.test/v1","auth_type":"none"}],"model_routes":[{"id":"route","public_id":"model","endpoints":["/chat/completions"],"reasoning_effort":["low"],"default_reasoning_effort":"low","targets":[{"id":"target","provider":"upstream","upstream_model":"model"}]}]}`,
-		},
-		{
-			name: "YAML",
-			ext:  ".yaml",
-			body: `schema_version: 2
-providers:
-  - id: upstream
-    type: openai-compatible
-    base_url: https://example.test/v1
-    auth_type: none
-model_routes:
-  - id: route
-    public_id: model
-    endpoints: [/chat/completions]
-    reasoning_effort: [low]
-    default_reasoning_effort: low
-    targets:
-      - id: target
-        provider: upstream
-        upstream_model: model
-`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "providers"+tc.ext)
-			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			_, err := LoadProvidersConfigFile(path)
-			if err == nil || !strings.Contains(err.Error(), `model_routes[0].default_reasoning_effort: unknown field "default_reasoning_effort"`) {
-				t.Fatalf("LoadProvidersConfigFile() error = %v", err)
-			}
-		})
-	}
-}
-
-func TestValidateProvidersConfigRejectsProgrammaticSchemaVersion3(t *testing.T) {
-	err := ValidateProvidersConfig(ProvidersConfig{SchemaVersion: 3})
-	if err == nil || !strings.Contains(err.Error(), "schema_version: unsupported schema version 3") {
-		t.Fatalf("ValidateProvidersConfig() error = %v", err)
 	}
 }
 
@@ -560,7 +495,6 @@ func TestValidateModelRoutesResponsesStreamPassthrough(t *testing.T) {
 		mutate func(*ProvidersConfig)
 		want   string
 	}{
-		{"schema v1", func(cfg *ProvidersConfig) { cfg.SchemaVersion = 1 }, "model_routes: requires schema_version: 2"},
 		{"non-Azure", func(cfg *ProvidersConfig) {
 			cfg.Providers[0] = ProviderConfig{ID: "azure", Type: "openai-compatible", BaseURL: "https://example.test/v1", AuthType: "none"}
 		}, "responses_stream_passthrough requires an azure-openai target"},

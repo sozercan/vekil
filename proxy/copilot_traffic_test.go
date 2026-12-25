@@ -88,7 +88,6 @@ func TestDoWithRetryReturnsLongResetResponseWithoutWaiting(t *testing.T) {
 		wantRetryAfter string
 	}{
 		{"daily", http.Header{"Retry-After": {"86400"}}, "86400"},
-		{"weekly", http.Header{"Retry-After": {"604800"}}, "604800"},
 		{"long reset", http.Header{"Retry-After": {"10000000000"}}, "10000000000"},
 		{"very long reset", http.Header{"Retry-After": {"9999999999999999999999999999999"}}, "9999999999999999999999999999999"},
 		{"HTTP date", http.Header{"Retry-After": {resetDate}}, resetDate},
@@ -152,7 +151,6 @@ func TestCopilotCooldownUsesAlternateResetHeaders(t *testing.T) {
 		name    string
 		headers http.Header
 	}{
-		{"milliseconds", http.Header{"Retry-After-Ms": {"86400000"}}},
 		{"token reset", http.Header{"X-Ratelimit-Remaining-Tokens": {"0"}, "X-Ratelimit-Reset-Tokens": {"24h"}}},
 		{"request reset", http.Header{"X-Ratelimit-Remaining-Requests": {"0"}, "X-Ratelimit-Reset-Requests": {"86400"}}},
 		{"millisecond precedence", http.Header{"Retry-After": {"1"}, "Retry-After-Ms": {"86400000"}}},

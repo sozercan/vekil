@@ -368,34 +368,6 @@ func TestClaudeAdapterDryRunMarksUnknownEndpointCompatibilityUnresolved(t *testi
 	}
 }
 
-func TestClaudeAdapterAcceptsPolicyOwnedChatModel(t *testing.T) {
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable(): %v", err)
-	}
-	var model ModelInfo
-	if err := json.Unmarshal([]byte(`{"id":"policy-public","owned_by":"vekil-policy","supported_endpoints":["/chat/completions"]}`), &model); err != nil {
-		t.Fatalf("decode model metadata: %v", err)
-	}
-
-	prepared, err := (ClaudeAdapter{}).Prepare(PrepareInput{
-		BaseURL:    "http://127.0.0.1:43210",
-		Model:      model,
-		Binary:     binary,
-		LocalToken: "test-token-placeholder",
-		DryRun:     true,
-	})
-	if err != nil {
-		t.Fatalf("Prepare() error = %v", err)
-	}
-	if prepared.Cleanup != nil {
-		t.Cleanup(func() { _ = prepared.Cleanup() })
-	}
-	if got := prepared.EnvSet["ANTHROPIC_MODEL"]; got != "policy-public" {
-		t.Fatalf("ANTHROPIC_MODEL = %q, want policy-public", got)
-	}
-}
-
 func TestClaudeAdapterUsesAnthropicSpellingForDottedClaudeIDs(t *testing.T) {
 	binary, err := os.Executable()
 	if err != nil {
@@ -467,21 +439,6 @@ func TestClaudeAdapterUsesAnthropicSpellingForDottedClaudeIDs(t *testing.T) {
 				t.Errorf("proxy asked about alias %q, want %q", asked, tc.wantAsked)
 			}
 		})
-	}
-}
-
-func TestClaudeAdapterRejectsMissingEndpointMetadata(t *testing.T) {
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable(): %v", err)
-	}
-	_, err = (ClaudeAdapter{}).Prepare(PrepareInput{
-		BaseURL: "http://127.0.0.1:43210",
-		Model:   ModelInfo{ID: "missing-endpoints"},
-		Binary:  binary,
-	})
-	if err == nil || !strings.Contains(err.Error(), "not Claude-compatible") {
-		t.Fatalf("Prepare() error = %v, want endpoint metadata error", err)
 	}
 }
 

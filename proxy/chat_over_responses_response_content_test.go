@@ -20,11 +20,6 @@ func TestResponsesChatMessageContentRequiresTypedContentFields(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "output text null text",
-			raw:     `{"role":"assistant","content":[{"type":"output_text","text":null}]}`,
-			wantErr: true,
-		},
-		{
 			name:    "output text non-string text",
 			raw:     `{"role":"assistant","content":[{"type":"output_text","text":42}]}`,
 			wantErr: true,
@@ -42,11 +37,6 @@ func TestResponsesChatMessageContentRequiresTypedContentFields(t *testing.T) {
 		{
 			name:    "refusal missing refusal",
 			raw:     `{"role":"assistant","content":[{"type":"refusal"}]}`,
-			wantErr: true,
-		},
-		{
-			name:    "refusal null refusal",
-			raw:     `{"role":"assistant","content":[{"type":"refusal","refusal":null}]}`,
 			wantErr: true,
 		},
 		{

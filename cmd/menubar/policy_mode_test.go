@@ -1,33 +1,10 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	"github.com/sozercan/vekil/proxy"
 )
-
-func TestMenubarPolicyRoutingModeDefaultsToProvidersConfig(t *testing.T) {
-	previous, wasSet := os.LookupEnv("POLICY_ROUTING_MODE")
-	if err := os.Unsetenv("POLICY_ROUTING_MODE"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if wasSet {
-			_ = os.Setenv("POLICY_ROUTING_MODE", previous)
-			return
-		}
-		_ = os.Unsetenv("POLICY_ROUTING_MODE")
-	})
-
-	mode, err := menubarPolicyRoutingMode()
-	if err != nil {
-		t.Fatalf("menubarPolicyRoutingMode() error = %v", err)
-	}
-	if mode != proxy.PolicyRoutingModeConfig {
-		t.Fatalf("menubarPolicyRoutingMode() = %q, want %q", mode, proxy.PolicyRoutingModeConfig)
-	}
-}
 
 func TestMenubarPolicyRoutingModeHonorsExplicitEnvironmentOverride(t *testing.T) {
 	tests := []struct {

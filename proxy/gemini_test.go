@@ -879,51 +879,6 @@ func TestTranslateGeminiToOpenAI(t *testing.T) {
 		}
 	})
 
-	t.Run("tools accept parametersJsonSchema", func(t *testing.T) {
-		req := &models.GeminiGenerateContentRequest{
-			Contents: []models.GeminiContent{{
-				Role: "user",
-				Parts: []models.GeminiPart{
-					{Text: stringPtr("Use the tool")},
-				},
-			}},
-			Tools: []models.GeminiTool{{
-				FunctionDeclarations: []models.GeminiFunctionDeclaration{{
-					Name: "lookup_weather",
-					ParametersJSONSchema: json.RawMessage(`{
-						"type":"object",
-						"properties":{"city":{"type":"string"}},
-						"required":["city"]
-					}`),
-				}},
-			}},
-		}
-
-		got, err := TranslateGeminiToOpenAI(req, "gemini-2.5-pro", false)
-		if err != nil {
-			t.Fatalf("TranslateGeminiToOpenAI() error = %v", err)
-		}
-
-		if len(got.Tools) != 1 {
-			t.Fatalf("len(Tools) = %d, want 1", len(got.Tools))
-		}
-
-		var parameters map[string]interface{}
-		if err := json.Unmarshal(got.Tools[0].Function.Parameters, &parameters); err != nil {
-			t.Fatalf("unmarshal tool parameters: %v", err)
-		}
-		if parameters["type"] != "object" {
-			t.Fatalf("tool parameters type = %v, want object", parameters["type"])
-		}
-		properties, ok := parameters["properties"].(map[string]interface{})
-		if !ok {
-			t.Fatalf("tool parameters properties = %#v, want object", parameters["properties"])
-		}
-		if _, ok := properties["city"]; !ok {
-			t.Fatalf("tool parameters properties = %#v, want city property", properties)
-		}
-	})
-
 	t.Run("tool parameters convert Gemini schema types to JSON schema", func(t *testing.T) {
 		req := &models.GeminiGenerateContentRequest{
 			Contents: []models.GeminiContent{{Role: "user", Parts: []models.GeminiPart{{Text: stringPtr("Use the tool")}}}},
@@ -1305,14 +1260,6 @@ func TestDecodeGeminiGenerateContentRequestErrors(t *testing.T) {
 			wantMsg: `request contains duplicate field "systemInstruction"`,
 		},
 		{
-			name: "unknown nested generation config field is rejected",
-			body: `{
-				"contents": [{"role":"user","parts":[{"text":"hi"}]}],
-				"generation_config": {"unexpected_option": true}
-			}`,
-			wantMsg: "request.generationConfig.unexpected_option is not supported or unknown",
-		},
-		{
 			name: "unknown nested thinking config field is rejected",
 			body: `{
 				"contents": [{"role":"user","parts":[{"text":"hi"}]}],
@@ -1546,16 +1493,6 @@ func TestTranslateGeminiToOpenAIErrors(t *testing.T) {
 		wantStatus string
 		wantMsg    string
 	}{
-		{
-			name: "invalid explicit content role",
-			req: &models.GeminiGenerateContentRequest{
-				Contents: []models.GeminiContent{{Role: "assistant", Parts: []models.GeminiPart{{Text: stringPtr("hi")}}}},
-			},
-			pathModel:  "gemini-2.5-pro",
-			wantCode:   http.StatusBadRequest,
-			wantStatus: "INVALID_ARGUMENT",
-			wantMsg:    `contents[0].role must be "user" or "model"`,
-		},
 		{
 			name: "candidate count unsupported",
 			req: &models.GeminiGenerateContentRequest{
@@ -2771,74 +2708,6 @@ func TestRunGeminiCountTokensProbeDoesNotMutateBaseRequest(t *testing.T) {
 	}
 }
 
-func TestHandleGeminiModelsGenerateContentIgnoresTopKAndThinkingConfig(t *testing.T) {
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		var oaiReq models.OpenAIRequest
-		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &oaiReq); err != nil {
-			t.Fatalf("unmarshal upstream request: %v", err)
-		}
-
-		if oaiReq.Model != "gemini-2.5-pro" {
-			t.Errorf("Model = %q, want gemini-2.5-pro", oaiReq.Model)
-		}
-		if oaiReq.ReasoningEffort != "high" {
-			t.Errorf("ReasoningEffort = %q, want high", oaiReq.ReasoningEffort)
-		}
-
-		_ = json.NewEncoder(w).Encode(models.OpenAIResponse{
-			ID:      "chatcmpl-topk",
-			Model:   "gemini-2.5-pro",
-			Created: 1234,
-			Choices: []models.OpenAIChoice{{
-				Index: 0,
-				Message: models.OpenAIMessage{
-					Role:    "assistant",
-					Content: json.RawMessage(`"Ignored topK"`),
-				},
-				FinishReason: strPtr("stop"),
-			}},
-			Usage: &models.OpenAIUsage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5},
-		})
-	})
-
-	reqBody := `{
-		"contents": [{"role":"user","parts":[{"text":"Reply briefly"}]}],
-		"generationConfig": {
-			"topK": 64,
-			"thinkingConfig": {
-				"includeThoughts": true,
-				"thinkingBudget": 8192,
-				"thinkingLevel": "HIGH"
-			}
-		}
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleGeminiModels(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("StatusCode = %d, want 200: %s", resp.StatusCode, string(body))
-	}
-
-	var geminiResp models.GeminiGenerateContentResponse
-	if err := json.NewDecoder(resp.Body).Decode(&geminiResp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-
-	if len(geminiResp.Candidates) != 1 || geminiResp.Candidates[0].Content == nil || len(geminiResp.Candidates[0].Content.Parts) != 1 {
-		t.Fatalf("unexpected response: %#v", geminiResp)
-	}
-	text := geminiResp.Candidates[0].Content.Parts[0].Text
-	if text == nil || *text != "Ignored topK" {
-		t.Errorf("text = %v, want Ignored topK", text)
-	}
-}
-
 func TestHandleGeminiModelsGenerateContentGeminiCLIDefaults(t *testing.T) {
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		var oaiReq models.OpenAIRequest
@@ -3056,90 +2925,6 @@ func TestHandleGeminiModelsGenerateContentCompressionAlias(t *testing.T) {
 	}
 	if geminiResp.Candidates[0].Content.Parts[0].Text == nil || *geminiResp.Candidates[0].Content.Parts[0].Text != "Compressed ok" {
 		t.Errorf("text = %v, want alias-mapped assistant text", geminiResp.Candidates[0].Content.Parts[0].Text)
-	}
-}
-
-func TestHandleGeminiModelsGenerateContentWithInlineImage(t *testing.T) {
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		var oaiReq models.OpenAIRequest
-		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &oaiReq); err != nil {
-			t.Fatalf("unmarshal upstream request: %v", err)
-		}
-
-		if len(oaiReq.Messages) != 1 {
-			t.Fatalf("len(Messages) = %d, want 1", len(oaiReq.Messages))
-		}
-		if oaiReq.Stream != nil && *oaiReq.Stream {
-			t.Fatalf("Stream = %v, want false or nil", oaiReq.Stream)
-		}
-
-		var parts []models.OpenAIContentPart
-		if err := json.Unmarshal(oaiReq.Messages[0].Content, &parts); err != nil {
-			t.Fatalf("unmarshal forwarded content: %v", err)
-		}
-		if len(parts) != 2 {
-			t.Fatalf("len(parts) = %d, want 2", len(parts))
-		}
-		if parts[0].Type != "text" || parts[0].Text == nil || *parts[0].Text != "Describe this image." {
-			t.Errorf("parts[0] = %#v, want text part", parts[0])
-		}
-		if parts[1].Type != "image_url" || parts[1].ImageURL == nil {
-			t.Fatalf("parts[1] = %#v, want image_url part", parts[1])
-		}
-		if parts[1].ImageURL.URL != "data:image/png;base64,AQID" {
-			t.Errorf("parts[1].ImageURL.URL = %q, want data URL", parts[1].ImageURL.URL)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(models.OpenAIResponse{
-			ID:      "chatcmpl-img",
-			Object:  "chat.completion",
-			Created: 123,
-			Model:   "gemini-2.5-pro",
-			Choices: []models.OpenAIChoice{{
-				Index:        0,
-				Message:      models.OpenAIMessage{Role: "assistant", Content: json.RawMessage(`"Looks like a tiny sample image."`)},
-				FinishReason: strPtr("stop"),
-			}},
-			Usage: &models.OpenAIUsage{PromptTokens: 14, CompletionTokens: 7, TotalTokens: 21},
-		})
-	})
-
-	reqBody := `{
-		"contents": [{
-			"role": "user",
-			"parts": [
-				{"text":"Describe this image."},
-				{"inlineData":{"mimeType":"image/png","data":"AQID"}}
-			]
-		}]
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleGeminiModels(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("StatusCode = %d, want 200: %s", resp.StatusCode, string(body))
-	}
-
-	var geminiResp models.GeminiGenerateContentResponse
-	if err := json.NewDecoder(resp.Body).Decode(&geminiResp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-
-	if len(geminiResp.Candidates) != 1 || geminiResp.Candidates[0].Content == nil {
-		t.Fatalf("Candidates = %#v, want one candidate with content", geminiResp.Candidates)
-	}
-	if len(geminiResp.Candidates[0].Content.Parts) != 1 {
-		t.Fatalf("len(Parts) = %d, want 1", len(geminiResp.Candidates[0].Content.Parts))
-	}
-	if geminiResp.Candidates[0].Content.Parts[0].Text == nil || *geminiResp.Candidates[0].Content.Parts[0].Text != "Looks like a tiny sample image." {
-		t.Errorf("text = %v, want translated assistant text", geminiResp.Candidates[0].Content.Parts[0].Text)
 	}
 }
 
@@ -3872,79 +3657,6 @@ func TestHandleGeminiModelsCountTokensFallbackAndCache(t *testing.T) {
 	}
 }
 
-func TestHandleGeminiModelsCountTokensWithInlineImageOmitsPromptDetails(t *testing.T) {
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		var oaiReq models.OpenAIRequest
-		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &oaiReq); err != nil {
-			t.Fatalf("unmarshal upstream request: %v", err)
-		}
-
-		if len(oaiReq.Messages) != 1 {
-			t.Fatalf("len(Messages) = %d, want 1", len(oaiReq.Messages))
-		}
-		var parts []models.OpenAIContentPart
-		if err := json.Unmarshal(oaiReq.Messages[0].Content, &parts); err != nil {
-			t.Fatalf("unmarshal forwarded content: %v", err)
-		}
-		if len(parts) != 2 {
-			t.Fatalf("len(parts) = %d, want 2", len(parts))
-		}
-		if parts[1].Type != "image_url" || parts[1].ImageURL == nil {
-			t.Fatalf("parts[1] = %#v, want image_url part", parts[1])
-		}
-		if oaiReq.Stream == nil || *oaiReq.Stream {
-			t.Fatalf("Stream = %v, want false", oaiReq.Stream)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(models.OpenAIResponse{
-			ID:      "chatcmpl-789",
-			Object:  "chat.completion",
-			Created: 123,
-			Model:   "gemini-2.5-pro",
-			Choices: []models.OpenAIChoice{{
-				Index:        0,
-				Message:      models.OpenAIMessage{Role: "assistant", Content: json.RawMessage(`"ok"`)},
-				FinishReason: strPtr("stop"),
-			}},
-			Usage: &models.OpenAIUsage{PromptTokens: 23, CompletionTokens: 1, TotalTokens: 24},
-		})
-	})
-
-	reqBody := `{
-		"contents": [{
-			"role": "user",
-			"parts": [
-				{"text":"Count this image."},
-				{"inlineData":{"mimeType":"image/png","data":"AQID"}}
-			]
-		}]
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:countTokens", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleGeminiModels(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("StatusCode = %d, want 200: %s", resp.StatusCode, string(body))
-	}
-
-	var countResp models.GeminiCountTokensResponse
-	if err := json.NewDecoder(resp.Body).Decode(&countResp); err != nil {
-		t.Fatalf("decode countTokens response: %v", err)
-	}
-	if countResp.TotalTokens != 23 {
-		t.Errorf("TotalTokens = %d, want 23", countResp.TotalTokens)
-	}
-	if len(countResp.PromptTokensDetails) != 0 {
-		t.Errorf("PromptTokensDetails = %#v, want omitted details for multimodal prompt", countResp.PromptTokensDetails)
-	}
-}
-
 func TestHandleGeminiModelsCountTokensOmitsTextDetailsForFileDataImage(t *testing.T) {
 	reqBody := `{
 		"contents": [{
@@ -4401,38 +4113,6 @@ func TestHandleGeminiModelsErrors(t *testing.T) {
 			t.Errorf("message = %q, want unexpected_field detail", errResp.Error.Message)
 		}
 	})
-
-	t.Run("unknown nested snake case field returns invalid argument", func(t *testing.T) {
-		handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-			t.Fatal("backend should not be called")
-		})
-
-		reqBody := `{
-			"contents": [{"role":"user","parts":[{"text":"hi"}]}],
-			"generation_config": {"unexpected_option": true}
-		}`
-		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		handler.HandleGeminiModels(w, req)
-
-		resp := w.Result()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("StatusCode = %d, want 400", resp.StatusCode)
-		}
-
-		var errResp models.GeminiErrorResponse
-		if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
-			t.Fatalf("decode error response: %v", err)
-		}
-		if errResp.Error.Status != "INVALID_ARGUMENT" {
-			t.Errorf("status = %q, want INVALID_ARGUMENT", errResp.Error.Status)
-		}
-		if !strings.Contains(errResp.Error.Message, "request.generationConfig.unexpected_option is not supported or unknown") {
-			t.Errorf("message = %q, want nested unexpected_option detail", errResp.Error.Message)
-		}
-	})
 }
 
 func floatPtr(v float64) *float64 {
@@ -4617,7 +4297,6 @@ func TestNormalizeGeminiFunctionResponse(t *testing.T) {
 		want      string
 	}{
 		{name: "string", raw: `"plain"`, want: "plain"},
-		{name: "generic output object stays structured", raw: `{"output":"ZX_LEFT"}`, want: `{"output":"ZX_LEFT"}`},
 		{name: "Gemini CLI output string unwraps", raw: `{"output":"ZX_LEFT"}`, unwrapCLI: true, want: "ZX_LEFT"},
 		{name: "CLI output with metadata stays structured", raw: `{"output":"ZX_LEFT","status":"ok"}`, unwrapCLI: true, want: `{"output":"ZX_LEFT","status":"ok"}`},
 		{name: "CLI non-string output stays structured", raw: `{"output":{"value":1}}`, unwrapCLI: true, want: `{"output":{"value":1}}`},

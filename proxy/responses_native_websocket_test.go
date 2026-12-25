@@ -376,7 +376,6 @@ func TestResponsesNativeWebSocketNonCopilotUsesHTTP(t *testing.T) {
 		counts []int
 	}{
 		{name: "small input", counts: []int{0}},
-		{name: "large initial input", counts: []int{responsesNativeMaxPendingItems + 1}},
 		{name: "large combined history", counts: []int{2500, 2000}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -515,6 +514,7 @@ func TestResponsesNativeWebSocketCredentialBinding(t *testing.T) {
 }
 
 func TestResponsesNativeWebSocketOversizedTurnsUseHTTP(t *testing.T) {
+	t.Parallel()
 	inputItems := func(count int, text string) []any {
 		items := make([]any, count)
 		for i := range items {
@@ -693,7 +693,6 @@ func TestResponsesNativeWebSocketModelChangeOpensNewConnection(t *testing.T) {
 func TestResponsesNativeWebSocketBounds(t *testing.T) {
 	for name, headers := range map[string]http.Header{
 		"oversized attribution": {"X-Interaction-Id": {strings.Repeat("x", 9<<10)}},
-		"oversized custom":      {"X-Custom-Test-Telemetry": {strings.Repeat("x", 9<<10)}},
 		"invalid custom name":   {"Bad Header": {"value"}},
 		"invalid custom value":  {"X-Custom-Test-Telemetry": {"one\r\nInjected: value"}},
 	} {

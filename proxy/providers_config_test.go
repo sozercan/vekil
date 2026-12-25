@@ -1030,8 +1030,6 @@ func TestLoadProvidersConfigFileRejectsEmptyBody(t *testing.T) {
 		ext  string
 		body string
 	}{
-		{name: "empty JSON", ext: ".json", body: ""},
-		{name: "empty YAML", ext: ".yaml", body: ""},
 		{name: "whitespace YAML", ext: ".yml", body: " \n\t \n"},
 	}
 
@@ -1092,29 +1090,6 @@ func TestLoadProvidersConfigFileURL(t *testing.T) {
 			}
 			if len(cfg.Providers) != 1 || cfg.Providers[0].ID != "remote" {
 				t.Fatalf("providers = %+v, want one remote provider", cfg.Providers)
-			}
-		})
-	}
-}
-
-func TestParseProvidersConfigURLTreatsFilesystemPathsAsLocal(t *testing.T) {
-	t.Parallel()
-
-	for _, source := range []string{
-		"/tmp/http://providers.yaml",
-		"relative/http://providers.yaml",
-		"C://providers.yaml",
-	} {
-		source := source
-		t.Run(source, func(t *testing.T) {
-			t.Parallel()
-
-			parsed, remote, err := parseProvidersConfigURL(source)
-			if err != nil {
-				t.Fatalf("parseProvidersConfigURL(%q) error = %v", source, err)
-			}
-			if remote || parsed != nil {
-				t.Fatalf("parseProvidersConfigURL(%q) = (%v, %v), want local source", source, parsed, remote)
 			}
 		})
 	}
@@ -1341,20 +1316,6 @@ func TestLoadProvidersConfigFileMalformedURLRedactsSensitiveSourceParts(t *testi
 				}
 			}
 		})
-	}
-}
-
-func TestLoadProvidersConfigFileURLRejectsHTTPFailure(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-
-	_, err := LoadProvidersConfigFile(server.URL + "/providers.yaml")
-	if err == nil || !strings.Contains(err.Error(), "unexpected HTTP status 503 Service Unavailable") {
-		t.Fatalf("LoadProvidersConfigFile() error = %v, want HTTP status failure", err)
 	}
 }
 

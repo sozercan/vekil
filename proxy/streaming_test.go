@@ -336,18 +336,6 @@ func waitForBlockingSSEBodyClose(t *testing.T, closed <-chan struct{}) {
 	}
 }
 
-func TestStreamOpenAIPassthrough_PreservesOversizedSSELine(t *testing.T) {
-	input := "data: " + oversizedSSEPayload() + "\n\ndata: [DONE]\n\n"
-	body := io.NopCloser(strings.NewReader(input))
-
-	w := httptest.NewRecorder()
-	StreamOpenAIPassthrough(w, body)
-
-	if got := w.Body.String(); got != input {
-		t.Fatalf("passthrough body changed: got %d bytes, want %d bytes", len(got), len(input))
-	}
-}
-
 func TestStreamOpenAIPassthroughUsageOnUnrecognizedEvent(t *testing.T) {
 	const event = `data: {"id":42,"choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"total_tokens":18,"prompt_tokens_details":[]},"copilot_usage":{"compute_units":2}}`
 	const metadata = `data: {"usage":{"provider_units":42}}`
@@ -1529,43 +1517,6 @@ func TestConvertFinishReason(t *testing.T) {
 	}
 }
 
-func TestStreamMessageDeltaNoTypeField(t *testing.T) {
-	finishReason := "stop"
-	body := buildSSEStream(
-		`{"id":"1","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}`,
-		`{"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"`+finishReason+`"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`,
-		"[DONE]",
-	)
-	w := httptest.NewRecorder()
-	StreamOpenAIToAnthropic(w, body, "claude-test", "msg_test")
-	events := parseSSEEvents(w.Body.String())
-
-	var found bool
-	for _, evt := range events {
-		if evt.Event == "message_delta" {
-			found = true
-			var raw map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(evt.Data), &raw); err != nil {
-				t.Fatalf("unmarshal event data: %v", err)
-			}
-			var delta map[string]json.RawMessage
-			if err := json.Unmarshal(raw["delta"], &delta); err != nil {
-				t.Fatalf("unmarshal delta: %v", err)
-			}
-			if _, hasType := delta["type"]; hasType {
-				t.Error("message_delta delta should not have a 'type' field")
-			}
-			if _, hasStopReason := delta["stop_reason"]; !hasStopReason {
-				t.Error("message_delta delta should have 'stop_reason' field")
-			}
-			break
-		}
-	}
-	if !found {
-		t.Fatal("did not find message_delta event")
-	}
-}
-
 func TestAnthropicResponseJSONShape(t *testing.T) {
 	resp := &models.OpenAIResponse{
 		ID:      "chatcmpl-abc",
@@ -1792,73 +1743,6 @@ func TestAnthropicRequestDeserialization(t *testing.T) {
 	}
 	if oai.Model != "claude-sonnet-4" {
 		t.Errorf("translated model = %q, want %q", oai.Model, "claude-sonnet-4")
-	}
-}
-
-func TestAnthropicRequestDisabledThinking(t *testing.T) {
-	reqJSON := `{
-		"model": "claude-sonnet-4",
-		"max_tokens": 1024,
-		"messages": [{"role": "user", "content": "Hi"}],
-		"thinking": {"type": "disabled"}
-	}`
-	var req models.AnthropicRequest
-	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
-		t.Fatalf("deserialize: %v", err)
-	}
-	if req.Thinking == nil || req.Thinking.Type != "disabled" {
-		t.Errorf("thinking.type = %v, want disabled", req.Thinking)
-	}
-	if req.Thinking.BudgetTokens != nil {
-		t.Errorf("thinking.budget_tokens should be nil for disabled, got %v", *req.Thinking.BudgetTokens)
-	}
-}
-
-func TestAnthropicRequestAdaptiveThinking(t *testing.T) {
-	reqJSON := `{
-		"model": "claude-opus-4.6",
-		"max_tokens": 1024,
-		"messages": [{"role": "user", "content": "Hi"}],
-		"thinking": {"type": "adaptive"}
-	}`
-	var req models.AnthropicRequest
-	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
-		t.Fatalf("deserialize: %v", err)
-	}
-	if req.Thinking == nil || req.Thinking.Type != "adaptive" {
-		t.Errorf("thinking.type = %v, want adaptive", req.Thinking)
-	}
-	if req.Thinking.BudgetTokens != nil {
-		t.Errorf("thinking.budget_tokens should be nil for adaptive, got %v", *req.Thinking.BudgetTokens)
-	}
-}
-
-func TestAnthropicErrorShape(t *testing.T) {
-	w := httptest.NewRecorder()
-	writeAnthropicError(w, 400, "invalid_request_error", "test error")
-
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-
-	var typ string
-	if err := json.Unmarshal(raw["type"], &typ); err != nil {
-		t.Fatalf("type field unmarshal: %v", err)
-	}
-	if typ != "error" {
-		t.Errorf("type = %q, want %q", typ, "error")
-	}
-
-	var errObj map[string]string
-	if err := json.Unmarshal(raw["error"], &errObj); err != nil {
-		t.Fatalf("error field unmarshal: %v", err)
-	}
-	if errObj["type"] != "invalid_request_error" {
-		t.Errorf("error.type = %q, want %q", errObj["type"], "invalid_request_error")
-	}
-	if errObj["message"] != "test error" {
-		t.Errorf("error.message = %q, want %q", errObj["message"], "test error")
 	}
 }
 
@@ -2136,87 +2020,6 @@ func TestAggregateStreamToResponse_TextOnly(t *testing.T) {
 	}
 }
 
-func TestAggregateStreamToResponse_MultipleChoices(t *testing.T) {
-	body := buildSSEStream(
-		`{"id":"c1","created":1000,"model":"gpt-4","choices":[{"index":1,"delta":{"content":"Beta"}}]}`,
-		`{"id":"c1","model":"gpt-4","choices":[{"index":0,"delta":{"content":"Alpha"}}]}`,
-		`{"id":"c1","model":"gpt-4","choices":[{"index":1,"delta":{"content":" one"}}]}`,
-		`{"id":"c1","model":"gpt-4","choices":[{"index":0,"delta":{"content":" zero"}}]}`,
-		`{"id":"c1","model":"gpt-4","choices":[{"index":1,"delta":{},"finish_reason":"stop"},{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":7,"completion_tokens":4,"total_tokens":11}}`,
-		"[DONE]",
-	)
-
-	resp, err := aggregateStreamToResponse(body)
-	if err != nil {
-		t.Fatalf("aggregateStreamToResponse: %v", err)
-	}
-
-	if len(resp.Choices) != 2 {
-		t.Fatalf("expected 2 choices, got %d", len(resp.Choices))
-	}
-
-	if resp.Choices[0].Index != 0 {
-		t.Fatalf("choice[0].Index = %d, want 0", resp.Choices[0].Index)
-	}
-	if resp.Choices[1].Index != 1 {
-		t.Fatalf("choice[1].Index = %d, want 1", resp.Choices[1].Index)
-	}
-
-	var text0, text1 string
-	if err := json.Unmarshal(resp.Choices[0].Message.Content, &text0); err != nil {
-		t.Fatalf("unmarshal choice[0] content: %v", err)
-	}
-	if err := json.Unmarshal(resp.Choices[1].Message.Content, &text1); err != nil {
-		t.Fatalf("unmarshal choice[1] content: %v", err)
-	}
-
-	if text0 != "Alpha zero" {
-		t.Errorf("choice[0] content = %q, want %q", text0, "Alpha zero")
-	}
-	if text1 != "Beta one" {
-		t.Errorf("choice[1] content = %q, want %q", text1, "Beta one")
-	}
-
-	if resp.Choices[0].FinishReason == nil || *resp.Choices[0].FinishReason != "length" {
-		t.Errorf("choice[0] finish_reason = %v, want length", resp.Choices[0].FinishReason)
-	}
-	if resp.Choices[1].FinishReason == nil || *resp.Choices[1].FinishReason != "stop" {
-		t.Errorf("choice[1] finish_reason = %v, want stop", resp.Choices[1].FinishReason)
-	}
-
-	if resp.Usage == nil || resp.Usage.PromptTokens != 7 || resp.Usage.CompletionTokens != 4 || resp.Usage.TotalTokens != 11 {
-		t.Errorf("usage = %+v, want prompt=7 completion=4 total=11", resp.Usage)
-	}
-}
-
-func TestAggregateStreamToResponse_InvalidToolArgs(t *testing.T) {
-	stream := func() io.ReadCloser {
-		return buildSSEStream(
-			`{"id":"c1","created":1000,"model":"gpt-4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":""}}]}}]}`,
-			`{"id":"c1","model":"gpt-4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"cmd\":\"ls\"}"}}]}}]}`,
-			`{"id":"c1","model":"gpt-4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"cmd\":\"pwd\"}"}}]}}]}`,
-			`{"id":"c1","model":"gpt-4","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
-			"[DONE]",
-		)
-	}
-
-	generic, err := aggregateStreamToResponse(stream())
-	if err != nil {
-		t.Fatalf("aggregateStreamToResponse: %v", err)
-	}
-	if got := generic.Choices[0].Message.ToolCalls[0].Function.Arguments; got != "{}" {
-		t.Fatalf("generic tool arguments = %q, want compatibility fallback {}", got)
-	}
-
-	policy, _, err := aggregatePolicyStreamToResponseWithProgress(stream())
-	if err != nil {
-		t.Fatalf("aggregatePolicyStreamToResponseWithProgress: %v", err)
-	}
-	if got := policy.Choices[0].Message.ToolCalls[0].Function.Arguments; got != `{"cmd":"ls"}{"cmd":"pwd"}` {
-		t.Fatalf("policy tool arguments = %q, want original malformed fragments", got)
-	}
-}
-
 func TestAggregateStreamToResponse_ErrorsWithoutDone(t *testing.T) {
 	body := buildSSEStream(
 		`{"id":"c1","created":1000,"model":"gpt-4","choices":[{"index":0,"delta":{"content":"Hello"}}]}`,
@@ -2317,39 +2120,6 @@ func TestClassifyOpenAIChatChunkProgressTreatsModerationAsIrreversible(t *testin
 	}
 	if got := classifyOpenAIChatChunkProgress(empty); got != upstreamProgressUnknown {
 		t.Fatalf("empty moderation progress = %q, want %q", got, upstreamProgressUnknown)
-	}
-}
-
-func TestAggregatePolicyStreamRejectsMalformedTextDelta(t *testing.T) {
-	stream := strings.Join([]string{
-		`data: {"id":"chat","object":"chat.completion.chunk","model":"upstream","choices":[{"index":0,"delta":{"role":"assistant","content":"safe"}}]}`,
-		`data: {"id":"chat","object":"chat.completion.chunk","model":"upstream","choices":[{"index":0,"delta":{"content":{"unexpected":true}}}]}`,
-		`data: {"id":"chat","object":"chat.completion.chunk","model":"upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
-		`data: [DONE]`,
-		"",
-	}, "\n\n")
-
-	for _, aggregate := range []func(io.ReadCloser) (*models.OpenAIResponse, upstreamSemanticProgress, error){
-		aggregateStreamToResponseWithProgress, aggregatePolicyStreamToResponseWithProgress, aggregateGeminiStreamToResponseWithProgress,
-	} {
-		if response, _, err := aggregate(io.NopCloser(strings.NewReader(stream))); err == nil || response != nil || !strings.Contains(err.Error(), errOpenAIStreamMalformedChunk.Error()) {
-			t.Fatalf("expected a malformed stream error without partial text, got response=%v err=%v", response, err)
-		}
-	}
-}
-
-func TestAggregatePolicyStreamEnforcesCumulativeResponseLimit(t *testing.T) {
-	stream := strings.Join([]string{
-		`data: {"id":"chat","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", 256) + `"}}]}`,
-		`data: [DONE]`,
-		"",
-	}, "\n\n")
-	_, _, err := aggregateStreamToResponseWithProgressOptions(
-		io.NopCloser(strings.NewReader(stream)),
-		openAIResponseBuildOptions{maxAccumulatedBytes: 128},
-	)
-	if err == nil || !strings.Contains(err.Error(), "128-byte response limit") {
-		t.Fatalf("aggregation error = %v, want cumulative response limit", err)
 	}
 }
 

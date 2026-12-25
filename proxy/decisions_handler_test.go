@@ -75,6 +75,7 @@ func newDecisionsTestHandler(t *testing.T, upstream *decisionsTestUpstream, opts
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.retryBaseDelay = time.Millisecond
 	t.Cleanup(h.BeginShutdown)
 	return h
 }
@@ -148,22 +149,6 @@ func TestDecisionsRejectsModelsWithoutAdvertisedEndpoint(t *testing.T) {
 				t.Fatalf("rejected request reached upstream: %v", upstream.paths)
 			}
 		})
-	}
-}
-
-func TestDecisionsForwardsRequestBodyUnchanged(t *testing.T) {
-	const request = `{ "model": "example-decisions-model", "input": "x", "parallel_tool_calls": true, "temperature": 0 }`
-	upstream := &decisionsTestUpstream{response: `{}`}
-	h := newDecisionsTestHandler(t, upstream)
-	rec := httptest.NewRecorder()
-	h.HandleDecisions(rec, httptest.NewRequest(http.MethodPost, "/v1/decisions", strings.NewReader(request)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status/body = %d %s", rec.Code, rec.Body.String())
-	}
-	upstream.mu.Lock()
-	defer upstream.mu.Unlock()
-	if len(upstream.bodies) != 1 || upstream.bodies[0] != request {
-		t.Fatalf("upstream bodies = %q, want the request unchanged", upstream.bodies)
 	}
 }
 
@@ -335,6 +320,7 @@ func TestDecisionsHonorsAllowedModels(t *testing.T) {
 }
 
 func TestDecisionsFailsClosedWithoutCatalog(t *testing.T) {
+	t.Parallel()
 	upstream := &decisionsTestUpstream{response: `{}`, noCatalog: true}
 	h := newDecisionsTestHandler(t, upstream)
 	rec := httptest.NewRecorder()

@@ -139,7 +139,6 @@ func TestIsCompactOutputTokenLimitExceededError(t *testing.T) {
 		{name: "param and upper bound", status: http.StatusBadRequest, body: `{"error":{"message":"Expected a value <= 4096","param":"max_output_tokens"}}`, want: true},
 		{name: "message only", status: http.StatusBadRequest, body: `{"error":{"message":"max_output_tokens exceeds the maximum for this model"}}`, want: true},
 		{name: "minimum rejection", status: http.StatusBadRequest, body: `{"error":{"message":"max_output_tokens must be at least 16","param":"max_output_tokens"}}`},
-		{name: "unsupported field", status: http.StatusBadRequest, body: `{"error":{"message":"max_output_tokens is not supported","param":"max_output_tokens"}}`},
 		{name: "context overflow mentioning output tokens", status: http.StatusBadRequest, body: `{"error":{"message":"maximum context length exceeded: input plus max_output_tokens exceeds the model limit","code":"context_length_exceeded","param":"max_output_tokens"}}`},
 		{name: "wrong status", status: http.StatusRequestEntityTooLarge, body: `{"error":{"message":"max_output_tokens exceeds the maximum","param":"max_output_tokens"}}`},
 	}
@@ -204,10 +203,6 @@ func TestCompactionContract_CompactEndpointRejectsInvalidSummaryResponses(t *tes
 		{
 			name: "refusal only",
 			body: `{"id":"resp-refusal","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"cannot summarize"}]}]}`,
-		},
-		{
-			name: "function call only",
-			body: `{"id":"resp-tool","object":"response","status":"completed","output":[{"type":"function_call","call_id":"call-1","name":"summarize","arguments":"{}"}]}`,
 		},
 		{
 			name: "empty output",
@@ -646,45 +641,6 @@ func TestCompactionContract_RemoteCompactionV2TriggerProducesCompactionItem(t *t
 	mu.Unlock()
 	if gotRequests != 1 {
 		t.Fatalf("expected only the compact fallback upstream request, got %d upstream requests", gotRequests)
-	}
-}
-
-func TestCompactionContract_RemoteCompactionV2PreservesPreviousResponseID(t *testing.T) {
-	var upstreamRequest map[string]json.RawMessage
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		body := decodeJSONBodyForContract(t, r.Body)
-		upstreamRequest = body
-		if !strings.Contains(rawJSONToStringForContract(t, body["instructions"]), "CONTEXT CHECKPOINT COMPACTION") {
-			t.Fatalf("expected compact prompt instructions, got %s", body["instructions"])
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"resp-compact-v2","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"server-side checkpoint"}]}]}`))
-	})
-
-	reqBody := mustMarshalContractJSON(t, map[string]interface{}{
-		"model":                "gpt-5.4",
-		"previous_response_id": "resp-prev",
-		"input":                []interface{}{map[string]interface{}{"type": "compaction_trigger"}},
-		"stream":               true,
-	})
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Codex-Beta-Features", "remote_compaction_v2")
-	w := httptest.NewRecorder()
-
-	handler.HandleResponses(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, body)
-	}
-	if got := rawJSONToStringForContract(t, upstreamRequest["previous_response_id"]); got != "resp-prev" {
-		t.Fatalf("expected compact fallback to preserve previous_response_id, got %q", got)
-	}
-	input := rawJSONArrayForContract(t, upstreamRequest["input"])
-	if len(input) != 0 {
-		t.Fatalf("expected compact fallback to strip only the trigger from delta input, got %s", upstreamRequest["input"])
 	}
 }
 

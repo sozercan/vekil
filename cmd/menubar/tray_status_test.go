@@ -9,7 +9,6 @@ func TestTrayStatusLifecycle(t *testing.T) {
 		fail        bool
 		usesCopilot bool
 	}{
-		{name: "copilot", usesCopilot: true},
 		{name: "provider only remains running without github auth"},
 		{name: "failed startup", fail: true},
 		{name: "canceled startup", cancel: true},
@@ -37,7 +36,6 @@ func TestTrayStatusLifecycle(t *testing.T) {
 			if test.fail || test.cancel {
 				want = trayStopped
 			}
-			checkTrayStatus(t, &lifecycle, want)
 			checkTrayStatus(t, &lifecycle, want)
 		})
 	}

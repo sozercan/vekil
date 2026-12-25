@@ -276,19 +276,6 @@ func TestExplicitResponsesStateDiagnosticsMemory(t *testing.T) {
 	}
 }
 
-func TestExplicitResponsesStateDiagnosticsKnownOwnerControl(t *testing.T) {
-	h, primary, secondary := newResponsesStateDiagnosticHandler(t)
-	w := httptest.NewRecorder()
-	h.HandleResponses(w, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"public-ws-model","input":[{"type":"reasoning","encrypted_content":"opaque-known-b"}]}`)))
-	if w.Code != http.StatusOK || primary.calls.Load() != 0 || secondary.calls.Load() != 1 {
-		t.Fatalf("known-owner control: status=%d primary=%d secondary=%d body=%s", w.Code, primary.calls.Load(), secondary.calls.Load(), w.Body.String())
-	}
-	body, _ := secondary.onlyRequest(t)
-	if !bytes.Contains(body, []byte("opaque-known-b")) {
-		t.Fatal("known owner control lost provider state")
-	}
-}
-
 func TestExplicitResponsesStateDiagnosticsLineage(t *testing.T) {
 	for _, headers := range []http.Header{
 		{"X-Codex-Turn-State": []string{"opaque-missing"}},

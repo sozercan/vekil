@@ -759,6 +759,7 @@ func TestPhysicalAttemptLedgerRecordsDeterministicTTFT(t *testing.T) {
 }
 
 func TestAcceptedStreamingAttemptRemainsInFlightUntilTerminalEvent(t *testing.T) {
+	t.Parallel()
 	reader, writer := io.Pipe()
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -1453,6 +1454,7 @@ func TestDrainRouteAttemptBodyWithTimeoutPublishesCapturedUsageWithoutCleanup(t 
 }
 
 func TestPreparedResponsesCleanupTimeoutSuppressesRetryForLifecycle(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		event string

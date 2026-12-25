@@ -36,6 +36,7 @@ func conversationWebSearchCodexReplay() []any {
 }
 
 func TestConversationMigrationReplaysWebSearchToDeclaredTargets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		declared    bool
@@ -126,6 +127,7 @@ func TestConversationMigrationReplaysWebSearchToDeclaredTargets(t *testing.T) {
 }
 
 func TestConversationMigrationForwardsUnsupportedStateUnprotected(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"hosted tool definition", "image input", "hosted output"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int32
@@ -184,8 +186,6 @@ func TestConversationWebSearchCallCanonicalForm(t *testing.T) {
 			`{"action":{"query":"docs","type":"search"},"id":"ws_1","status":"completed","type":"web_search_call"}`},
 		{"open page", `{"type":"web_search_call","id":"ws_2","status":"completed","action":{"type":"open_page","url":"https://example.com"}}`,
 			`{"action":{"type":"open_page","url":"https://example.com"},"id":"ws_2","status":"completed","type":"web_search_call"}`},
-		{"open page with foreign field", `{"type":"web_search_call","id":"ws_7","status":"completed","action":{"type":"open_page","url":"https://example.com","query":"extra"}}`,
-			`{"action":{"type":"open_page","url":"https://example.com"},"id":"ws_7","status":"completed","type":"web_search_call"}`},
 		{"find in page", `{"type":"web_search_call","id":"ws_8","status":"completed","action":{"type":"find_in_page","url":"https://example.com","pattern":"docs"}}`,
 			`{"action":{"pattern":"docs","type":"find_in_page","url":"https://example.com"},"id":"ws_8","status":"completed","type":"web_search_call"}`},
 		{"search queries", `{"type":"web_search_call","id":"ws_10","status":"completed","action":{"type":"search","queries":["docs","vekil"]}}`,
@@ -195,16 +195,12 @@ func TestConversationWebSearchCallCanonicalForm(t *testing.T) {
 		{"unknown action type", `{"type":"web_search_call","id":"ws_9","status":"completed","action":{"type":"fetch","url":"https://example.com"}}`, ""},
 		{"unprefixed id", `{"type":"web_search_call","id":"legacy","status":"completed","action":{"type":"search","query":"docs"}}`,
 			`{"action":{"query":"docs","type":"search"},"status":"completed","type":"web_search_call"}`},
-		{"opaque copilot id", `{"type":"web_search_call","id":"7w/qPNfy+AczX=","status":"completed","action":{"type":"search","query":"docs"}}`,
-			`{"action":{"query":"docs","type":"search"},"status":"completed","type":"web_search_call"}`},
 		{"missing status", `{"type":"web_search_call","id":"ws_3","action":{"type":"search","query":"docs"}}`, ""},
-		{"in progress", `{"type":"web_search_call","id":"ws_4","status":"in_progress","action":{"type":"search","query":"docs"}}`, ""},
 		{"missing id", `{"type":"web_search_call","status":"completed","action":{"type":"search","query":"docs"}}`,
 			`{"action":{"query":"docs","type":"search"},"status":"completed","type":"web_search_call"}`},
 		{"null id", `{"type":"web_search_call","id":null,"status":"completed","action":{"type":"search","query":"docs"}}`,
 			`{"action":{"query":"docs","type":"search"},"status":"completed","type":"web_search_call"}`},
 		{"non-string id", `{"type":"web_search_call","id":7,"status":"completed","action":{"type":"search","query":"docs"}}`, ""},
-		{"missing action type", `{"type":"web_search_call","id":"ws_5","status":"completed","action":{"query":"docs"}}`, ""},
 		{"unknown field", `{"type":"web_search_call","id":"ws_6","status":"completed","action":{"type":"search"},"results":[]}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

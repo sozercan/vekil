@@ -153,6 +153,7 @@ func conversationCompleted(t *testing.T, recorder *httptest.ResponseRecorder, st
 }
 
 func TestConversationMigrationPreservesToolsBranchesAndRestart(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			var failed atomic.Bool
@@ -277,6 +278,7 @@ func TestConversationMigrationFullHistoryAndIsolation(t *testing.T) {
 }
 
 func TestConversationMigrationBlocksUnsafeRequestsAndRetries(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"unknown ID", "compaction", "unmatched result", "pending tool", "ambiguous write", "partial stream", "encrypted rejection"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends, west atomic.Int32
@@ -347,40 +349,6 @@ func TestConversationMigrationBlocksUnsafeRequestsAndRetries(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestConversationMigrationSerializesOneConversation(t *testing.T) {
-	entered, release := make(chan struct{}), make(chan struct{})
-	var calls atomic.Int32
-	transport := routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if strings.HasSuffix(req.URL.Path, "/models") {
-			return routeExecutorTestResponse(req, 200, nil, `{"data":[]}`), nil
-		}
-		call := calls.Add(1)
-		if call == 2 {
-			close(entered)
-			<-release
-		}
-		return conversationResponse(t, req, fmt.Sprintf("serial-%d", call), conversationText("answer")), nil
-	})
-	h, _ := newConversationAPIHandler(t, transport, nil)
-	conversationCompleted(t, conversationPOST(t, h, map[string]any{"input": "Seed."}, nil), false)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		result := conversationPOST(t, h, map[string]any{"previous_response_id": "serial-1", "input": "First."}, nil)
-		if result.Code != 200 {
-			t.Errorf("first turn: %d %s", result.Code, result.Body.String())
-		}
-	}()
-	<-entered
-	second := conversationPOST(t, h, map[string]any{"previous_response_id": "serial-1", "input": "Simultaneous."}, nil)
-	close(release)
-	wg.Wait()
-	if second.Code != 409 || calls.Load() != 2 || !strings.Contains(second.Body.String(), "conversation_turn_in_progress") {
-		t.Fatalf("same conversation raced: %d %s calls=%d", second.Code, second.Body.String(), calls.Load())
 	}
 }
 

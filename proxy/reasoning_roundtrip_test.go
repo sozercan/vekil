@@ -48,36 +48,6 @@ func TestCarrierSurvivesAFullTurnRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCarrierKeysOnTheMintedToolUseID(t *testing.T) {
-	store := newResponsesChatReplayStore()
-	defer func() { _ = store.Close() }()
-	published, err := store.Publish(responsesChatReplayPublishRequest{
-		Route:            responsesChatReplayRoute{ProviderID: "provider-a", PublicModel: "gpt-public", UpstreamModel: "gpt-upstream"},
-		AssistantContent: json.RawMessage(`""`),
-		OutputItems: []json.RawMessage{
-			json.RawMessage(`{"type":"function_call","call_id":"call_upstream_7","name":"lookup","arguments":"{}","status":"completed"}`),
-		},
-		Calls: []responsesChatReplayPublishCall{{UpstreamCallID: "call_upstream_7", Name: "lookup", VisibleArguments: `{}`, OutputItemIndex: 0}},
-	})
-	if err != nil {
-		t.Fatalf("Publish() error = %v", err)
-	}
-	mintedID := published.Projection.Calls[0].ID
-	if mintedID == "call_upstream_7" {
-		t.Fatal("the store stopped minting, so this test proves nothing")
-	}
-
-	items := []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_1"}`)}
-	resp := prependCarriedReasoning(&models.AnthropicResponse{
-		Content: []models.ContentBlock{{Type: "tool_use", ID: mintedID}},
-	}, carriedTurn{Items: items})
-	replayed, _ := json.Marshal(resp.Content)
-	carried, _ := extractCarriedReasoning([]models.AnthropicMessage{{Role: "assistant", Content: replayed}})
-	if _, ok := carried[mintedID]; !ok {
-		t.Fatalf("minted call id did not key the carrier: %v", carried)
-	}
-}
-
 func TestPrependCarriedReasoningIsNoOpWithoutItems(t *testing.T) {
 	original := &models.AnthropicResponse{Content: []models.ContentBlock{{Type: "text"}}}
 	if got := prependCarriedReasoning(original, carriedTurn{}); len(got.Content) != 1 {

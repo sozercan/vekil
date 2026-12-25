@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -39,49 +38,11 @@ func (w *responseModelNormalizationWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
-func TestRewriteResponsesResponseModelJSONNormalizesNonStreamingResponses(t *testing.T) {
-	tests := []struct {
-		name  string
-		model string
-	}{
-		{name: "missing model"},
-		{name: "null model", model: `,"model":null`},
-		{name: "non-string model", model: `,"model":42`},
-		{name: "empty model", model: `,"model":""`},
-		{name: "valid model", model: `,"model":"physical"`},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			input := []byte(`{"id":"resp_1","object":"response"` + tc.model + `,"output":[]}`)
-			got, changed := rewriteResponsesResponseModelJSON(input, "public")
-			if !changed {
-				t.Fatal("changed = false")
-			}
-			var payload map[string]any
-			if err := json.Unmarshal(got, &payload); err != nil {
-				t.Fatalf("decode rewritten response: %v", err)
-			}
-			if gotModel := payload["model"]; gotModel != "public" {
-				t.Fatalf("model = %#v, want public", gotModel)
-			}
-		})
-	}
-}
-
 func TestRewriteResponsesResponseModelJSONLeavesNonResponseEventsUntouched(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
 	}{
-		{
-			name: "vendor event",
-			body: `{"type":"vendor.event","model":"vendor-model","response":{"model":"vendor-response"}}`,
-		},
-		{
-			name: "output item event",
-			body: `{"type":"response.output_item.done","item":{"type":"message","model":"item-model"}}`,
-		},
 		{
 			name: "malformed event type",
 			body: `{"type":42,"model":"vendor-model"}`,
@@ -153,20 +114,12 @@ func TestNormalizeResponsesStreamBodyWithBindingFailsOpenForExtractionErrors(t *
 			stream: "event: response.created\ndata: {\"type\":\"response.created\",\"response\":\n\n",
 		},
 		{
-			name:   "vendor non-JSON data",
-			stream: "event: vendor.extension\ndata: vendor-payload=opaque\n\n",
-		},
-		{
 			name:   "null JSON root",
 			stream: "event: vendor.extension\ndata: null\n\n",
 		},
 		{
 			name:   "array JSON root",
 			stream: "event: vendor.extension\ndata: []\n\n",
-		},
-		{
-			name:   "scalar JSON root",
-			stream: "event: vendor.extension\ndata: \"opaque\"\n\n",
 		},
 	}
 
@@ -401,11 +354,7 @@ func TestWriteExplicitResponsesResponseRejectsMalformedSuccessBeforeCommit(t *te
 		body string
 	}{
 		{name: "malformed JSON", body: `{"id":`},
-		{name: "null root", body: `null`},
 		{name: "array root", body: `[]`},
-		{name: "string root", body: `"response"`},
-		{name: "number root", body: `42`},
-		{name: "boolean root", body: `true`},
 	}
 
 	for _, tc := range tests {

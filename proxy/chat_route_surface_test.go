@@ -1913,6 +1913,7 @@ func TestChatStreamOptionsInspectionBoundsAndPreservesBody(t *testing.T) {
 }
 
 func TestChatStreamOptionsSlowRejectionPreservesBody(t *testing.T) {
+	t.Parallel()
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }()
 	defer func() { _ = writer.Close() }()

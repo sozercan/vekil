@@ -28,6 +28,7 @@ func durableFailureEvent(kind, values string) string {
 }
 
 func TestDurableResponsesErrorHeaderCaseAliases(t *testing.T) {
+	t.Parallel()
 	const first = `{"X-Codex-Turn-State":"case-first-fixture"}`
 	const second = `{"X-Codex-Turn-State":"case-second-fixture"}`
 	fixtures := []struct {
@@ -161,6 +162,7 @@ func TestDurableResponsesErrorHeaderCaseAliases(t *testing.T) {
 }
 
 func TestDurableResponsesCommittedErrorEventHeaders(t *testing.T) {
+	t.Parallel()
 	for _, websocket := range []bool{false, true} {
 		for _, kind := range []string{"error", "error-root", "error-untyped", "response.failed"} {
 			for _, mode := range []string{"state", "capacity", "io", "conflict", "memory"} {
@@ -253,6 +255,7 @@ func TestDurableResponsesCommittedErrorEventHeaders(t *testing.T) {
 }
 
 func TestDurableResponsesTranslatedWebSocketErrorHeaders(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"state", "capacity", "io", "conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			accepted := make(chan struct{})

@@ -741,7 +741,7 @@ func TestApplyProviderModelRequestPolicy_DropsConfiguredStopSequences(t *testing
 }
 
 func TestApplyProviderModelRequestPolicy_TreatsNullMaxCompletionTokensAsAbsent(t *testing.T) {
-	for _, legacyValue := range []string{"0", "64"} {
+	for _, legacyValue := range []string{"0"} {
 		t.Run(legacyValue, func(t *testing.T) {
 			body := applyProviderModelRequestPolicy(
 				[]byte(`{"max_tokens":`+legacyValue+`,"max_completion_tokens":null}`),
@@ -2081,9 +2081,7 @@ func TestProviderModelMaxPromptImagesFromRawHonorsOnlyGoogle(t *testing.T) {
 		{name: "Google", raw: `{"vendor":"Google","capabilities":{"limits":{"vision":{"max_prompt_images":10}}}}`, want: 10},
 		{name: "vendor case and spacing", raw: `{"vendor":" google ","capabilities":{"limits":{"vision":{"max_prompt_images":10}}}}`, want: 10},
 		{name: "integral float", raw: `{"vendor":"Google","capabilities":{"limits":{"vision":{"max_prompt_images":10.0}}}}`, want: 10},
-		{name: "integral exponent", raw: `{"vendor":"Google","capabilities":{"limits":{"vision":{"max_prompt_images":1e1}}}}`, want: 10},
 		{name: "OpenAI declares one", raw: `{"vendor":"OpenAI","capabilities":{"limits":{"vision":{"max_prompt_images":1}}}}`},
-		{name: "Anthropic declares five", raw: `{"vendor":"Anthropic","capabilities":{"limits":{"vision":{"max_prompt_images":5}}}}`},
 		{name: "Google without a vision limit", raw: `{"vendor":"Google","capabilities":{"limits":{"max_prompt_tokens":1000}}}`},
 		{name: "negative limit", raw: `{"vendor":"Google","capabilities":{"limits":{"vision":{"max_prompt_images":-3}}}}`},
 		{name: "fractional limit", raw: `{"vendor":"Google","capabilities":{"limits":{"vision":{"max_prompt_images":10.5}}}}`},

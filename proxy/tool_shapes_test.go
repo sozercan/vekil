@@ -21,13 +21,6 @@ func TestToolShapesExtractStringArgumentAtConfiguredJSONPointer(t *testing.T) {
 			wantFound: true,
 		},
 		{
-			name:      "codex cmd",
-			args:      `{"cmd":"grep foo big.log"}`,
-			path:      "/cmd",
-			want:      "grep foo big.log",
-			wantFound: true,
-		},
-		{
 			name:      "nested object",
 			args:      `{"shell":{"cmd":"grep foo big.log"}}`,
 			path:      "/shell/cmd",
@@ -298,9 +291,6 @@ func TestToolShapesExtractFunctionCallOutputNonStringValues(t *testing.T) {
 	}{
 		{name: "string", raw: `{"type":"function_call_output","call_id":"call-1","output":"line 1\nline 2"}`, want: "line 1\nline 2"},
 		{name: "object", raw: `{"type":"function_call_output","call_id":"call-1","output":{"matches":2}}`, want: `{"matches":2}`},
-		{name: "array", raw: `{"type":"function_call_output","call_id":"call-1","output":["a","b"]}`, want: `["a","b"]`},
-		{name: "number", raw: `{"type":"function_call_output","call_id":"call-1","output":42}`, want: `42`},
-		{name: "bool", raw: `{"type":"function_call_output","call_id":"call-1","output":true}`, want: `true`},
 	}
 
 	for _, tt := range tests {

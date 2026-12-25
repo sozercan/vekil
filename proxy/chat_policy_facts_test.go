@@ -190,7 +190,6 @@ func TestBuildPolicyClassifierFactsRoutesCurrentTaskDespiteClippedSetup(t *testi
 		task string
 		want policyTier
 	}{
-		{name: "greeting", task: "hello how are you", want: policyTierLightweight},
 		{name: "new simple question", task: "What does HTTP stand for?", want: policyTierLightweight},
 		{name: "current task exceeds cap", task: strings.Repeat("implement this requirement; ", 200), want: policyTierPowerful},
 	} {

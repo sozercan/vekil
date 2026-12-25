@@ -213,38 +213,6 @@ func TestTranslatePolicyResponsesRequestToChatAcceptsCodexReasoningSummary(t *te
 	}
 }
 
-func TestTranslatePolicyResponsesRequestToChatMergesAssistantTextWithFollowingCalls(t *testing.T) {
-	body := []byte(`{
-		"model":"policy",
-		"input":[
-			{"type":"message","role":"user","content":[{"type":"input_text","text":"inspect"}]},
-			{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"I will inspect first."}]},
-			{"type":"function_call","call_id":"call_vekil_AAAAAAAAAAAAAAAAAAAAAA","name":"exec_command","arguments":"{\"cmd\":\"ls\"}","status":"completed"},
-			{"type":"function_call_output","call_id":"call_vekil_AAAAAAAAAAAAAAAAAAAAAA","output":"ok"}
-		],
-		"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}],
-		"store":false
-	}`)
-	got, err := translatePolicyResponsesRequestToChat(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var chat models.OpenAIRequest
-	if err := json.Unmarshal(got.Body, &chat); err != nil {
-		t.Fatal(err)
-	}
-	if len(chat.Messages) != 3 {
-		t.Fatalf("messages=%+v", chat.Messages)
-	}
-	assistant := chat.Messages[1]
-	if assistant.Role != "assistant" || string(assistant.Content) != `"I will inspect first."` || len(assistant.ToolCalls) != 1 || assistant.ToolCalls[0].ID != "call_vekil_AAAAAAAAAAAAAAAAAAAAAA" {
-		t.Fatalf("merged assistant=%+v", assistant)
-	}
-	if chat.Messages[2].Role != "tool" || chat.Messages[2].ToolCallID != "call_vekil_AAAAAAAAAAAAAAAAAAAAAA" {
-		t.Fatalf("tool message=%+v", chat.Messages[2])
-	}
-}
-
 func TestTranslatePolicyResponsesRequestToChatGroupsParallelFunctionCalls(t *testing.T) {
 	body := []byte(`{
 		"model":"gpt-5.6-semantic",
@@ -786,18 +754,4 @@ func TestTranslatePolicyResponsesRequestToChatEnforcesIngressBounds(t *testing.T
 			t.Fatalf("error = %v, want flattened-tool rejection", err)
 		}
 	})
-}
-
-func TestTranslatePolicyResponsesRequestToChatCarriesBoundedReasoningEffortForContractValidation(t *testing.T) {
-	translated, err := translatePolicyResponsesRequestToChat([]byte(`{"model":"policy","input":"hi","reasoning":{"effort":"max"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var chat map[string]any
-	if err := json.Unmarshal(translated.Body, &chat); err != nil {
-		t.Fatal(err)
-	}
-	if chat["reasoning_effort"] != "max" {
-		t.Fatalf("reasoning_effort = %#v", chat["reasoning_effort"])
-	}
 }

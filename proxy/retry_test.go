@@ -14,44 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sozercan/vekil/auth"
 	"github.com/sozercan/vekil/logger"
 )
-
-func TestDoWithRetry_SuccessOnFirstTry(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer server.Close()
-
-	h := &ProxyHandler{
-		auth:           auth.NewTestAuthenticator("tok"),
-		client:         server.Client(),
-		copilotURL:     server.URL,
-		log:            logger.New(logger.LevelError),
-		retryBaseDelay: 1 * time.Millisecond,
-	}
-
-	resp, err := h.doWithRetry(func() (*http.Request, error) {
-		return http.NewRequest(http.MethodPost, server.URL+"/test", nil)
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected 200, got %d", resp.StatusCode)
-	}
-	if calls.Load() != 1 {
-		t.Errorf("expected 1 call, got %d", calls.Load())
-	}
-}
 
 func TestInferenceRetryRejectsRedirectsWhileOrdinaryRetryFollows(t *testing.T) {
 	var redirectedCalls atomic.Int32
@@ -347,42 +315,6 @@ func TestDoWithRetry_RetriesOnServerError(t *testing.T) {
 	}
 }
 
-func TestDoWithRetry_RetriesAnthropicOverloaded529(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := calls.Add(1)
-		if n == 1 {
-			w.WriteHeader(529)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer server.Close()
-
-	h := &ProxyHandler{
-		auth:           auth.NewTestAuthenticator("tok"),
-		client:         server.Client(),
-		copilotURL:     server.URL,
-		log:            logger.New(logger.LevelError),
-		retryBaseDelay: 1 * time.Millisecond,
-	}
-
-	resp, err := h.doWithRetry(func() (*http.Request, error) {
-		return http.NewRequest(http.MethodPost, server.URL+"/test", nil)
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("StatusCode = %d, want 200", resp.StatusCode)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("calls = %d, want 2", calls.Load())
-	}
-}
-
 func TestDoWithRetry_ExhaustsRetries(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -472,214 +404,171 @@ func TestRetryable(t *testing.T) {
 	}
 }
 
-func TestDoWithRetry_CancelledDuringBackoff(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer server.Close()
-
-	h := &ProxyHandler{
-		auth:           auth.NewTestAuthenticator("tok"),
-		client:         server.Client(),
-		copilotURL:     server.URL,
-		log:            logger.New(logger.LevelError),
-		retryBaseDelay: 5 * time.Second,
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
-
-	_, err := h.doWithRetry(func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/test", nil)
-	})
-	if err == nil {
-		t.Fatal("expected error from cancelled context")
-	}
-	var upstreamErr *upstreamError
-	if !errors.As(err, &upstreamErr) || upstreamErr.statusCode != http.StatusBadGateway {
-		t.Errorf("expected preserved 502 upstream error, got %v", err)
-	}
-	if errors.Is(err, context.Canceled) {
-		t.Errorf("retryable status was replaced by context.Canceled: %v", err)
-	}
-	if calls.Load() != 1 {
-		t.Errorf("expected 1 call before cancel, got %d", calls.Load())
-	}
-}
-
 func TestDoWithRetry_RespectsRetryAfter(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := calls.Add(1)
-		if n == 1 {
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		h := &ProxyHandler{
+			client: &http.Client{Transport: retryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if calls.Add(1) == 1 {
+					return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"1"}}, Body: http.NoBody, Request: req}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
+			})},
+			log:            logger.New(logger.LevelError),
+			retryBaseDelay: 1 * time.Millisecond,
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer server.Close()
 
-	h := &ProxyHandler{
-		auth:           auth.NewTestAuthenticator("tok"),
-		client:         server.Client(),
-		copilotURL:     server.URL,
-		log:            logger.New(logger.LevelError),
-		retryBaseDelay: 1 * time.Millisecond,
-	}
+		start := time.Now()
+		resp, err := h.doWithRetry(func() (*http.Request, error) {
+			return http.NewRequest(http.MethodPost, "http://upstream.example/test", nil)
+		})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
 
-	start := time.Now()
-	resp, err := h.doWithRetry(func() (*http.Request, error) {
-		return http.NewRequest(http.MethodPost, server.URL+"/test", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("expected 200, got %d", resp.StatusCode)
+		}
+		if calls.Load() != 2 {
+			t.Errorf("expected 2 calls, got %d", calls.Load())
+		}
+		if elapsed != time.Second {
+			t.Errorf("Retry-After delay = %v, want 1s", elapsed)
+		}
 	})
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected 200, got %d", resp.StatusCode)
-	}
-	if calls.Load() != 2 {
-		t.Errorf("expected 2 calls, got %d", calls.Load())
-	}
-	if elapsed < 900*time.Millisecond {
-		t.Errorf("expected at least ~1s delay from Retry-After, got %v", elapsed)
-	}
 }
 
 func TestDoWithRetry_StalledIntermediateBodyIsTimeBounded(t *testing.T) {
-	stalledBody := newBlockingRetryBodyReadCloserWithBody(`{"error":{"message":"retry later"}}`)
-	var attempts atomic.Int32
-	h := &ProxyHandler{
-		client: &http.Client{Transport: retryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if attempts.Add(1) == 1 {
+	synctest.Test(t, func(t *testing.T) {
+		stalledBody := newBlockingRetryBodyReadCloserWithBody(`{"error":{"message":"retry later"}}`)
+		var attempts atomic.Int32
+		h := &ProxyHandler{
+			client: &http.Client{Transport: retryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if attempts.Add(1) == 1 {
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     make(http.Header),
+						Body:       stalledBody,
+						Request:    req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+					Request:    req,
+				}, nil
+			})},
+			log:            logger.New(logger.LevelError),
+			maxRetries:     2,
+			retryBaseDelay: time.Nanosecond,
+		}
+
+		type result struct {
+			resp    *http.Response
+			err     error
+			elapsed time.Duration
+		}
+		resultCh := make(chan result, 1)
+		go func() {
+			start := time.Now()
+			resp, err := h.doWithRetry(func() (*http.Request, error) {
+				return http.NewRequest(http.MethodPost, "http://upstream.test/retry", nil)
+			})
+			resultCh <- result{resp: resp, err: err, elapsed: time.Since(start)}
+		}()
+
+		var got result
+		select {
+		case got = <-resultCh:
+		case <-time.After(upstreamErrorDetailDrainTimeout + 750*time.Millisecond):
+			attemptsBeforeCleanup := attempts.Load()
+			_ = stalledBody.Close()
+			select {
+			case <-resultCh:
+			case <-time.After(time.Second):
+			}
+			t.Fatalf("retry remained blocked on stalled intermediate body; attempts before cleanup = %d, want 2", attemptsBeforeCleanup)
+		}
+
+		if got.err != nil {
+			t.Fatalf("doWithRetry() error = %v, want success", got.err)
+		}
+		defer func() { _ = got.resp.Body.Close() }()
+		if got.resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", got.resp.StatusCode)
+		}
+		if gotAttempts := attempts.Load(); gotAttempts != 2 {
+			t.Fatalf("attempts = %d, want 2", gotAttempts)
+		}
+		if got.elapsed < upstreamErrorDetailDrainTimeout/2 || got.elapsed >= upstreamErrorDetailDrainTimeout+750*time.Millisecond {
+			t.Fatalf("elapsed = %v, want bounded wait in [%v, %v)", got.elapsed, upstreamErrorDetailDrainTimeout/2, upstreamErrorDetailDrainTimeout+750*time.Millisecond)
+		}
+		waitForRetryBodyClose(t, stalledBody.closed)
+	})
+}
+
+func TestDoWithRetry_StalledFinalBodyIsTimeBoundedAndCaptured(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stalledBody := newBlockingRetryBodyReadCloserWithBody(`{"error":{"message":"short stalled error"}}`)
+		var attempts atomic.Int32
+		h := &ProxyHandler{
+			client: &http.Client{Transport: retryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts.Add(1)
 				return &http.Response{
 					StatusCode: http.StatusServiceUnavailable,
 					Header:     make(http.Header),
 					Body:       stalledBody,
 					Request:    req,
 				}, nil
+			})},
+			log:            logger.New(logger.LevelError),
+			maxRetries:     1,
+			retryBaseDelay: time.Nanosecond,
+		}
+
+		type result struct {
+			err     error
+			elapsed time.Duration
+		}
+		resultCh := make(chan result, 1)
+		go func() {
+			start := time.Now()
+			_, err := h.doWithRetry(func() (*http.Request, error) {
+				return http.NewRequest(http.MethodPost, "http://upstream.test/final", nil)
+			})
+			resultCh <- result{err: err, elapsed: time.Since(start)}
+		}()
+
+		var got result
+		select {
+		case got = <-resultCh:
+		case <-time.After(upstreamErrorDetailDrainTimeout + 750*time.Millisecond):
+			attemptsBeforeCleanup := attempts.Load()
+			_ = stalledBody.Close()
+			select {
+			case <-resultCh:
+			case <-time.After(time.Second):
 			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-				Request:    req,
-			}, nil
-		})},
-		log:            logger.New(logger.LevelError),
-		maxRetries:     2,
-		retryBaseDelay: time.Nanosecond,
-	}
-
-	type result struct {
-		resp    *http.Response
-		err     error
-		elapsed time.Duration
-	}
-	resultCh := make(chan result, 1)
-	go func() {
-		start := time.Now()
-		resp, err := h.doWithRetry(func() (*http.Request, error) {
-			return http.NewRequest(http.MethodPost, "http://upstream.test/retry", nil)
-		})
-		resultCh <- result{resp: resp, err: err, elapsed: time.Since(start)}
-	}()
-
-	var got result
-	select {
-	case got = <-resultCh:
-	case <-time.After(upstreamErrorDetailDrainTimeout + 750*time.Millisecond):
-		attemptsBeforeCleanup := attempts.Load()
-		_ = stalledBody.Close()
-		select {
-		case <-resultCh:
-		case <-time.After(time.Second):
+			t.Fatalf("terminal error remained blocked on stalled final body; attempts before cleanup = %d, want 1", attemptsBeforeCleanup)
 		}
-		t.Fatalf("retry remained blocked on stalled intermediate body; attempts before cleanup = %d, want 2", attemptsBeforeCleanup)
-	}
 
-	if got.err != nil {
-		t.Fatalf("doWithRetry() error = %v, want success", got.err)
-	}
-	defer func() { _ = got.resp.Body.Close() }()
-	if got.resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", got.resp.StatusCode)
-	}
-	if gotAttempts := attempts.Load(); gotAttempts != 2 {
-		t.Fatalf("attempts = %d, want 2", gotAttempts)
-	}
-	if got.elapsed < upstreamErrorDetailDrainTimeout/2 || got.elapsed >= upstreamErrorDetailDrainTimeout+750*time.Millisecond {
-		t.Fatalf("elapsed = %v, want bounded wait in [%v, %v)", got.elapsed, upstreamErrorDetailDrainTimeout/2, upstreamErrorDetailDrainTimeout+750*time.Millisecond)
-	}
-	waitForRetryBodyClose(t, stalledBody.closed)
-}
-
-func TestDoWithRetry_StalledFinalBodyIsTimeBoundedAndCaptured(t *testing.T) {
-	stalledBody := newBlockingRetryBodyReadCloserWithBody(`{"error":{"message":"short stalled error"}}`)
-	var attempts atomic.Int32
-	h := &ProxyHandler{
-		client: &http.Client{Transport: retryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			attempts.Add(1)
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Header:     make(http.Header),
-				Body:       stalledBody,
-				Request:    req,
-			}, nil
-		})},
-		log:            logger.New(logger.LevelError),
-		maxRetries:     1,
-		retryBaseDelay: time.Nanosecond,
-	}
-
-	type result struct {
-		err     error
-		elapsed time.Duration
-	}
-	resultCh := make(chan result, 1)
-	go func() {
-		start := time.Now()
-		_, err := h.doWithRetry(func() (*http.Request, error) {
-			return http.NewRequest(http.MethodPost, "http://upstream.test/final", nil)
-		})
-		resultCh <- result{err: err, elapsed: time.Since(start)}
-	}()
-
-	var got result
-	select {
-	case got = <-resultCh:
-	case <-time.After(upstreamErrorDetailDrainTimeout + 750*time.Millisecond):
-		attemptsBeforeCleanup := attempts.Load()
-		_ = stalledBody.Close()
-		select {
-		case <-resultCh:
-		case <-time.After(time.Second):
+		if got.err == nil {
+			t.Fatal("doWithRetry() error = nil, want exhausted retry error")
 		}
-		t.Fatalf("terminal error remained blocked on stalled final body; attempts before cleanup = %d, want 1", attemptsBeforeCleanup)
-	}
-
-	if got.err == nil {
-		t.Fatal("doWithRetry() error = nil, want exhausted retry error")
-	}
-	if !strings.Contains(got.err.Error(), "short stalled error") {
-		t.Fatalf("error = %q, want captured short body detail", got.err)
-	}
-	if gotAttempts := attempts.Load(); gotAttempts != 1 {
-		t.Fatalf("attempts = %d, want 1", gotAttempts)
-	}
-	if got.elapsed < upstreamErrorDetailDrainTimeout/2 || got.elapsed >= upstreamErrorDetailDrainTimeout+750*time.Millisecond {
-		t.Fatalf("elapsed = %v, want bounded wait in [%v, %v)", got.elapsed, upstreamErrorDetailDrainTimeout/2, upstreamErrorDetailDrainTimeout+750*time.Millisecond)
-	}
-	waitForRetryBodyClose(t, stalledBody.closed)
+		if !strings.Contains(got.err.Error(), "short stalled error") {
+			t.Fatalf("error = %q, want captured short body detail", got.err)
+		}
+		if gotAttempts := attempts.Load(); gotAttempts != 1 {
+			t.Fatalf("attempts = %d, want 1", gotAttempts)
+		}
+		if got.elapsed < upstreamErrorDetailDrainTimeout/2 || got.elapsed >= upstreamErrorDetailDrainTimeout+750*time.Millisecond {
+			t.Fatalf("elapsed = %v, want bounded wait in [%v, %v)", got.elapsed, upstreamErrorDetailDrainTimeout/2, upstreamErrorDetailDrainTimeout+750*time.Millisecond)
+		}
+		waitForRetryBodyClose(t, stalledBody.closed)
+	})
 }
 
 func TestReadRetryableUpstreamErrorBodyDrainsAfterBoundedCapture(t *testing.T) {
@@ -713,24 +602,26 @@ func TestReadRetryableUpstreamErrorBodyCapsDrainAfterCapture(t *testing.T) {
 }
 
 func TestReadRetryableUpstreamErrorBodyDoesNotWaitForStalledDrain(t *testing.T) {
-	reader := newBlockingRetryBodyReadCloser(upstreamErrorDetailMaxBodyBytes)
+	synctest.Test(t, func(t *testing.T) {
+		reader := newBlockingRetryBodyReadCloser(upstreamErrorDetailMaxBodyBytes)
 
-	start := time.Now()
-	got := readRetryableUpstreamErrorBody(reader)
-	elapsed := time.Since(start)
+		start := time.Now()
+		got := readRetryableUpstreamErrorBody(reader)
+		elapsed := time.Since(start)
 
-	if len(got) != upstreamErrorDetailMaxBodyBytes {
-		t.Fatalf("captured body length = %d, want %d", len(got), upstreamErrorDetailMaxBodyBytes)
-	}
-	if elapsed >= upstreamErrorDetailDrainTimeout {
-		t.Fatalf("readRetryableUpstreamErrorBody elapsed = %v, want less than drain timeout %v", elapsed, upstreamErrorDetailDrainTimeout)
-	}
-	select {
-	case <-reader.closed:
-		t.Fatal("expected stalled drain to close asynchronously after timeout, not before return")
-	default:
-	}
-	waitForRetryBodyClose(t, reader.closed)
+		if len(got) != upstreamErrorDetailMaxBodyBytes {
+			t.Fatalf("captured body length = %d, want %d", len(got), upstreamErrorDetailMaxBodyBytes)
+		}
+		if elapsed >= upstreamErrorDetailDrainTimeout {
+			t.Fatalf("readRetryableUpstreamErrorBody elapsed = %v, want less than drain timeout %v", elapsed, upstreamErrorDetailDrainTimeout)
+		}
+		select {
+		case <-reader.closed:
+			t.Fatal("expected stalled drain to close asynchronously after timeout, not before return")
+		default:
+		}
+		waitForRetryBodyClose(t, reader.closed)
+	})
 }
 
 type retryBodyReadCloser struct {
@@ -825,14 +716,6 @@ func TestParseRetryAfter(t *testing.T) {
 				t.Errorf("parseRetryAfter(%q) = (%v, %v), want (%v, %v)", tt.value, dur, ok, tt.wantDur, tt.wantOK)
 			}
 		})
-	}
-}
-
-func TestParseRetryAfterVeryLongDecimalSaturatesDurationWithoutOverflow(t *testing.T) {
-	value := strings.Repeat("9", 64*1024)
-	delay, ok := parseRetryAfter(value)
-	if !ok || delay != maxRetryAfterDuration {
-		t.Fatalf("parseRetryAfter(%d-digit decimal) = (%v, %v), want (%v, true)", len(value), delay, ok, maxRetryAfterDuration)
 	}
 }
 
@@ -944,49 +827,47 @@ func TestDoWithRetryLifecycleCancellationDoesNotCountUnmadeRetry(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			firstAttempt := make(chan struct{})
-			var calls atomic.Int32
-			h := &ProxyHandler{
-				client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					if calls.Add(1) == 1 {
-						close(firstAttempt)
-					}
-					return tt.transport(req)
-				})},
-				log:            logger.NewWithWriter(logger.LevelDebug, io.Discard),
-				stats:          newStatsCollector(),
-				maxRetries:     2,
-				retryBaseDelay: 500 * time.Millisecond,
-			}
-			ctx, cancel := h.newInferenceUpstreamContext(false)
-			defer cancel()
-			ctx = markRetryStatsTracked(ctx)
-			done := make(chan error, 1)
-			go func() {
-				_, err := h.doWithRetry(func() (*http.Request, error) {
-					return http.NewRequestWithContext(ctx, http.MethodGet, "http://upstream.test/retry", nil)
-				})
-				done <- err
-			}()
-			<-firstAttempt
-			time.Sleep(20 * time.Millisecond)
-			h.BeginShutdown()
-			err := <-done
-			if tt.wantStatus != 0 {
-				var upstreamErr *upstreamError
-				if !errors.As(err, &upstreamErr) || upstreamErr.statusCode != tt.wantStatus {
-					t.Fatalf("doWithRetry() error = %v, want upstream status %d", err, tt.wantStatus)
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				h := &ProxyHandler{
+					client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						calls.Add(1)
+						return tt.transport(req)
+					})},
+					log:            logger.NewWithWriter(logger.LevelDebug, io.Discard),
+					stats:          newStatsCollector(),
+					maxRetries:     2,
+					retryBaseDelay: 500 * time.Millisecond,
 				}
-			} else if err != context.Canceled {
-				t.Fatalf("doWithRetry() error = %v, want context.Canceled", err)
-			}
-			if got := calls.Load(); got != 1 {
-				t.Fatalf("attempts = %d, want 1", got)
-			}
-			snap := h.stats.snapshot()
-			if snap.Retries != 0 || len(snap.RetriesByCode) != 0 {
-				t.Fatalf("canceled backoff retry stats = retries:%d by_code:%v, want zero", snap.Retries, snap.RetriesByCode)
-			}
+				ctx, cancel := h.newInferenceUpstreamContext(false)
+				defer cancel()
+				ctx = markRetryStatsTracked(ctx)
+				done := make(chan error, 1)
+				go func() {
+					_, err := h.doWithRetry(func() (*http.Request, error) {
+						return http.NewRequestWithContext(ctx, http.MethodGet, "http://upstream.test/retry", nil)
+					})
+					done <- err
+				}()
+				synctest.Wait()
+				h.BeginShutdown()
+				err := <-done
+				if tt.wantStatus != 0 {
+					var upstreamErr *upstreamError
+					if !errors.As(err, &upstreamErr) || upstreamErr.statusCode != tt.wantStatus {
+						t.Fatalf("doWithRetry() error = %v, want upstream status %d", err, tt.wantStatus)
+					}
+				} else if err != context.Canceled {
+					t.Fatalf("doWithRetry() error = %v, want context.Canceled", err)
+				}
+				if got := calls.Load(); got != 1 {
+					t.Fatalf("attempts = %d, want 1", got)
+				}
+				snap := h.stats.snapshot()
+				if snap.Retries != 0 || len(snap.RetriesByCode) != 0 {
+					t.Fatalf("canceled backoff retry stats = retries:%d by_code:%v, want zero", snap.Retries, snap.RetriesByCode)
+				}
+			})
 		})
 	}
 

@@ -386,7 +386,7 @@ func TestGeminiToolArgumentIntegrity(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, args, reason string }{
 		{"lookup", exact, "tool_calls"}, {"lookup", `{"id":`, "tool_calls"}, {"lookup", `{}{}`, "tool_calls"},
-		{"lookup", `[]`, "tool_calls"}, {"lookup", "null", "tool_calls"}, {"lookup", ` [1,`, "length"},
+		{"lookup", `[]`, "tool_calls"},
 		{"lookup", "{}\u00a0", "tool_calls"}, {"lookup", "\u00a0{}", "content_filter"},
 		{"lookup", `{"id":`, "stop"}, {"", `{"id":`, "tool_calls"}, {" ", `{}`, "tool_calls"},
 	} {

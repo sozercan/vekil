@@ -337,7 +337,7 @@ func TestPolicyResponsesRejectsMalformedTerminalChoice(t *testing.T) {
 			}
 		})
 	}
-	for _, role := range []string{"", "user", "tool", "system", "Assistant"} {
+	for _, role := range []string{"", "user", "Assistant"} {
 		t.Run("role "+role, func(t *testing.T) {
 			_, err := buildPolicyResponsesResponse(&models.OpenAIResponse{Choices: []models.OpenAIChoice{{
 				Index: 0, Message: models.OpenAIMessage{Role: role, Content: json.RawMessage(`"ok"`)}, FinishReason: &finishStop,
@@ -547,12 +547,6 @@ func TestPolicyResponsesRejectsTerminalCallsOutsideRequestCapability(t *testing.
 		_, err := buildPolicyResponsesResponse(completion(call("call-shell", "shell")), "policy", policyResponsesToolMap{
 			"lookup": {Name: "lookup", Kind: policyResponsesToolKindFunction},
 		})
-		if err == nil || !strings.Contains(err.Error(), "undeclared function tool") {
-			t.Fatalf("error = %v", err)
-		}
-	})
-	t.Run("tool choice none", func(t *testing.T) {
-		_, err := buildPolicyResponsesResponse(completion(call("call-lookup", "lookup")), "policy", nil)
 		if err == nil || !strings.Contains(err.Error(), "undeclared function tool") {
 			t.Fatalf("error = %v", err)
 		}

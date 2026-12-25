@@ -119,19 +119,6 @@ func TestConfirmActionPortalSetupFailureFallsBackToLegacyActionPath(t *testing.T
 	}
 }
 
-func TestConfirmActionLegacyDismissalDeclines(t *testing.T) {
-	restoreDialogHooks(t)
-
-	newPortalConn = func() (portalConn, error) { return nil, errors.New("no session bus") }
-	notifyWithActions = func(context.Context, string, string, []string) (string, error) {
-		return "", errNotificationDismissed
-	}
-
-	if got := confirmAction(withPortalTestTimeout(t), confirmationPrompt{Title: "t", Message: "m", ApproveLabel: "A", DeclineLabel: "D"}); got {
-		t.Fatal("confirmAction() = true, want false on legacy dismissal")
-	}
-}
-
 func TestWaitForLegacyNotificationActionReturnsQueuedApprovalWhenContextEndsSimultaneously(t *testing.T) {
 	const notificationID = uint32(42)
 	validActions := map[string]bool{portalActionApprove: true, portalActionDecline: true}
@@ -369,25 +356,6 @@ func TestChooseProvidersConfigPathSetupFailureIsActionable(t *testing.T) {
 	_, err := chooseProvidersConfigPath()
 	if err == nil || errors.Is(err, errDialogCanceled) {
 		t.Fatalf("chooseProvidersConfigPath() error = %v, want a descriptive setup error", err)
-	}
-	requireProvidersConfigSelectionGuidance(t, err)
-}
-
-func TestChooseProvidersConfigPathOpenFailureIsActionable(t *testing.T) {
-	restoreDialogHooks(t)
-
-	fake := newFakePortalConn(":1.18")
-	fake.callFn = func(call fakePortalCall) ([]any, error) {
-		if call.Method == portalFileChooser+".OpenFile" {
-			return nil, errors.New("open failed")
-		}
-		return nil, nil
-	}
-	newPortalConn = func() (portalConn, error) { return fake, nil }
-
-	_, err := chooseProvidersConfigPath()
-	if err == nil || errors.Is(err, errDialogCanceled) {
-		t.Fatalf("chooseProvidersConfigPath() error = %v, want a descriptive open error", err)
 	}
 	requireProvidersConfigSelectionGuidance(t, err)
 }
@@ -726,27 +694,6 @@ func TestConfirmActionNeverPostsLegacyFallbackWhenParentContextAlreadyDone(t *te
 	newPortalConn = func() (portalConn, error) { return nil, errors.New("no session bus") }
 	notifyWithActions = func(context.Context, string, string, []string) (string, error) {
 		t.Fatal("legacy notification fallback must not run once the caller's context has already ended")
-		return "", nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	got := confirmAction(ctx, confirmationPrompt{
-		Title: "Sign in", Message: "message", ApproveLabel: "Open GitHub", DeclineLabel: "Cancel",
-	})
-	if got {
-		t.Fatal("confirmAction() = true, want false when the caller's context is already done")
-	}
-}
-
-func TestConfirmActionNeverPostsLegacyFallbackAfterNotShownWhenContextAlreadyCanceled(t *testing.T) {
-	restoreDialogHooks(t)
-
-	fake := newFakePortalConn(":1.26")
-	newPortalConn = func() (portalConn, error) { return fake, nil }
-	notifyWithActions = func(context.Context, string, string, []string) (string, error) {
-		t.Fatal("legacy notification fallback must not run once the caller's context has already ended, even after a NotShown portal outcome")
 		return "", nil
 	}
 

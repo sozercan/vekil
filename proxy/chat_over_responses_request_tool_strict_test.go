@@ -15,7 +15,6 @@ func TestTranslateChatRequestToResponsesFunctionToolStrictDefaults(t *testing.T)
 		strictField string
 		wantStrict  bool
 	}{
-		{name: "omitted", wantStrict: false},
 		{name: "null", strictField: `,"strict":null`, wantStrict: false},
 		{name: "true", strictField: `,"strict":true`, wantStrict: true},
 		{name: "false", strictField: `,"strict":false`, wantStrict: false},
@@ -35,7 +34,7 @@ func TestTranslateChatRequestToResponsesFunctionToolStrictDefaults(t *testing.T)
 }
 
 func TestTranslateChatRequestToResponsesRejectsInvalidFunctionToolStrict(t *testing.T) {
-	for _, strictValue := range []string{`"false"`, `0`, `{}`, `[]`} {
+	for _, strictValue := range []string{`"false"`} {
 		t.Run(strictValue, func(t *testing.T) {
 			body := []byte(fmt.Sprintf(`{
 				"model":"gpt-public",

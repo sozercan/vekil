@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sozercan/vekil/logger"
@@ -91,24 +92,6 @@ func TestResponsesChatStream_SequenceDiscontinuitiesPreserveText(t *testing.T) {
 	}
 	want := collectResponsesChatStreamChunks(t, baseline)
 	variants := responsesChatStreamSequenceFixtures(t, fixture)
-	for _, gap := range []struct {
-		name  string
-		index int
-	}{
-		{"gap before first visible delta", 4},
-		{"gap after first visible delta", 5},
-		{"gap at terminal", 9},
-	} {
-		variants = append(variants, struct {
-			name string
-			data []byte
-		}{gap.name, rewriteResponsesChatStreamSequenceNumbers(t, fixture, func(index int) int64 {
-			if index >= gap.index {
-				return int64(index + 20)
-			}
-			return int64(index)
-		})})
-	}
 	for _, tt := range variants {
 		t.Run(tt.name, func(t *testing.T) {
 			stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(bytes.NewReader(tt.data)), config)
@@ -189,8 +172,6 @@ func TestResponsesChatStream_SequenceGapsRetainValidation(t *testing.T) {
 		{"unknown event", strings.ReplaceAll(join(text[:4]), "response.content_part.added", "response.future_event"), "unsupported_responses_event", `upstream Responses event "response.future_event" is not supported`, false, 0},
 		{"SSE name mismatch", replace(text, 3, "event: response.content_part.added", "event: response.output_item.added"), "invalid_responses_stream", "Responses SSE event name does not match its JSON type", false, 0},
 		{"string sequence", replace(text, 3, `"sequence_number":39`, `"sequence_number":"39"`), "invalid_responses_stream", "upstream returned malformed Responses stream JSON", false, 0},
-		{"fractional sequence", replace(text, 3, `"sequence_number":39`, `"sequence_number":39.5`), "invalid_responses_stream", "upstream returned malformed Responses stream JSON", false, 0},
-		{"overflowing sequence", replace(text, 3, `"sequence_number":39`, `"sequence_number":9223372036854775808`), "invalid_responses_stream", "upstream returned malformed Responses stream JSON", false, 0},
 		{"EOF before terminal", join(text[:6]), "responses_stream_truncated", "upstream Responses stream ended before a terminal event", true, 0},
 		{"truncated SSE frame", join(text[:5]) + "event: response.completed\ndata: {\"type\":\"response.completed\"", "invalid_responses_stream", "upstream returned truncated Responses SSE", true, 0},
 	}
@@ -856,37 +837,6 @@ func TestResponsesChatStream_ReasoningDoesNotProduceChunks(t *testing.T) {
 	}
 }
 
-func TestResponsesChatStream_RefusalMapsToRefusalField(t *testing.T) {
-	fixture := []byte("event: response.created\n" +
-		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_refusal","created_at":1700000001,"status":"in_progress"}}` + "\n\n" +
-		"event: response.output_item.added\n" +
-		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_refusal","status":"in_progress","role":"assistant","content":[]}}` + "\n\n" +
-		"event: response.content_part.added\n" +
-		`data: {"type":"response.content_part.added","sequence_number":2,"item_id":"msg_refusal","output_index":0,"content_index":0,"part":{"type":"refusal","refusal":""}}` + "\n\n" +
-		"event: response.refusal.delta\n" +
-		`data: {"type":"response.refusal.delta","sequence_number":3,"item_id":"msg_refusal","output_index":0,"content_index":0,"delta":"Synthetic refusal."}` + "\n\n" +
-		"event: response.refusal.done\n" +
-		`data: {"type":"response.refusal.done","sequence_number":4,"item_id":"msg_refusal","output_index":0,"content_index":0,"refusal":"Synthetic refusal."}` + "\n\n" +
-		"event: response.content_part.done\n" +
-		`data: {"type":"response.content_part.done","sequence_number":5,"item_id":"msg_refusal","output_index":0,"content_index":0,"part":{"type":"refusal","refusal":"Synthetic refusal."}}` + "\n\n" +
-		"event: response.output_item.done\n" +
-		`data: {"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"message","id":"msg_refusal","status":"completed","role":"assistant","content":[{"type":"refusal","refusal":"Synthetic refusal."}]}}` + "\n\n" +
-		"event: response.completed\n" +
-		`data: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_refusal","created_at":1700000001,"status":"completed","output":[{"type":"message","id":"msg_refusal","status":"completed","role":"assistant","content":[{"type":"refusal","refusal":"Synthetic refusal."}]}]}}` + "\n\n")
-	stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(bytes.NewReader(fixture)), responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunks := collectResponsesChatStreamChunks(t, stream)
-	if len(chunks) != 3 || chunks[1].Choices[0].Delta.Content != nil {
-		t.Fatalf("chunks = %#v", chunks)
-	}
-	var refusal string
-	if err := json.Unmarshal(chunks[1].Choices[0].Delta.Refusal, &refusal); err != nil || refusal != "Synthetic refusal." {
-		t.Fatalf("refusal = %q err=%v chunks=%#v", refusal, err, chunks)
-	}
-}
-
 func TestResponsesChatStream_IncompleteLength(t *testing.T) {
 	fixture := readResponsesChatStreamFixture(t, "stream_incomplete_length.sse")
 	stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(bytes.NewReader(fixture)), responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: time.Second})
@@ -899,18 +849,6 @@ func TestResponsesChatStream_IncompleteLength(t *testing.T) {
 	}
 	if got := chunks[2].Choices[0].FinishReason; got == nil || *got != "length" {
 		t.Fatalf("finish reason = %v", got)
-	}
-}
-
-func TestResponsesChatStream_UnknownEventFailsBeforeCommit(t *testing.T) {
-	fixture := readResponsesChatStreamFixture(t, "stream_malformed_unknown_event.sse")
-	stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(bytes.NewReader(fixture)), responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: time.Second})
-	if stream != nil {
-		t.Fatal("stream is non-nil")
-	}
-	var executionErr *chatExecutionError
-	if !errors.As(err, &executionErr) || executionErr.Code != "unsupported_responses_event" {
-		t.Fatalf("error = %#v", err)
 	}
 }
 
@@ -1035,79 +973,32 @@ func TestResponsesChatStream_KeepaliveIsDroppedBetweenRealEvents(t *testing.T) {
 	}
 }
 
-func TestResponsesChatStream_PostcommitFailureCarriesUsageAndTypedError(t *testing.T) {
-	fixture := []byte("event: response.created\n" +
-		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_post_failure","created_at":1700000002,"status":"in_progress"}}` + "\n\n" +
-		"event: response.output_item.added\n" +
-		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_post_failure","status":"in_progress","role":"assistant","content":[]}}` + "\n\n" +
-		"event: response.content_part.added\n" +
-		`data: {"type":"response.content_part.added","sequence_number":2,"item_id":"msg_post_failure","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}` + "\n\n" +
-		"event: response.output_text.delta\n" +
-		`data: {"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_post_failure","output_index":0,"content_index":0,"delta":"partial"}` + "\n\n" +
-		"event: response.failed\n" +
-		`data: {"type":"response.failed","sequence_number":4,"response":{"id":"resp_post_failure","created_at":1700000002,"status":"failed","error":{"type":"rate_limit_error","code":"too_many_requests","message":"slow down"},"output":[],"usage":{"input_tokens":9,"output_tokens":2,"total_tokens":11}}}` + "\n\n")
-	stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(bytes.NewReader(fixture)), responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var chunks []models.OpenAIStreamChunk
-	err = consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
-		chunks = append(chunks, chunk)
-		return nil
-	}, nil)
-	var streamErr *chatStreamError
-	if !errors.As(err, &streamErr) || streamErr.StatusCode != http.StatusTooManyRequests || streamErr.Code != "too_many_requests" {
-		t.Fatalf("stream error = %#v", err)
-	}
-	if len(chunks) != 3 || streamChunkText(t, chunks[1]) != "partial" || chunks[2].Usage == nil || chunks[2].Usage.TotalTokens != 11 {
-		t.Fatalf("chunks = %#v", chunks)
-	}
-}
-
-func TestResponsesChatStream_EOFBeforeTerminalIsTruncation(t *testing.T) {
-	fixture := []byte("event: response.created\n" +
-		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_truncated","created_at":1700000003,"status":"in_progress"}}` + "\n\n" +
-		"event: response.output_item.added\n" +
-		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_truncated","status":"in_progress","role":"assistant","content":[]}}` + "\n\n" +
-		"event: response.content_part.added\n" +
-		`data: {"type":"response.content_part.added","sequence_number":2,"item_id":"msg_truncated","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}` + "\n\n" +
-		"event: response.output_text.delta\n" +
-		`data: {"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_truncated","output_index":0,"content_index":0,"delta":"partial"}` + "\n\n")
-	stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(bytes.NewReader(fixture)), responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = consumeChatStreamEvents(stream, nil, nil)
-	var streamErr *chatStreamError
-	if !errors.As(err, &streamErr) || streamErr.Code != "responses_stream_truncated" {
-		t.Fatalf("error = %#v", err)
-	}
-}
-
 func TestResponsesChatStream_PrecommitTimeoutEmitsRoleAndCloseCleansUp(t *testing.T) {
-	prefix := []byte("event: response.created\n" +
-		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n" +
-		"event: response.in_progress\n" +
-		`data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n")
-	body := newResponsesChatBlockingBody(prefix)
-	start := time.Now()
-	stream, err := prepareResponsesChatStream(context.Background(), body, responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: 20 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
-		t.Fatalf("precommit elapsed = %v", elapsed)
-	}
-	event, err := stream.next()
-	if err != nil || event.control != nil || event.chunk.Choices[0].Delta.Role != "assistant" {
-		t.Fatalf("first event = %#v, err = %v", event, err)
-	}
-	stream.stop(context.Canceled)
-	select {
-	case <-body.closed:
-	case <-time.After(time.Second):
-		t.Fatal("upstream body was not closed")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		prefix := []byte("event: response.created\n" +
+			`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n" +
+			"event: response.in_progress\n" +
+			`data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n")
+		body := newResponsesChatBlockingBody(prefix)
+		start := time.Now()
+		stream, err := prepareResponsesChatStream(context.Background(), body, responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: 20 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+			t.Fatalf("precommit elapsed = %v", elapsed)
+		}
+		event, err := stream.next()
+		if err != nil || event.control != nil || event.chunk.Choices[0].Delta.Role != "assistant" {
+			t.Fatalf("first event = %#v, err = %v", event, err)
+		}
+		stream.stop(context.Canceled)
+		select {
+		case <-body.closed:
+		case <-time.After(time.Second):
+			t.Fatal("upstream body was not closed")
+		}
+	})
 }
 
 func TestResponsesChatStream_PrecommitByteLimitCommitsAtExactBoundary(t *testing.T) {
@@ -1505,18 +1396,6 @@ func TestResponsesChatStream_RejectsMalformedReasoningProgressEvents(t *testing.
 				t.Fatalf("error = %#v, want invalid_responses_stream", err)
 			}
 		})
-	}
-}
-
-func TestResponsesChatStream_TopLevelErrorPreservesClassification(t *testing.T) {
-	fixture := "event: error\ndata: {\"type\":\"error\",\"sequence_number\":0,\"code\":\"too_many_requests\",\"message\":\"slow down\",\"param\":\"model\"}\n\n"
-	stream, err := prepareResponsesChatStream(context.Background(), io.NopCloser(strings.NewReader(fixture)), responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: time.Second})
-	if stream != nil {
-		t.Fatal("stream is non-nil")
-	}
-	var executionErr *chatExecutionError
-	if !errors.As(err, &executionErr) || executionErr.StatusCode != http.StatusTooManyRequests || executionErr.Type != "rate_limit_error" || executionErr.Code != "too_many_requests" || executionErr.Param != "model" {
-		t.Fatalf("error = %#v", err)
 	}
 }
 

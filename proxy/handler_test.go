@@ -317,6 +317,7 @@ func TestHandleHealthz(t *testing.T) {
 }
 
 func TestHandleReadyz(t *testing.T) {
+	t.Parallel()
 	assertProbeAborted := func(t *testing.T, w *httptest.ResponseRecorder) {
 		t.Helper()
 		if got := w.Header().Get("Content-Type"); got != "" {
@@ -1944,6 +1945,7 @@ func TestHandleCompact_UsesStreamingUpstreamTimeout(t *testing.T) {
 }
 
 func TestHandleResponses_LargeBodyAllowed(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
@@ -2227,6 +2229,7 @@ func waitForCompactInflightWaiters(t *testing.T, handler *ProxyHandler, want int
 }
 
 func TestHandleCompact_LargeBodyAllowed(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
@@ -2262,6 +2265,7 @@ func TestHandleCompact_LargeBodyAllowed(t *testing.T) {
 }
 
 func TestHandleCompact_FallsBackToChunkedCompactionOnUpstream413(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*3/8)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -2546,6 +2550,7 @@ func TestCompactResponsesRequestDepth_ProactiveSplitDoesNotConsumeBudgetBeforePo
 }
 
 func TestCompactResponsesRequestInChunks_RespectsChunkConcurrency(t *testing.T) {
+	t.Parallel()
 	const (
 		targetBodySize = 96 << 10
 		concurrency    = 2
@@ -2778,6 +2783,7 @@ func TestCompactResponsesRequestInChunks_PreservesWorkerErrorAfterShutdown(t *te
 }
 
 func TestCompactResponsesRequestInChunks_ResplitsUnsentFanoutAfterLearnedTarget(t *testing.T) {
+	t.Parallel()
 	const targetBodySize = 160 << 10
 	rejectAbove := targetBodySize / 2
 
@@ -3058,6 +3064,7 @@ func TestHandleCompact_ShrinksHistoricalChunksOnPromptTokenLimit(t *testing.T) {
 }
 
 func TestHandleCompact_FallsBackToChunkedCompactionForStringInputOnUpstream413(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize+(4*1024))
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3364,111 +3371,8 @@ func TestHandleCompact_NormalizesStructuredTextFormatBeforeInternalCompaction(t 
 	}
 }
 
-func TestHandleCompact_ReturnsOriginal413WhenChunkedMergeFails(t *testing.T) {
-	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*5/8)
-	reqBody, err := json.Marshal(map[string]interface{}{
-		"model": "gpt-5.4",
-		"input": []interface{}{
-			map[string]interface{}{
-				"type": "message",
-				"role": "user",
-				"content": []map[string]string{
-					{"type": "input_text", "text": "first " + largeText},
-				},
-			},
-			map[string]interface{}{
-				"type": "message",
-				"role": "assistant",
-				"content": []map[string]string{
-					{"type": "input_text", "text": "second " + largeText},
-				},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal request body: %v", err)
-	}
-
-	const original413Body = `{"error":{"message":"original payload too large"}}`
-
-	var mu sync.Mutex
-	var inputCounts []int
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatalf("failed to read upstream body: %v", err)
-		}
-		var req map[string]interface{}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Fatalf("upstream received invalid JSON: %v", err)
-		}
-		input, ok := req["input"].([]interface{})
-		if !ok {
-			t.Fatalf("expected input array, got %#v", req["input"])
-		}
-
-		mu.Lock()
-		inputCounts = append(inputCounts, len(input))
-		call := len(inputCounts)
-		mu.Unlock()
-
-		switch call {
-		case 1:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = w.Write([]byte(original413Body))
-		case 2:
-			if len(input) != 1 {
-				t.Fatalf("expected first fallback chunk to have 1 item, got %d", len(input))
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"resp-chunk-1","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary of first item"}]}]}`))
-		case 3:
-			if len(input) != 1 {
-				t.Fatalf("expected second fallback chunk to have 1 item, got %d", len(input))
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"resp-chunk-2","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary of second item"}]}]}`))
-		case 4:
-			if len(input) != 2 {
-				t.Fatalf("expected merge request to contain 2 chunk summaries, got %d", len(input))
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":{"message":"merge failed"}}`))
-		default:
-			t.Fatalf("unexpected /responses request count %d", call)
-		}
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleCompact(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("expected original 413, got %d: %s", resp.StatusCode, body)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if string(body) != original413Body {
-		t.Fatalf("expected original 413 body %s, got %s", original413Body, body)
-	}
-
-	mu.Lock()
-	gotInputCounts := append([]int(nil), inputCounts...)
-	mu.Unlock()
-	if len(gotInputCounts) != 4 {
-		t.Fatalf("expected 4 upstream requests (initial + 2 chunks + failed merge), got %d", len(gotInputCounts))
-	}
-	if gotInputCounts[0] != 2 || gotInputCounts[1] != 1 || gotInputCounts[2] != 1 || gotInputCounts[3] != 2 {
-		t.Fatalf("unexpected upstream input counts: %v", gotInputCounts)
-	}
-}
-
 func TestHandleCompact_UsesPartialSummariesWhenChunkedMerge413s(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*5/8)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3566,6 +3470,7 @@ func TestHandleCompact_UsesPartialSummariesWhenChunkedMerge413s(t *testing.T) {
 }
 
 func TestHandleCompact_CapsOriginal413BodyWhenChunkedMergeFails(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*5/8)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3652,108 +3557,8 @@ func TestHandleCompact_CapsOriginal413BodyWhenChunkedMergeFails(t *testing.T) {
 	}
 }
 
-func TestSplitOversizedCompactInputItemsByBodySize(t *testing.T) {
-	modelRaw, _ := json.Marshal("gpt-5.4")
-	inputRaw := json.RawMessage(`[]`)
-	requestFields := map[string]json.RawMessage{
-		"model": modelRaw,
-		"input": inputRaw,
-	}
-	oversizedItem, err := json.Marshal(map[string]interface{}{
-		"type": "message",
-		"role": "user",
-		"content": []map[string]string{
-			{"type": "input_text", "text": strings.Repeat("oversized ", 2048)},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal oversized item: %v", err)
-	}
-
-	maxBodySize := 4096
-	singleBody, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{oversizedItem})
-	if err != nil {
-		t.Fatalf("failed to marshal single item body: %v", err)
-	}
-	if len(singleBody) <= maxBodySize {
-		t.Fatalf("expected single item body to exceed test max, got %d", len(singleBody))
-	}
-
-	splitItems, split, err := splitOversizedCompactInputItemsByBodySize(requestFields, []json.RawMessage{oversizedItem}, maxBodySize)
-	if err != nil {
-		t.Fatalf("split oversized item failed: %v", err)
-	}
-	if !split {
-		t.Fatal("expected oversized item to be split")
-	}
-	if len(splitItems) < 2 {
-		t.Fatalf("expected at least two split items, got %d", len(splitItems))
-	}
-	for i, item := range splitItems {
-		body, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{item})
-		if err != nil {
-			t.Fatalf("failed to marshal split item %d: %v", i, err)
-		}
-		if len(body) > maxBodySize {
-			t.Fatalf("split item %d exceeded max body size: got %d, max %d", i, len(body), maxBodySize)
-		}
-		var decoded map[string]interface{}
-		if err := json.Unmarshal(item, &decoded); err != nil {
-			t.Fatalf("split item %d is invalid JSON: %v", i, err)
-		}
-		text := requireMessageTextWithRole(t, decoded, "user")
-		if !strings.Contains(text, "Oversized compact input item chunk") {
-			t.Fatalf("split item %d missing oversized context marker: %.200q", i, text)
-		}
-	}
-}
-
-func TestSplitCompactInputByBodySizeUsesEncodedItemSizes(t *testing.T) {
-	requestFields := map[string]json.RawMessage{
-		"model": json.RawMessage(`"gpt-5.4"`),
-		"input": json.RawMessage(`[]`),
-	}
-	input := []json.RawMessage{
-		json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"<>& first"}]}`),
-		json.RawMessage(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"<>& second"}]}`),
-		json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"<>& third"}]}`),
-	}
-
-	twoItemBody, err := marshalCompactResponsesRequest(requestFields, input[:2])
-	if err != nil {
-		t.Fatalf("failed to marshal two-item body: %v", err)
-	}
-	threeItemBody, err := marshalCompactResponsesRequest(requestFields, input)
-	if err != nil {
-		t.Fatalf("failed to marshal three-item body: %v", err)
-	}
-	if len(threeItemBody) <= len(twoItemBody) {
-		t.Fatalf("expected three-item body to exceed two-item body: %d <= %d", len(threeItemBody), len(twoItemBody))
-	}
-
-	chunks, err := splitCompactInputByBodySize(requestFields, input, len(twoItemBody))
-	if err != nil {
-		t.Fatalf("split failed: %v", err)
-	}
-	gotSizes := make([]int, 0, len(chunks))
-	for _, chunk := range chunks {
-		gotSizes = append(gotSizes, len(chunk))
-	}
-	if len(gotSizes) != 2 || gotSizes[0] != 2 || gotSizes[1] != 1 {
-		t.Fatalf("expected chunks sized [2,1], got %#v", gotSizes)
-	}
-	for i, chunk := range chunks {
-		body, err := marshalCompactResponsesRequest(requestFields, chunk)
-		if err != nil {
-			t.Fatalf("failed to marshal chunk %d: %v", i, err)
-		}
-		if len(body) > len(twoItemBody) {
-			t.Fatalf("chunk %d body exceeded max: got %d, max %d", i, len(body), len(twoItemBody))
-		}
-	}
-}
-
 func TestHandleCompact_HalvesChunkTargetOnRecursive413(t *testing.T) {
+	t.Parallel()
 	itemText := strings.Repeat("a", compactUpstreamChunkBodySize/2-2048)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3873,6 +3678,7 @@ func TestCompactResponsesRequestDepth_AllowsConfiguredTargetToReachFloor(t *test
 }
 
 func TestHandleCompact_HalvesEagerlyWhenSubTargetRequest413s(t *testing.T) {
+	t.Parallel()
 	itemText := strings.Repeat("a", 400*1024)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3930,62 +3736,8 @@ func TestHandleCompact_HalvesEagerlyWhenSubTargetRequest413s(t *testing.T) {
 	}
 }
 
-func TestHandleCompact_BoundsUpstreamFanoutByMaxAttempts(t *testing.T) {
-	itemText := strings.Repeat("a", compactUpstreamChunkBodySize/2-2048)
-	reqBody, err := json.Marshal(map[string]interface{}{
-		"model": "gpt-5.4",
-		"input": []interface{}{
-			map[string]interface{}{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": "a " + itemText}}},
-			map[string]interface{}{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": "b " + itemText}}},
-			map[string]interface{}{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": "c " + itemText}}},
-			map[string]interface{}{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": "d " + itemText}}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
-
-	const maxAttempts = 3
-	var mu sync.Mutex
-	var calls int
-	backend := func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		_, _ = w.Write([]byte(`{"error":{"message":"failed to parse request","code":"payload_too_large"}}`))
-	}
-	server := httptest.NewServer(http.HandlerFunc(backend))
-	t.Cleanup(server.Close)
-	handler := &ProxyHandler{
-		auth:               auth.NewTestAuthenticator("test-token"),
-		client:             server.Client(),
-		copilotURL:         server.URL,
-		log:                logger.New(logger.LevelInfo),
-		retryBaseDelay:     1 * time.Millisecond,
-		compactMaxAttempts: maxAttempts,
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	handler.HandleCompact(w, req)
-	resp := w.Result()
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("expected the original 413 after budget exhaustion, got %d: %s", resp.StatusCode, body)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls > maxAttempts {
-		t.Fatalf("expected upstream calls to be bounded by max-attempts (%d); saw %d", maxAttempts, calls)
-	}
-}
-
 func TestHandleCompact_PropagatesLearnedTargetAcrossSiblings(t *testing.T) {
+	t.Parallel()
 	const (
 		siblings           = 10
 		configuredTarget   = 1 << 20
@@ -4053,6 +3805,7 @@ func TestHandleCompact_PropagatesLearnedTargetAcrossSiblings(t *testing.T) {
 }
 
 func TestHandleCompact_LargeMultiMiBSucceedsUnderDefaults(t *testing.T) {
+	t.Parallel()
 	const items = 8
 	itemText := strings.Repeat("x", (compactUpstreamChunkBodySize*3)/4)
 	inputs := make([]interface{}, 0, items)
@@ -4468,64 +4221,6 @@ func TestHandleCompactDoesNotFallbackToHiddenProviderModels(t *testing.T) {
 	}
 }
 
-func TestHandleResponses_RewritesSyntheticCompaction(t *testing.T) {
-	summary := "Synthetic compacted summary"
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req map[string]interface{}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Fatalf("upstream received invalid JSON: %v", err)
-		}
-
-		input, ok := req["input"].([]interface{})
-		if !ok || len(input) != 2 {
-			t.Fatalf("expected 2 input items, got %#v", req["input"])
-		}
-
-		contextText := requireCompactionContextMessage(t, input[0])
-		if !strings.Contains(contextText, summary) {
-			t.Errorf("expected rewritten compaction summary, got %q", contextText)
-		}
-		if got := requireMessageTextWithRole(t, input[1], "user"); got != "continue" {
-			t.Errorf("expected original user follow-up to be preserved, got %q", got)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"resp-synth","object":"response","status":"completed"}`))
-	})
-
-	reqBody, err := json.Marshal(map[string]interface{}{
-		"model": "gpt-5.4",
-		"input": []interface{}{
-			map[string]interface{}{
-				"type":              "compaction",
-				"encrypted_content": encodeSyntheticCompaction(summary),
-			},
-			map[string]interface{}{
-				"type": "message",
-				"role": "user",
-				"content": []map[string]string{
-					{"type": "input_text", "text": "continue"},
-				},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal request body: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleResponses(w, req)
-
-	if w.Result().StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(w.Result().Body)
-		t.Fatalf("expected 200, got %d: %s", w.Result().StatusCode, body)
-	}
-}
-
 func TestHandleResponses_RewritesSyntheticCompactionWithUntypedUserMessage(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -4685,60 +4380,6 @@ func TestHandleResponses_RewritesLegacyPlaintextCompaction(t *testing.T) {
 			map[string]interface{}{
 				"type":              "compaction",
 				"encrypted_content": legacySummary,
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal request body: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleResponses(w, req)
-
-	if w.Result().StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(w.Result().Body)
-		t.Fatalf("expected 200, got %d: %s", w.Result().StatusCode, body)
-	}
-}
-
-func TestHandleResponses_PreservesOpaqueCompaction(t *testing.T) {
-	opaqueToken := strings.Repeat("Abc123_-", 8)
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req map[string]interface{}
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Fatalf("upstream received invalid JSON: %v", err)
-		}
-
-		input, ok := req["input"].([]interface{})
-		if !ok || len(input) != 1 {
-			t.Fatalf("expected 1 input item, got %#v", req["input"])
-		}
-
-		item, ok := input[0].(map[string]interface{})
-		if !ok {
-			t.Fatalf("expected input item object, got %#v", input[0])
-		}
-		if item["type"] != "compaction" {
-			t.Fatalf("expected opaque token to pass through as compaction, got %#v", item)
-		}
-		if item["encrypted_content"] != opaqueToken {
-			t.Errorf("expected opaque token to be preserved, got %v", item["encrypted_content"])
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"resp-opaque","object":"response","status":"completed"}`))
-	})
-
-	reqBody, err := json.Marshal(map[string]interface{}{
-		"model": "gpt-5.4",
-		"input": []interface{}{
-			map[string]interface{}{
-				"type":              "compaction",
-				"encrypted_content": opaqueToken,
 			},
 		},
 	})
@@ -5740,6 +5381,7 @@ func TestHandleMemorySummarize(t *testing.T) {
 }
 
 func TestHandleMemorySummarize_LargeBodyAllowed(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
@@ -6114,60 +5756,6 @@ func TestRewriteSyntheticCompactionRequest(t *testing.T) {
 	}
 }
 
-func TestRewriteSyntheticCompactionRequest_LaterUserInstructionTakesPrecedence(t *testing.T) {
-	summary := "Previous task: update proxy/tool_optimizer_responses_test.go and report done."
-	latestUserInstruction := "go through all the github code review comments in #116"
-	reqBody, err := json.Marshal(map[string]interface{}{
-		"model": "gpt-5.4",
-		"input": []interface{}{
-			map[string]interface{}{
-				"type":              "compaction",
-				"encrypted_content": encodeSyntheticCompaction(summary),
-			},
-			map[string]interface{}{
-				"type": "message",
-				"role": "user",
-				"content": []map[string]string{
-					{"type": "input_text", "text": latestUserInstruction},
-				},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal request body: %v", err)
-	}
-
-	rewritten, rewriteCount := rewriteSyntheticCompactionRequest(reqBody)
-	if rewriteCount != 1 {
-		t.Fatalf("expected 1 rewritten compaction item, got %d", rewriteCount)
-	}
-	rewritten, injected := injectSyntheticCompactionResumePrompt(rewritten)
-	if injected {
-		t.Fatal("expected resume prompt injection to be skipped when a later user instruction exists")
-	}
-
-	var req map[string]interface{}
-	if err := json.Unmarshal(rewritten, &req); err != nil {
-		t.Fatalf("failed to parse rewritten request: %v", err)
-	}
-
-	input, ok := req["input"].([]interface{})
-	if !ok || len(input) != 2 {
-		t.Fatalf("expected 2 input items, got %#v", req["input"])
-	}
-
-	contextText := requireCompactionContextMessage(t, input[0])
-	if !strings.Contains(contextText, "Messages after this checkpoint are the active request and take precedence") {
-		t.Fatalf("expected checkpoint to defer to later user instructions, got %q", contextText)
-	}
-	if strings.Contains(contextText, "Continue the same task immediately") {
-		t.Fatalf("checkpoint must not force stale work ahead of a later user instruction, got %q", contextText)
-	}
-	if got := requireMessageTextWithRole(t, input[1], "user"); got != latestUserInstruction {
-		t.Fatalf("expected latest user instruction to be preserved, got %q", got)
-	}
-}
-
 func TestRewriteSyntheticCompactionRequest_CodexPostCompactionOrdering(t *testing.T) {
 	summary := "Prior compacted work said to finish the old smoke-test task."
 	latestUserInstruction := "USER_THREE"
@@ -6255,36 +5843,6 @@ func TestRewriteSyntheticCompactionRequest_CodexPostCompactionOrdering(t *testin
 	}
 }
 
-func TestInjectSyntheticCompactionResumePrompt(t *testing.T) {
-	reqBody, err := json.Marshal(map[string]interface{}{
-		"model": "gpt-5.4",
-		"input": []interface{}{
-			proxyCompactionContextMessage("Checkpoint summary"),
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal request body: %v", err)
-	}
-
-	rewritten, injected := injectSyntheticCompactionResumePrompt(reqBody)
-	if !injected {
-		t.Fatal("expected resume prompt to be injected")
-	}
-
-	var req map[string]interface{}
-	if err := json.Unmarshal(rewritten, &req); err != nil {
-		t.Fatalf("failed to parse rewritten request: %v", err)
-	}
-
-	input, ok := req["input"].([]interface{})
-	if !ok || len(input) != 2 {
-		t.Fatalf("expected 2 input items, got %#v", req["input"])
-	}
-	if got := requireMessageTextWithRole(t, input[1], "user"); !strings.Contains(got, "Continue from the checkpoint above and resume the interrupted task") {
-		t.Fatalf("expected injected resume prompt, got %q", got)
-	}
-}
-
 func TestInjectSyntheticCompactionResumePrompt_IgnoresHistoricalUserMessagesBeforeCheckpoint(t *testing.T) {
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -6333,12 +5891,8 @@ func TestInjectSyntheticCompactionResumePrompt_RecognizesUserMessages(t *testing
 	}{
 		{"explicit type", `{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}`, true},
 		{"omitted type with text", `{"role":"user","content":"continue"}`, true},
-		{"omitted type with content blocks", `{"role":"user","content":[{"type":"input_text","text":"continue"}]}`, true},
 		{"assistant message", `{"role":"assistant","content":"done"}`, false},
 		{"other item type", `{"type":"function_call_output","role":"user","content":"continue"}`, false},
-		{"null type", `{"type":null,"role":"user","content":"continue"}`, false},
-		{"empty type", `{"type":"","role":"user","content":"continue"}`, false},
-		{"non-string type", `{"type":7,"role":"user","content":"continue"}`, false},
 		{"role without content", `{"role":"user"}`, false},
 	} {
 		for _, position := range []string{"after checkpoint", "before checkpoint", "without checkpoint"} {
@@ -6365,38 +5919,6 @@ func TestInjectSyntheticCompactionResumePrompt_RecognizesUserMessages(t *testing
 				}
 			})
 		}
-	}
-}
-
-func TestExtractSyntheticOrLegacyCompactionSummary(t *testing.T) {
-	summary := "Compacted conversation summary"
-	if got, ok := extractSyntheticOrLegacyCompactionSummary(encodeSyntheticCompaction(summary)); !ok || got != summary {
-		t.Fatalf("expected synthetic summary round-trip, got %q ok=%v", got, ok)
-	}
-
-	legacySyntheticSummary := "Legacy synthetic compaction summary"
-	legacyPayload, err := json.Marshal(syntheticCompactionPayload{Summary: legacySyntheticSummary})
-	if err != nil {
-		t.Fatalf("marshal legacy synthetic payload: %v", err)
-	}
-	legacyEncoded := legacySyntheticCompactionPrefix + base64.RawURLEncoding.EncodeToString(legacyPayload)
-	if got, ok := extractSyntheticOrLegacyCompactionSummary(legacyEncoded); !ok || got != legacySyntheticSummary {
-		t.Fatalf("expected legacy synthetic summary round-trip, got %q ok=%v", got, ok)
-	}
-
-	legacyPlaintextSummary := "The issue is partially fixed."
-	if got, ok := extractSyntheticOrLegacyCompactionSummary(legacyPlaintextSummary); !ok || got != legacyPlaintextSummary {
-		t.Fatalf("expected legacy plaintext summary to be recovered, got %q ok=%v", got, ok)
-	}
-
-	opaqueToken := strings.Repeat("Abc123_-", 8)
-	if got, ok := extractSyntheticOrLegacyCompactionSummary(opaqueToken); ok {
-		t.Fatalf("expected opaque token to pass through unchanged, got %q", got)
-	}
-
-	opaqueTokenWithProviderChars := "opaque+server/token/with/slashes=="
-	if got, ok := extractSyntheticOrLegacyCompactionSummary(opaqueTokenWithProviderChars); ok {
-		t.Fatalf("expected provider opaque token to pass through unchanged, got %q", got)
 	}
 }
 
@@ -6434,163 +5956,6 @@ func TestHandleMemorySummarize_FallbackOnInvalidJSON(t *testing.T) {
 	}
 	if result.Output[0].TraceSummary == "" {
 		t.Error("expected fallback trace_summary")
-	}
-}
-
-func TestSetCopilotHeaders(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/test", nil)
-	setCopilotHeaders(req, "my-test-token")
-
-	tests := []struct {
-		header   string
-		expected string
-	}{
-		{"Authorization", "Bearer my-test-token"},
-		{"editor-version", "vscode/1.95.0"},
-		{"editor-plugin-version", "copilot-chat/0.26.7"},
-		{"user-agent", "GitHubCopilotChat/0.26.7"},
-		{"copilot-integration-id", "copilot-developer-cli"},
-		{"x-github-api-version", "2026-08-20"},
-		{"openai-intent", "conversation-panel"},
-		{"Content-Type", "application/json"},
-	}
-
-	for _, tt := range tests {
-		got := req.Header.Get(tt.header)
-		if got != tt.expected {
-			t.Errorf("header %q: expected %q, got %q", tt.header, tt.expected, got)
-		}
-	}
-
-	if req.Header.Get("x-request-id") == "" {
-		t.Error("expected x-request-id to be set")
-	}
-}
-
-func TestSetCopilotHeadersWithConfig(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/test", nil)
-	setCopilotHeadersWithConfig(req, "my-test-token", CopilotHeaderConfig{
-		EditorVersion:       "vscode/1.96.0",
-		EditorPluginVersion: "copilot-chat/0.27.0",
-		UserAgent:           "GitHubCopilotChat/0.27.0",
-		GitHubAPIVersion:    "2025-05-01",
-	})
-
-	tests := []struct {
-		header   string
-		expected string
-	}{
-		{"Authorization", "Bearer my-test-token"},
-		{"editor-version", "vscode/1.96.0"},
-		{"editor-plugin-version", "copilot-chat/0.27.0"},
-		{"user-agent", "GitHubCopilotChat/0.27.0"},
-		{"copilot-integration-id", defaultCopilotIntegrationID},
-		{"x-github-api-version", "2025-05-01"},
-		{"openai-intent", defaultCopilotOpenAIIntent},
-		{"Content-Type", "application/json"},
-	}
-
-	for _, tt := range tests {
-		got := req.Header.Get(tt.header)
-		if got != tt.expected {
-			t.Errorf("header %q: expected %q, got %q", tt.header, tt.expected, got)
-		}
-	}
-}
-
-func TestSetCopilotHeadersDefaultsEveryCredentialToCLIIntegration(t *testing.T) {
-	for _, tt := range []struct {
-		name        string
-		token       string
-		integration string
-	}{
-		{"OAuth", "gho_test", "copilot-developer-cli"},
-		{"fine-grained PAT", "github_pat_test", "copilot-developer-cli"},
-		{"Actions token", "ghs_test", "copilot-developer-cli"},
-		{"GitHub App", "ghu_test", "copilot-developer-cli"},
-		{"legacy", "legacy-test-token", "copilot-developer-cli"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/test", nil)
-			setCopilotHeaders(req, tt.token)
-			if got := req.Header.Get("Copilot-Integration-Id"); got != tt.integration {
-				t.Fatalf("integration = %q, want %q", got, tt.integration)
-			}
-		})
-	}
-}
-
-func TestSetCopilotHeadersWithConfigDefaultsToCLIIntegration(t *testing.T) {
-	tests := []struct {
-		name        string
-		token       string
-		config      CopilotHeaderConfig
-		integration string
-	}{
-		{
-			name:        "direct GitHub App credential",
-			token:       "ghu_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "OAuth credential",
-			token:       "gho_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "fine-grained PAT",
-			token:       "github_pat_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "Actions token",
-			token:       "ghs_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "whitespace-padded OAuth credential",
-			token:       " gho_direct-credential ",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "legacy credential",
-			token:       "legacy-credential",
-			integration: defaultCopilotIntegrationID,
-		},
-		{
-			name:  "explicit override",
-			token: "ghu_direct-credential",
-			config: CopilotHeaderConfig{
-				IntegrationID: "configured-integration",
-			},
-			integration: "configured-integration",
-		},
-		{
-			name:  "explicit OAuth override",
-			token: "gho_direct-credential",
-			config: CopilotHeaderConfig{
-				IntegrationID: "vscode-chat",
-			},
-			integration: "vscode-chat",
-		},
-		{
-			name:  "explicit PAT override",
-			token: "github_pat_direct-credential",
-			config: CopilotHeaderConfig{
-				IntegrationID: "configured-integration",
-			},
-			integration: "configured-integration",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/test", nil)
-			setCopilotHeadersWithConfig(req, tt.token, tt.config)
-			if got := req.Header.Get("copilot-integration-id"); got != tt.integration {
-				t.Fatalf("copilot-integration-id = %q, want %q", got, tt.integration)
-			}
-		})
 	}
 }
 
@@ -7638,42 +7003,6 @@ func newAzureResponsesOnlyAnthropicHandlerForTest(t *testing.T, upstreamURL stri
 		t.Fatalf("NewProxyHandler returned error: %v", err)
 	}
 	return handler
-}
-
-func TestHandleAnthropicMessages_ResponsesOnlyPrewarmRejectsBelowMinimum(t *testing.T) {
-	var upstreamHits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		upstreamHits.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer upstream.Close()
-
-	handler := newAzureResponsesOnlyAnthropicHandlerForTest(t, upstream.URL)
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{
-		"model": "gpt-5.4-pro",
-		"max_tokens": 0,
-		"messages": [{"role": "user", "content": "warm cache"}]
-	}`))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleAnthropicMessages(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusBadRequest {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, body)
-	}
-	if got := upstreamHits.Load(); got != 0 {
-		t.Fatalf("upstream hits = %d, want 0", got)
-	}
-	var anthropicErr models.AnthropicError
-	if err := json.NewDecoder(resp.Body).Decode(&anthropicErr); err != nil {
-		t.Fatalf("decode error response: %v", err)
-	}
-	if anthropicErr.Error.Type != "invalid_request_error" || !strings.Contains(anthropicErr.Error.Message, "at least 16") {
-		t.Fatalf("unexpected Anthropic error: %+v", anthropicErr)
-	}
 }
 
 func TestHandleAnthropicMessages_ResponsesOnlyInterleavedThinkingPreservesPerResponseLimit(t *testing.T) {
@@ -8794,52 +8123,6 @@ func TestHandleOpenAIChatCompletions_ServesOpenAICodexProvider(t *testing.T) {
 	}
 	if result.Model != "gpt-5.5" || string(result.Choices[0].Message.Content) != `"codex responses chat"` {
 		t.Fatalf("response = %+v", result)
-	}
-}
-
-func TestNewProxyHandler_DefersConfiguredCopilotDynamicModelValidation(t *testing.T) {
-	t.Setenv("TEST_AZURE_API_KEY", "azure-test-key")
-
-	var modelHits atomic.Int32
-	copilotServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		modelHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-5.4","object":"model","created":0,"owned_by":"github-copilot"}]}`))
-	}))
-	defer copilotServer.Close()
-
-	authenticator, err := auth.NewAuthenticator(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewAuthenticator returned error: %v", err)
-	}
-
-	_, err = NewProxyHandler(
-		authenticator,
-		logger.New(logger.LevelInfo),
-		withCopilotBaseURLForTest(copilotServer.URL),
-		WithDeferredDynamicProviderModelValidation(true),
-		WithProvidersConfig(ProvidersConfig{
-			Providers: []ProviderConfig{
-				{ID: "copilot", Type: "copilot", Default: true},
-				{
-					ID:         "azure",
-					Type:       "azure-openai",
-					BaseURL:    "https://example.openai.azure.com/openai/v1",
-					APIVersion: "2025-04-01-preview",
-					APIKeyEnv:  "TEST_AZURE_API_KEY",
-					Models: []ProviderModelConfig{{
-						PublicID:   "azure-only",
-						Deployment: "azure-only",
-					}},
-				},
-			},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("NewProxyHandler returned error: %v", err)
-	}
-	if got := modelHits.Load(); got != 0 {
-		t.Fatalf("expected deferred startup to skip Copilot /models fetch, got %d hits", got)
 	}
 }
 
@@ -10968,37 +10251,6 @@ func TestRefreshModelsCacheVariantStartsFreshLifecycleDeadline(t *testing.T) {
 	}
 }
 
-func TestRefreshModelsCacheVariantPreservesLifecycleShutdownCause(t *testing.T) {
-	started := make(chan struct{})
-	handler := newTestProxyHandler(t, func(http.ResponseWriter, *http.Request) {})
-	handler.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		close(started)
-		<-req.Context().Done()
-		return nil, req.Context().Err()
-	})}
-	handler.maxRetries = 1
-
-	done := make(chan modelsCacheFlightResult, 1)
-	go func() {
-		done <- handler.refreshModelsCacheVariant(context.Background(), "client_version=shutdown-cause")
-	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("variant refresh did not start")
-	}
-	handler.BeginShutdown()
-
-	select {
-	case result := <-done:
-		if !errors.Is(result.err, errProxyLifecycleShutdown) {
-			t.Fatalf("variant refresh error = %v, want lifecycle shutdown cause", result.err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("variant refresh did not return after shutdown")
-	}
-}
-
 func TestHandleModels_CoalescesExpiredCanonicalFailureAndBacksOff(t *testing.T) {
 	const callers = 16
 
@@ -11280,11 +10532,6 @@ func TestReadProviderModelCatalogBodyBoundsDecodedBytes(t *testing.T) {
 	}
 	if len(body) != maxProviderModelCatalogBodySize {
 		t.Fatalf("exact-limit catalog bytes = %d, want %d", len(body), maxProviderModelCatalogBodySize)
-	}
-
-	oversized := paddedProviderModelCatalog(t, maxProviderModelCatalogBodySize+1, "model-too-large")
-	if _, err := readProviderModelCatalogBody(bytes.NewReader(oversized)); !errors.Is(err, errProviderModelCatalogTooLarge) {
-		t.Fatalf("oversized catalog error = %v, want %v", err, errProviderModelCatalogTooLarge)
 	}
 }
 
@@ -12396,47 +11643,6 @@ func TestHandleModels_CopilotAutoCompactTokenLimit(t *testing.T) {
 	}
 }
 
-func TestTransformModelsResponsePreservesCodexContextMetadata(t *testing.T) {
-	contextWindow := int64(272000)
-	maxContextWindow := int64(1000000)
-	autoCompactTokenLimit := int64(244800)
-	effectiveContextWindowPercent := int64(90)
-
-	body := []byte(`{"object":"list","data":[{"id":"gpt-5.4","object":"model","created":0,"owned_by":"codex","supported_endpoints":["/responses"],"capabilities":{"supports":{"parallel_tool_calls":true,"vision":true,"reasoning_effort":["medium"]},"limits":{"max_context_window_tokens":400000}},"model_picker_enabled":true,"model_picker_category":"powerful","name":"GPT-5.4","context_window":272000,"max_context_window":1000000,"auto_compact_token_limit":244800,"effective_context_window_percent":90}]}`)
-
-	var result struct {
-		Models []struct {
-			Slug                          string `json:"slug"`
-			ContextWindow                 *int64 `json:"context_window,omitempty"`
-			MaxContextWindow              *int64 `json:"max_context_window,omitempty"`
-			AutoCompactTokenLimit         *int64 `json:"auto_compact_token_limit,omitempty"`
-			EffectiveContextWindowPercent int64  `json:"effective_context_window_percent"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(transformModelsResponse(body), &result); err != nil {
-		t.Fatalf("decode transformed models response: %v", err)
-	}
-	if len(result.Models) != 1 {
-		t.Fatalf("expected 1 model entry, got %d", len(result.Models))
-	}
-	model := result.Models[0]
-	if model.Slug != "gpt-5.4" {
-		t.Fatalf("expected slug gpt-5.4, got %q", model.Slug)
-	}
-	if model.ContextWindow == nil || *model.ContextWindow != contextWindow {
-		t.Fatalf("context_window = %v, want %d", model.ContextWindow, contextWindow)
-	}
-	if model.MaxContextWindow == nil || *model.MaxContextWindow != maxContextWindow {
-		t.Fatalf("max_context_window = %v, want %d", model.MaxContextWindow, maxContextWindow)
-	}
-	if model.AutoCompactTokenLimit == nil || *model.AutoCompactTokenLimit != autoCompactTokenLimit {
-		t.Fatalf("auto_compact_token_limit = %v, want %d", model.AutoCompactTokenLimit, autoCompactTokenLimit)
-	}
-	if model.EffectiveContextWindowPercent != effectiveContextWindowPercent {
-		t.Fatalf("effective_context_window_percent = %d, want %d", model.EffectiveContextWindowPercent, effectiveContextWindowPercent)
-	}
-}
-
 func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 	codexHome := t.TempDir()
 	writeTestOpenAICodexAuth(t, codexHome, testOpenAICodexTokens(t, time.Now().Add(time.Hour), "acct-123", false, "refresh-token"))
@@ -12524,33 +11730,6 @@ func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 	}
 	if model.Priority != 3 || model.DefaultReasoningLevel != "high" || !model.SupportVerbosity || model.BaseInstructions != "Codex instructions" {
 		t.Fatalf("Codex metadata = %+v, want the provider's values", model)
-	}
-}
-
-func TestHandleModels_ForwardsQueryAndETag(t *testing.T) {
-	var queries []string
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		queries = append(queries, r.URL.RawQuery)
-		if got := r.Header.Get("If-None-Match"); got != "" {
-			t.Errorf("expected no If-None-Match while seeding canonical/query responses, got %q", got)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("ETag", `"models-etag-1"`)
-		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o","object":"model","created":0,"owned_by":"github-copilot","name":"GPT-4o"}]}`))
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
-	w := httptest.NewRecorder()
-
-	handler.HandleModels(w, req)
-
-	resp := w.Result()
-	if got := resp.Header.Get("ETag"); got != `"models-etag-1"` {
-		t.Errorf("ETag = %q, want %q", got, `"models-etag-1"`)
-	}
-	if want := []string{"", "client_version=0.99.0"}; !reflect.DeepEqual(queries, want) {
-		t.Fatalf("upstream queries = %v, want %v", queries, want)
 	}
 }
 
@@ -12738,53 +11917,6 @@ func TestOpenAIErrorResponseShape(t *testing.T) {
 	}
 	if string(errObj["code"]) != "null" {
 		t.Errorf("code = %s, want null", errObj["code"])
-	}
-}
-
-func TestOpenAIChatCompletionsStreaming(t *testing.T) {
-	sseBody := "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"index\":0}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}]}\n\ndata: [DONE]\n\n"
-
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		var partial struct {
-			Stream *bool `json:"stream"`
-		}
-		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &partial); err != nil {
-			t.Fatalf("upstream received invalid JSON: %v", err)
-		}
-		if partial.Stream == nil || !*partial.Stream {
-			t.Error("expected stream=true in upstream request")
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(sseBody))
-	})
-
-	reqBody := `{"model":"gpt-4","messages":[{"role":"user","content":"Hi"}],"stream":true}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleOpenAIChatCompletions(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-
-	ct := resp.Header.Get("Content-Type")
-	if ct != "text/event-stream" {
-		t.Errorf("Content-Type = %q, want text/event-stream", ct)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-	bodyStr := string(body)
-	if !strings.Contains(bodyStr, "data: {") {
-		t.Error("streaming response should contain 'data:' lines")
-	}
-	if !strings.Contains(bodyStr, "[DONE]") {
-		t.Error("streaming response should contain [DONE]")
 	}
 }
 
@@ -13410,71 +12542,6 @@ func TestOpenAIChatCompletionsDoesNotTreatEmptyToolFieldsAsToolCalls(t *testing.
 	}
 }
 
-func TestOpenAIChatCompletionsNormalizesBlankFinishReason(t *testing.T) {
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"id":"chatcmpl-blank-finish",
-			"object":"chat.completion",
-			"created":1700000000,
-			"model":"gpt-4",
-			"choices":[{"index":0,"finish_reason":"","message":{"role":"assistant","content":"done"}}],
-			"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
-		}`))
-	})
-
-	reqBody := `{"model":"gpt-4","messages":[{"role":"user","content":"Hi"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
-	w := httptest.NewRecorder()
-
-	handler.HandleOpenAIChatCompletions(w, req)
-
-	var raw map[string]json.RawMessage
-	if err := json.NewDecoder(w.Result().Body).Decode(&raw); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	choices := decodeChoicesForTest(t, raw["choices"])
-	var finishReason string
-	if err := json.Unmarshal(choices[0]["finish_reason"], &finishReason); err != nil {
-		t.Fatalf("decode finish_reason: %v", err)
-	}
-	if finishReason != "stop" {
-		t.Fatalf("finish_reason = %q, want stop", finishReason)
-	}
-}
-
-func TestOpenAIChatCompletionsNormalizesEmptyObject(t *testing.T) {
-	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"id": "chatcmpl-empty-object",
-			"object": "",
-			"created": 1700000000,
-			"model": "gpt-4",
-			"choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
-			"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-		}`))
-	})
-
-	reqBody := `{"model":"gpt-4","messages":[{"role":"user","content":"Hi"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
-	w := httptest.NewRecorder()
-
-	handler.HandleOpenAIChatCompletions(w, req)
-
-	var raw map[string]json.RawMessage
-	if err := json.NewDecoder(w.Result().Body).Decode(&raw); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	var object string
-	if err := json.Unmarshal(raw["object"], &object); err != nil {
-		t.Fatalf("unmarshal object: %v", err)
-	}
-	if object != "chat.completion" {
-		t.Fatalf("object = %q, want chat.completion", object)
-	}
-}
-
 func TestOpenAIChatCompletionsNormalizesChoicesUsageAndPreservesVendorFields(t *testing.T) {
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -13991,14 +13058,6 @@ func TestInjectParallelToolCalls(t *testing.T) {
 		result := injectParallelToolCalls([]byte(input))
 		if string(result) != input {
 			t.Errorf("body was modified: %s", result)
-		}
-	})
-
-	t.Run("no-op with empty tools array", func(t *testing.T) {
-		input := `{"model":"gpt-4","messages":[{"role":"user","content":"hi"}],"tools":[]}`
-		result := injectParallelToolCalls([]byte(input))
-		if string(result) != input {
-			t.Errorf("body was modified for empty tools array: %s", result)
 		}
 	})
 

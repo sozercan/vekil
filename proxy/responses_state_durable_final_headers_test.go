@@ -61,6 +61,7 @@ func continueFinalHeader(h *ProxyHandler, turn string) *httptest.ResponseRecorde
 }
 
 func TestDurableFinalErrorHeaders(t *testing.T) {
+	t.Parallel()
 	for _, upstreamStatus := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		for _, surface := range []string{"chat", "messages", "count-tokens", "websocket", "websocket-trigger", "websocket-rejected-stream"} {
 			for _, mode := range []string{"state", "capacity", "io", "conflict", "raw-body", "memory", "memory-raw"} {
@@ -184,6 +185,7 @@ func TestDurableFinalErrorHeaders(t *testing.T) {
 }
 
 func TestDurableFinalErrorHeadersSelectExactIssuer(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"chat", "websocket", "websocket-trigger"} {
 		for _, secondStatus := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
 			t.Run(fmt.Sprintf("%s/%d", surface, secondStatus), func(t *testing.T) {

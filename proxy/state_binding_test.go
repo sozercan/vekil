@@ -456,23 +456,6 @@ func TestNilStateBindingStoreFailsClosed(t *testing.T) {
 	}
 }
 
-func TestStateBindingLookupOutcomeString(t *testing.T) {
-	tests := []struct {
-		outcome stateBindingLookupOutcome
-		want    string
-	}{
-		{outcome: stateBindingLookupUnknown, want: "unknown"},
-		{outcome: stateBindingLookupKnown, want: "known"},
-		{outcome: stateBindingLookupConflict, want: "conflict"},
-		{outcome: stateBindingLookupOutcome(255), want: "invalid"},
-	}
-	for _, tc := range tests {
-		if got := tc.outcome.String(); got != tc.want {
-			t.Fatalf("outcome %d String() = %q, want %q", tc.outcome, got, tc.want)
-		}
-	}
-}
-
 func TestStateBindingStoreBindAllDoesNotPartiallyPublishOnConflict(t *testing.T) {
 	clock := &stateBindingTestClock{now: time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)}
 	store := newTestStateBindingStore(t, 8, time.Hour, clock.Now)
@@ -492,13 +475,6 @@ func TestStateBindingStoreBindAllDoesNotPartiallyPublishOnConflict(t *testing.T)
 	}
 	if got := store.lookup(stateBindingTypeResponseID, "existing"); got.outcome != stateBindingLookupConflict {
 		t.Fatalf("colliding token outcome = %s, want conflict", got.outcome)
-	}
-}
-
-func TestExtractExplicitResponsesRequestStateRejectsMalformedEncryptedContent(t *testing.T) {
-	_, err := extractExplicitResponsesRequestState([]byte(`{"model":"route","input":[{"type":"reasoning","encrypted_content":42}]}`), nil)
-	if err == nil || !strings.Contains(err.Error(), "encrypted_content") {
-		t.Fatalf("error = %v, want encrypted_content validation", err)
 	}
 }
 

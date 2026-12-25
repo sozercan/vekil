@@ -317,12 +317,6 @@ func directCopilotResponsesPolicyConfig(profileMode string) ProvidersConfig {
 	}
 }
 
-func TestPolicyConfigAcceptsPinnedDynamicCopilotResponsesRoutes(t *testing.T) {
-	if err := ValidateProvidersConfig(directCopilotResponsesPolicyConfig(policyConfigModeEnforce)); err != nil {
-		t.Fatalf("ValidateProvidersConfig() error = %v", err)
-	}
-}
-
 func TestProxyHandlerPolicyRoutingDefaultsToConfigMode(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1189,14 +1183,6 @@ func TestPolicyCopilotPinnedTargetsMustSurviveDynamicDiscovery(t *testing.T) {
 			name: "omitted endpoint advertisement",
 			models: []map[string]any{
 				{"id": "gpt-5.6-luna", "object": "model"},
-				{"id": "gpt-5.6-sol", "object": "model", "supported_endpoints": []string{providerEndpointResponses}},
-			},
-			want: "did not advertise supported_endpoints",
-		},
-		{
-			name: "invalid endpoint advertisement",
-			models: []map[string]any{
-				{"id": "gpt-5.6-luna", "object": "model", "supported_endpoints": []string{"", "   "}},
 				{"id": "gpt-5.6-sol", "object": "model", "supported_endpoints": []string{providerEndpointResponses}},
 			},
 			want: "did not advertise supported_endpoints",

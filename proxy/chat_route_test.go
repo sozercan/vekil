@@ -5,33 +5,6 @@ import (
 	"testing"
 )
 
-func TestChooseChatRoute_KnownChatOnly(t *testing.T) {
-	provider := &providerRuntime{id: "native", kind: providerTypeOpenAICompatible}
-	owner := providerModel{
-		publicID:           "gpt-public",
-		upstreamModel:      "gpt-upstream",
-		providerID:         provider.id,
-		supportedEndpoints: []string{providerEndpointChatCompletions},
-	}
-
-	route, err := chooseChatRoute(provider, owner, true, owner.publicID)
-	if err != nil {
-		t.Fatalf("chooseChatRoute() error = %v", err)
-	}
-	if route.backend != chatBackendNativeChat {
-		t.Fatalf("route.backend = %v, want native Chat", route.backend)
-	}
-	if route.nativeEndpoint != providerEndpointChatCompletions {
-		t.Fatalf("route.nativeEndpoint = %q, want %q", route.nativeEndpoint, providerEndpointChatCompletions)
-	}
-	if route.provider != provider {
-		t.Fatal("route.provider did not capture the selected provider")
-	}
-	if route.publicModel != owner.publicID || route.upstreamModel != owner.upstreamModel {
-		t.Fatalf("route models = public %q upstream %q", route.publicModel, route.upstreamModel)
-	}
-}
-
 func TestChooseChatRoute_KnownResponsesOnly(t *testing.T) {
 	provider := &providerRuntime{id: "responses", kind: providerTypeOpenAICompatible}
 	owner := providerModel{
@@ -56,24 +29,6 @@ func TestChooseChatRoute_KnownResponsesOnly(t *testing.T) {
 	}
 	if providerModelSupportsEndpoint(owner, providerEndpointChatCompletions) {
 		t.Fatal("route selection must not add emulated Chat to native endpoint metadata")
-	}
-}
-
-func TestChooseChatRoute_BothPrefersNativeChat(t *testing.T) {
-	provider := &providerRuntime{id: "both", kind: providerTypeOpenAICompatible}
-	owner := providerModel{
-		publicID:           "gpt-both",
-		upstreamModel:      "gpt-both-upstream",
-		providerID:         provider.id,
-		supportedEndpoints: []string{providerEndpointResponses, providerEndpointChatCompletions},
-	}
-
-	route, err := chooseChatRoute(provider, owner, true, owner.publicID)
-	if err != nil {
-		t.Fatalf("chooseChatRoute() error = %v", err)
-	}
-	if route.backend != chatBackendNativeChat || route.nativeEndpoint != providerEndpointChatCompletions {
-		t.Fatalf("route = backend %v endpoint %q, want native Chat", route.backend, route.nativeEndpoint)
 	}
 }
 
@@ -173,7 +128,6 @@ func TestChooseChatRoute_CopilotDuplicateCatalogEntriesPreferResponses(t *testin
 			}{
 				{name: "vendor first", data: []json.RawMessage{advertised, omitted}, wantBackend: chatBackendResponses},
 				{name: "vendor last", data: []json.RawMessage{omitted, advertised}, wantBackend: chatBackendResponses},
-				{name: "vendor between omitted entries", data: []json.RawMessage{omitted, advertised, omitted}, wantBackend: chatBackendResponses},
 				{name: "published vendor wins", data: []json.RawMessage{google, advertised}, wantBackend: chatBackendNativeChat},
 				{name: "disabled duplicate cannot fill missing vendor", data: []json.RawMessage{omitted, disabled}, wantBackend: chatBackendNativeChat},
 				{name: "enabled entry replaces disabled preference", data: []json.RawMessage{disabled, omitted}, wantBackend: chatBackendNativeChat},

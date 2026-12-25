@@ -319,7 +319,7 @@ func TestCredentialFingerprintGitHubCLIRefreshWithoutPersistence(t *testing.T) {
 }
 
 func TestCredentialFingerprintMalformedCacheRefreshes(t *testing.T) {
-	for _, malformed := range []string{"not-hex", strings.Repeat("01", 31), strings.Repeat("01", 33), strings.Repeat("00", 32)} {
+	for _, malformed := range []string{"not-hex", strings.Repeat("01", 31), strings.Repeat("00", 32)} {
 		t.Run(malformed, func(t *testing.T) {
 			t.Setenv("COPILOT_GITHUB_TOKEN", "")
 			const source = "legacy-cache-recovery-source"

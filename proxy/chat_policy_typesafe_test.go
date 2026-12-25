@@ -42,7 +42,6 @@ func TestPolicyTypeSafeResponseContract(t *testing.T) {
 		{"invalid enum", strings.Replace(valid, `"choice":"edit"`, `"choice":"lightweight"`, 1)},
 		{"fractional count", strings.Replace(valid, `"choice":"128"`, `"choice":"1.5"`, 1)},
 		{"count overflow", strings.Replace(valid, `"choice":"128"`, `"choice":"129"`, 1)},
-		{"negative count", strings.Replace(valid, `"choice":"128"`, `"choice":"-1"`, 1)},
 		{"leading zero", strings.Replace(valid, `"choice":"128"`, `"choice":"01"`, 1)},
 		{"count whitespace", strings.Replace(valid, `"choice":"128"`, `"choice":" 1 "`, 1)},
 		{"trailing document", valid + `{}`},

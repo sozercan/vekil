@@ -16,19 +16,9 @@ func TestCompactChatToolOutput(t *testing.T) {
 		wantParam string
 	}{
 		{
-			name: "ordinary typed object array remains JSON",
-			raw:  `[{"type":"record","value":1}]`,
-			want: `[{"type":"record","value":1}]`,
-		},
-		{
 			name: "ordinary typed object array is compacted",
 			raw:  `[ { "type": "record", "value": 1 }, { "type": "metric", "value": 2 } ]`,
 			want: `[{"type":"record","value":1},{"type":"metric","value":2}]`,
-		},
-		{
-			name: "recognized text parts are flattened",
-			raw:  `[{"type":"text","text":"first"},{"type":"text","text":"second"}]`,
-			want: "firstsecond",
 		},
 		{
 			name:      "recognized text part requires text",

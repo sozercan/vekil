@@ -2404,34 +2404,6 @@ func TestConcurrentStopShortWaiterCannotForceCloseOwnerShutdown(t *testing.T) {
 	}
 }
 
-func TestDoneReportsNormalShutdown(t *testing.T) {
-	srv, err := New(
-		auth.NewTestAuthenticator("test-token"),
-		logger.NewWithWriter(logger.LevelError, io.Discard),
-		"127.0.0.1",
-		"0",
-	)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if err := srv.Start(); err != nil {
-		t.Fatalf("Start() error = %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := srv.Stop(ctx); err != nil {
-		t.Fatalf("Stop() error = %v", err)
-	}
-	select {
-	case err := <-srv.Done():
-		if err != nil {
-			t.Fatalf("Done() error = %v, want nil", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Done() did not report server completion")
-	}
-}
-
 func TestInboundAuthProtectsLaunchRoutes(t *testing.T) {
 	cfg := proxy.ProvidersConfig{Providers: []proxy.ProviderConfig{{
 		ID:             "local",

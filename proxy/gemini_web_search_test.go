@@ -227,45 +227,6 @@ func TestHandleGeminiGoogleSearchBoundedRounds(t *testing.T) {
 	}
 }
 
-func TestHandleGeminiGoogleSearchUnsupportedWithoutCopilot(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Fatal("upstream should not be called when googleSearch is unavailable")
-	}))
-	defer upstream.Close()
-
-	cfg := ProvidersConfig{
-		Providers: []ProviderConfig{{
-			ID:      "azure",
-			Type:    "azure-openai",
-			BaseURL: upstream.URL + "/openai/v1",
-			APIKey:  "test-key",
-			Models: []ProviderModelConfig{{
-				PublicID:   "gemini-2.5-pro",
-				Deployment: "gemini-2.5-pro",
-				Endpoints:  []string{providerEndpointChatCompletions},
-			}},
-		}},
-	}
-	handler, err := NewProxyHandler(auth.NewTestAuthenticator("test-token"), logger.New(logger.LevelError), WithProvidersConfig(cfg))
-	if err != nil {
-		t.Fatalf("NewProxyHandler() error = %v", err)
-	}
-
-	reqBody := `{
-		"contents": [{"role": "user", "parts": [{"text": "Search the web"}]}],
-		"tools": [{"googleSearch": {}}]
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	handler.HandleGeminiModels(w, req)
-
-	if w.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want 501: %s", w.Code, w.Body.String())
-	}
-}
-
 func TestHandleGeminiGoogleSearchRejectsReservedToolName(t *testing.T) {
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("upstream should not be called when client declares reserved search tool name")

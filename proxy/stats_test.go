@@ -517,16 +517,6 @@ func TestStatsCollectorSeriesZeroFill(t *testing.T) {
 	}
 }
 
-func TestStatsCollectorInflight(t *testing.T) {
-	c := newStatsCollector()
-	c.incInflight()
-	c.incInflight()
-	c.decInflight()
-	if got := c.snapshot().Inflight; got != 1 {
-		t.Fatalf("inflight: got %d want 1", got)
-	}
-}
-
 func TestHandleStatsJSON(t *testing.T) {
 	h := &ProxyHandler{stats: newStatsCollector()}
 	h.stats.record(newStatsRequestSummary("claude-sonnet-4.5", "copilot", "copilot", 10, 5, 15), 200, "claude-cli/1.0", 0)

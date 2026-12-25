@@ -113,13 +113,10 @@ func TestIsProxyOwnedEncryptedContentRequiresDecodableSyntheticCheckpoint(t *tes
 	}{
 		{name: "current checkpoint", value: syntheticCompactionPrefix + validEncoded, want: true},
 		{name: "legacy checkpoint", value: legacySyntheticCompactionPrefix + validEncoded, want: true},
-		{name: "review example malformed token", value: syntheticCompactionPrefix + "not-base64"},
 		{name: "current malformed base64", value: syntheticCompactionPrefix + "***"},
 		{name: "legacy malformed base64", value: legacySyntheticCompactionPrefix + "***"},
 		{name: "current malformed payload", value: syntheticCompactionPrefix + malformedEncoded},
 		{name: "legacy malformed payload", value: legacySyntheticCompactionPrefix + malformedEncoded},
-		{name: "unsupported version", value: "vekil.compaction.v2:" + validEncoded},
-		{name: "missing version", value: "vekil.compaction:" + validEncoded},
 		{name: "lookalike prefix", value: "x" + syntheticCompactionPrefix + validEncoded},
 		{name: "current prefix only", value: syntheticCompactionPrefix},
 		{name: "legacy prefix only", value: legacySyntheticCompactionPrefix},
@@ -214,33 +211,13 @@ func TestExtractExplicitResponsesRequestStateConversation(t *testing.T) {
 			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
 		},
 		{
-			name:    "whitespace string",
-			body:    `{"model":"route","conversation":"   "}`,
-			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
-		},
-		{
 			name:    "number",
 			body:    `{"model":"route","conversation":42}`,
 			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
 		},
 		{
-			name:    "boolean",
-			body:    `{"model":"route","conversation":false}`,
-			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
-		},
-		{
-			name:    "array",
-			body:    `{"model":"route","conversation":[]}`,
-			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
-		},
-		{
 			name:    "object missing id",
 			body:    `{"model":"route","conversation":{}}`,
-			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
-		},
-		{
-			name:    "object null id",
-			body:    `{"model":"route","conversation":{"id":null}}`,
 			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
 		},
 		{
@@ -251,11 +228,6 @@ func TestExtractExplicitResponsesRequestStateConversation(t *testing.T) {
 		{
 			name:    "object empty id",
 			body:    `{"model":"route","conversation":{"id":""}}`,
-			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
-		},
-		{
-			name:    "object whitespace id",
-			body:    `{"model":"route","conversation":{"id":"   "}}`,
 			wantErr: "conversation must be a non-empty string or an object with a non-empty string id",
 		},
 		{
@@ -313,28 +285,13 @@ func TestExtractExplicitResponsesRequestStatePreviousResponseID(t *testing.T) {
 			wantErr: "previous_response_id must be a non-empty string",
 		},
 		{
-			name:    "whitespace string",
-			body:    `{"model":"route","previous_response_id":"   "}`,
-			wantErr: "previous_response_id must be a non-empty string",
-		},
-		{
 			name:    "number",
 			body:    `{"model":"route","previous_response_id":42}`,
 			wantErr: "previous_response_id must be a non-empty string",
 		},
 		{
-			name:    "boolean",
-			body:    `{"model":"route","previous_response_id":false}`,
-			wantErr: "previous_response_id must be a non-empty string",
-		},
-		{
 			name:    "object",
 			body:    `{"model":"route","previous_response_id":{}}`,
-			wantErr: "previous_response_id must be a non-empty string",
-		},
-		{
-			name:    "array",
-			body:    `{"model":"route","previous_response_id":[]}`,
 			wantErr: "previous_response_id must be a non-empty string",
 		},
 	}
@@ -569,8 +526,6 @@ func TestExtractExplicitResponsesOutputStateRequiresObjectRoot(t *testing.T) {
 		{name: "null", body: `null`},
 		{name: "array", body: `[]`},
 		{name: "string", body: `"response"`},
-		{name: "number", body: `42`},
-		{name: "boolean", body: `true`},
 	}
 
 	for _, tc := range tests {

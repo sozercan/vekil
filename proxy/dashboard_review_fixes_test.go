@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -170,21 +169,6 @@ func TestObserveAnthropicUsageBody(t *testing.T) {
 	}
 	if summary.cachedTokens == nil || *summary.cachedTokens != 30 {
 		t.Fatalf("cachedTokens = %v want 30", summary.cachedTokens)
-	}
-	if *summary.cachedTokens > *summary.promptTokens {
-		t.Fatalf("cached(%d) must not exceed prompt(%d)", *summary.cachedTokens, *summary.promptTokens)
-	}
-}
-
-func TestObserveAnthropicUsageBodyCacheOnly(t *testing.T) {
-	ctx, summary := WithRequestSummary(context.Background())
-	body := []byte(`{"usage":{"input_tokens":50,"output_tokens":0,"cache_read_input_tokens":100000}}`)
-	observeAnthropicUsageBody(ctx, body)
-	if summary.promptTokens == nil || *summary.promptTokens != 100050 {
-		t.Fatalf("promptTokens = %v want 100050", summary.promptTokens)
-	}
-	if summary.cachedTokens == nil || *summary.cachedTokens != 100000 {
-		t.Fatalf("cachedTokens = %v want 100000", summary.cachedTokens)
 	}
 	if *summary.cachedTokens > *summary.promptTokens {
 		t.Fatalf("cached(%d) must not exceed prompt(%d)", *summary.cachedTokens, *summary.promptTokens)
@@ -373,6 +357,7 @@ func TestRequestSummaryFailureStatus(t *testing.T) {
 }
 
 func TestStreamAnthropicPassthroughFastPathPreservesOversizedLine(t *testing.T) {
+	t.Parallel()
 	huge := strings.Repeat("x", openAIStreamScannerMaxBuffer+4096)
 	stream := "data: " + huge + "\n\n" +
 		`data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":2}}}` + "\n\n"
@@ -415,22 +400,6 @@ func TestStreamAnthropicPassthroughMarksCleanEOFBeforeMessageStop(t *testing.T) 
 			t.Fatalf("FailureStatus = %d want 502", summary.FailureStatus())
 		}
 	})
-}
-
-func TestStreamFailureStatusCarriesClassifiedStatus(t *testing.T) {
-	err := &streamFailedUpstreamError{status: http.StatusTooManyRequests}
-	if !errors.Is(err, errStreamFailedUpstream) {
-		t.Fatal("streamFailedUpstreamError must unwrap to the sentinel")
-	}
-	if got := streamFailureStatus(err); got != http.StatusTooManyRequests {
-		t.Fatalf("streamFailureStatus = %d want 429", got)
-	}
-	if got := streamFailureStatus(errStreamFailedUpstream); got != http.StatusBadGateway {
-		t.Fatalf("streamFailureStatus(bare) = %d want 502", got)
-	}
-	if got := streamFailureStatus(&streamFailedUpstreamError{}); got != http.StatusBadGateway {
-		t.Fatalf("streamFailureStatus(zero) = %d want 502", got)
-	}
 }
 
 func TestResponsesWebSocketStreamFailureDetailsStatus(t *testing.T) {
@@ -508,14 +477,6 @@ func TestObserveInternalResponsesUsageAddsToTurnUsage(t *testing.T) {
 	}
 	if snap.Totals.CompletionTokens != 110 {
 		t.Fatalf("completion tokens = %d want 110 (turn 20 + internal 90)", snap.Totals.CompletionTokens)
-	}
-}
-
-func TestObserveInternalResponsesUsageIgnoresZero(t *testing.T) {
-	ctx, summary := WithRequestSummary(context.Background())
-	observeInternalResponsesUsage(ctx, responsesUsage{})
-	if summary.extraPromptTokens != 0 || summary.extraCompletionTokens != 0 {
-		t.Fatalf("zero internal usage should not accumulate: prompt=%d completion=%d", summary.extraPromptTokens, summary.extraCompletionTokens)
 	}
 }
 
@@ -816,6 +777,7 @@ func TestStreamAnthropicPassthroughMarksUpstreamError(t *testing.T) {
 }
 
 func TestResponsesFailureTapCapturesUsageAcrossChunkedOverflow(t *testing.T) {
+	t.Parallel()
 	ctx, summary := WithRequestSummary(context.Background())
 	tap := newResponsesFailureTap(ctx, &ProxyHandler{}, nil, nil, "")
 

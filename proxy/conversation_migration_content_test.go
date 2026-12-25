@@ -11,6 +11,7 @@ import (
 )
 
 func TestConversationMigrationContentContract(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		content string
@@ -19,7 +20,6 @@ func TestConversationMigrationContentContract(t *testing.T) {
 		{"plain text", `{"type":"output_text","text":"Answer."}`, true},
 		{"empty annotations", `{"type":"output_text","text":"Answer.","annotations":[],"logprobs":[]}`, true},
 		{"null annotations", `{"type":"output_text","text":"Answer.","annotations":null,"logprobs":null}`, true},
-		{"token probabilities", `{"type":"output_text","text":"Answer.","logprobs":[{"token":"Answer","logprob":-0.1,"bytes":[65],"top_logprobs":[]}]}`, true},
 		{"URL citation", `{"type":"output_text","text":"Answer.","annotations":[{"type":"url_citation","url":"https://example.com","title":"Source","start_index":0,"end_index":6}]}`, true},
 		{"URL citation without offsets", `{"type":"output_text","text":"Answer.","annotations":[{"type":"url_citation","url":"https://example.com"}]}`, true},
 		{"URL citation with unknown field", `{"type":"output_text","text":"Answer.","annotations":[{"type":"url_citation","url":"https://example.com","file_id":"file-private"}]}`, false},

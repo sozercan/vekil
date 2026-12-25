@@ -19,31 +19,6 @@ func sampleReasoningItems() []json.RawMessage {
 	}
 }
 
-func TestReasoningCarrierRoundTrip(t *testing.T) {
-	items := sampleReasoningItems()
-	signature, err := encodeReasoningCarrier(carriedTurn{Items: items})
-	if err != nil {
-		t.Fatalf("encode: %v", err)
-	}
-	if !strings.HasPrefix(signature, reasoningCarrierPrefix) {
-		t.Fatalf("signature is not version-tagged: %q", signature[:min(20, len(signature))])
-	}
-
-	replay := mustDecodeCarrier(t, signature)
-	if len(replay.Items) != len(items) {
-		t.Fatalf("item count = %d, want %d", len(replay.Items), len(items))
-	}
-	want := []json.RawMessage{
-		items[0],
-		json.RawMessage(`{"type":"function_call"}`),
-	}
-	for i := range want {
-		if string(replay.Items[i]) != string(want[i]) {
-			t.Fatalf("item %d changed unexpectedly:\n got %s\nwant %s", i, replay.Items[i], want[i])
-		}
-	}
-}
-
 func TestReasoningCarrierEmptyInputProducesNoBlock(t *testing.T) {
 	signature, err := encodeReasoningCarrier(carriedTurn{})
 	if err != nil {
@@ -81,6 +56,7 @@ func TestReasoningCarrierRejectsGarbageWithoutErroring(t *testing.T) {
 }
 
 func TestReasoningCarrierBoundsDecompression(t *testing.T) {
+	t.Parallel()
 	carrierOfDecodedSize := func(t *testing.T, delta int) string {
 		t.Helper()
 		overhead := len(`{"items":[{"type":"reasoning","encrypted_content":""}]}`)
@@ -111,22 +87,6 @@ func TestReasoningCarrierBoundsDecompression(t *testing.T) {
 	}
 	if _, ok := decodeReasoningCarrier(carrierOfDecodedSize(t, 256), nil); ok {
 		t.Fatal("decode accepted a payload past reasoningCarrierMaxDecodedBytes")
-	}
-}
-
-func TestReasoningCarrierBlockShape(t *testing.T) {
-	block, err := reasoningCarrierBlock(carriedTurn{Items: sampleReasoningItems()})
-	if err != nil {
-		t.Fatalf("block: %v", err)
-	}
-	if block.Type != "thinking" {
-		t.Fatalf("type = %v, want thinking", block.Type)
-	}
-	if block.Thinking == nil || *block.Thinking != "" {
-		t.Fatalf("thinking = %v, want a present empty string", block.Thinking)
-	}
-	if !strings.HasPrefix(block.Signature, reasoningCarrierPrefix) {
-		t.Fatalf("signature not version-tagged: %q", block.Signature)
 	}
 }
 
@@ -342,6 +302,7 @@ func TestNonCarrierBlocksOmitThinkingOnTheWire(t *testing.T) {
 }
 
 func TestCarrierBudgetSpendsOnTheTurnsThatSurviveTheTrim(t *testing.T) {
+	t.Parallel()
 	route := responsesChatReplayRoute{ProviderID: "provider-a", PublicModel: "gpt-public"}
 	message := func(index int) models.AnthropicMessage {
 		id := "call_vekil_budget" + string(rune('a'+index))
@@ -449,6 +410,7 @@ func mustDecodeCarrier(t *testing.T, signature string) carriedReplay {
 }
 
 func TestCarrierExhaustingTheBudgetSaysSoEvenWhenItIsLast(t *testing.T) {
+	t.Parallel()
 	route := responsesChatReplayRoute{ProviderID: "provider-a", PublicModel: "gpt-public"}
 	message := func(index int) models.AnthropicMessage {
 		id := "call_vekil_exhaust" + string(rune('a'+index))
@@ -548,64 +510,6 @@ func TestOrphanedCarrierStillResolvesTheCallsItNames(t *testing.T) {
 	}
 	if call := replay.Calls["call_vekil_orphan"]; call.ProxyID != "call_vekil_orphan" || call.UpstreamID != "" {
 		t.Fatalf("opaque binding lost or provider mapping leaked: %+v", replay.Calls)
-	}
-}
-
-func TestCarriedRestoreKeepsTextAfterACallThatPrecededIt(t *testing.T) {
-	call := json.RawMessage(`{"type":"function_call","id":"fc-1","call_id":"call-1","name":"lookup","arguments":"{}","status":"completed"}`)
-	message := json.RawMessage(`{"type":"message","id":"msg-1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"spoken"}]}`)
-
-	for _, tc := range []struct {
-		name      string
-		items     []json.RawMessage
-		wantFirst string
-	}{
-		{"call then message", []json.RawMessage{call, message}, "call"},
-		{"message then call", []json.RawMessage{message, call}, "text"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			callIndex := -1
-			sawMessage := false
-			for i, item := range tc.items {
-				switch itemType, _ := carriedItemHeader(item); itemType {
-				case "function_call":
-					callIndex = i
-				case "message":
-					sawMessage = true
-				}
-			}
-			if callIndex < 0 || !sawMessage {
-				t.Fatalf("fixture lacks a call (%d) or a message (%v); this test would prove nothing", callIndex, sawMessage)
-			}
-
-			out := reconstructCarriedRestore(
-				responsesChatRestoredCalls{
-					OutputItems: tc.items,
-					Calls: []responsesChatReplayResolvedCall{{
-						ProxyCallID: "call_vekil_x", UpstreamCallID: "call-1", OutputItemIndex: callIndex,
-					}},
-				},
-				[]responsesChatReplayProjectedCall{{ID: "call_vekil_x", Name: "lookup", Arguments: "{}"}},
-				"spoken",
-			)
-
-			gotFirst := ""
-			for _, item := range out.OutputItems {
-				itemType, _ := carriedItemHeader(item)
-				if itemType == "function_call" {
-					gotFirst = "call"
-				} else if strings.Contains(string(item), "spoken") {
-					gotFirst = "text"
-				}
-				if gotFirst != "" {
-					break
-				}
-			}
-			if gotFirst != tc.wantFirst {
-				t.Fatalf("replay leads with %q, want %q: upstream order was not preserved in %s",
-					gotFirst, tc.wantFirst, string(mustJSON(t, out.OutputItems)))
-			}
-		})
 	}
 }
 

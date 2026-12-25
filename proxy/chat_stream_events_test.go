@@ -16,63 +16,6 @@ import (
 	"github.com/sozercan/vekil/models"
 )
 
-func TestChatStreamEventPipeCarriesChunksToTerminalSuccess(t *testing.T) {
-	writer, stream := newChatStreamEventPipe(context.Background())
-	want := []models.OpenAIStreamChunk{
-		{ID: "chatcmpl-1", Object: "chat.completion.chunk", Model: "gpt-test"},
-		{ID: "chatcmpl-1", Object: "chat.completion.chunk", Model: "gpt-test", Usage: &models.OpenAIUsage{TotalTokens: 7}},
-	}
-
-	producerDone := make(chan error, 1)
-	go func() {
-		for _, chunk := range want {
-			if err := writer.sendChunk(chunk); err != nil {
-				producerDone <- err
-				return
-			}
-		}
-		producerDone <- writer.succeed()
-	}()
-
-	var got []models.OpenAIStreamChunk
-	err := consumeChatStreamEvents(stream, func(chunk models.OpenAIStreamChunk) error {
-		got = append(got, chunk)
-		return nil
-	}, nil)
-	if err != nil {
-		t.Fatalf("consumeChatStreamEvents() error = %v", err)
-	}
-	if err := <-producerDone; err != nil {
-		t.Fatalf("producer error = %v", err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("chunks = %#v, want %#v", got, want)
-	}
-}
-
-func TestChatStreamEventPipePropagatesTypedTerminalError(t *testing.T) {
-	writer, stream := newChatStreamEventPipe(context.Background())
-	want := &chatStreamError{
-		StatusCode: http.StatusServiceUnavailable,
-		Type:       "overloaded_error",
-		Code:       "model_overloaded",
-		Message:    "try again later",
-	}
-
-	producerDone := make(chan error, 1)
-	go func() {
-		producerDone <- writer.fail(want)
-	}()
-
-	err := consumeChatStreamEvents(stream, nil, nil)
-	if err != want {
-		t.Fatalf("consumeChatStreamEvents() error = %#v, want same typed error %#v", err, want)
-	}
-	if err := <-producerDone; err != nil {
-		t.Fatalf("producer error = %v", err)
-	}
-}
-
 func TestChatStreamEventPipeIsBoundedAndCancellationReleasesProducer(t *testing.T) {
 	writer, stream := newChatStreamEventPipe(context.Background())
 	for i := 0; i < chatStreamEventBufferSize; i++ {

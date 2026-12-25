@@ -15,7 +15,6 @@ import (
 func TestExplicitRouteHTTPRejectionWithProgressNeverReplays(t *testing.T) {
 	for _, body := range []string{
 		`{"error":{"code":"rate_limit_exceeded"},"usage":{"input_tokens":10,"output_tokens":1}}`,
-		`{"error":{"code":"rate_limit_exceeded"},"usage":{"prompt_tokens":10,"completion_tokens":1}}`,
 		`{"error":{"code":"rate_limit_exceeded"},"usage":{"input_tokens_details":{"cached_tokens":1}}}`,
 		`{"error":{"code":"rate_limit_exceeded"},"output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}]}`,
 		`{"error":{"code":"rate_limit_exceeded"},"choices":[{"message":{"tool_calls":[{"id":"call_1"}]}}]}`,

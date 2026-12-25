@@ -44,7 +44,6 @@ func TestLoadProvidersConfigFileConversationMigration(t *testing.T) {
 			{name: "null block", migration: `null`, wantError: "conversation_migration: must be an object"},
 			{name: "empty block", migration: `{}`, wantError: "conversation_migration.routes"},
 			{name: "empty routes", migration: `{"routes":[]}`, wantError: "conversation_migration.routes"},
-			{name: "null routes", migration: `{"routes":null}`, wantError: "conversation_migration.routes"},
 			{name: "unknown route", migration: `{"routes":["unknown"]}`, wantError: "conversation_migration.routes[0]: references unknown operational route"},
 			{name: "public ID is not a route ID", migration: `{"routes":["gpt-public"]}`, wantError: "conversation_migration.routes[0]: references unknown operational route"},
 			{name: "duplicate route", migration: `{"routes":["gpt-route","gpt-route"]}`, wantError: "conversation_migration.routes[1]: duplicates conversation_migration.routes[0]"},

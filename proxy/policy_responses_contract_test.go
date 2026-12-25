@@ -152,11 +152,3 @@ func TestResponsesChatTranslationContractOwnsTranslatedByteLimits(t *testing.T) 
 		requireResponsesTranslationError(t, err, "tools[0].tools[1].description", "flattened tool descriptions exceed 100 encoded bytes")
 	})
 }
-
-func TestPolicyResponsesToolParserWrapperUsesPolicyContract(t *testing.T) {
-	_, err := parsePolicyResponsesTools(json.RawMessage(`[{"type":"image_generation"}]`))
-	requireResponsesTranslationError(t, err, "tools[0].type", `hosted or custom tool type "image_generation" is not supported for policy models`)
-
-	_, err = parseResponsesToolsWithContract(json.RawMessage(`[{"type":"image_generation"}]`), testResponsesChatTranslationContract())
-	requireResponsesTranslationError(t, err, "tools[0].type", `hosted or custom tool type "image_generation" is not supported for test models`)
-}

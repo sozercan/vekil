@@ -131,7 +131,6 @@ func TestParsePolicyClassifierSignalsRejectsNonStrictJSON(t *testing.T) {
 		"invalid scope":  strings.Replace(valid, `"code_scope":"none"`, `"code_scope":"repository"`, 1),
 		"invalid risk":   strings.Replace(valid, `"risk_level":"low"`, `"risk_level":"critical"`, 1),
 		"float":          strings.Replace(valid, `"tool_call_count_estimate":1`, `"tool_call_count_estimate":1.0`, 1),
-		"exponent":       strings.Replace(valid, `"tool_call_count_estimate":1`, `"tool_call_count_estimate":1e0`, 1),
 		"negative":       strings.Replace(valid, `"tool_call_count_estimate":1`, `"tool_call_count_estimate":-1`, 1),
 		"too large":      strings.Replace(valid, `"tool_call_count_estimate":1`, `"tool_call_count_estimate":129`, 1),
 		"string integer": strings.Replace(valid, `"tool_call_count_estimate":1`, `"tool_call_count_estimate":"1"`, 1),

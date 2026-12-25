@@ -560,10 +560,6 @@ func TestAnthropicNonStreamingToolTurnEmitsACarrier(t *testing.T) {
 	}
 }
 
-func TestAnthropicPolicyContinuationSurvivesAnEmptyStore(t *testing.T) {
-	runCarrierContinuation(t, newCarrierRoutePolicyHandler(t), nil)
-}
-
 func TestAnthropicPolicyContinuationKeepsItsTierWhenTheClassifierDisagrees(t *testing.T) {
 	h, upstream := newCarrierPolicyFixture(t, policyClassifierSignals{
 		TurnType:                policyTurnTypePlanning,

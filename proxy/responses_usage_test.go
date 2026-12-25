@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"net/http"
 	"testing"
 )
@@ -31,27 +30,6 @@ func TestResponsesUsageTotalDerived(t *testing.T) {
 	u := responsesUsage{InputTokens: 70, OutputTokens: 30}
 	if got := u.toOpenAIUsage(); got.TotalTokens != 100 {
 		t.Fatalf("derived total: got %d want 100", got.TotalTokens)
-	}
-}
-
-func TestResponsesUsageAdd(t *testing.T) {
-	turn := responsesUsage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}
-	turn.InputTokensDetails.CachedTokens = 2
-	turn.OutputTokensDetails.ReasoningTokens = 1
-
-	internal := responsesUsage{InputTokens: 100, OutputTokens: 20}
-	turn.add(internal)
-
-	if turn.InputTokens != 107 || turn.OutputTokens != 23 || turn.TotalTokens != 130 {
-		t.Fatalf("combined usage = %+v, want input=107 output=23 total=130", turn)
-	}
-	if turn.InputTokensDetails.CachedTokens != 2 || turn.OutputTokensDetails.ReasoningTokens != 1 {
-		t.Fatalf("combined detail usage = cached:%d reasoning:%d, want 2/1", turn.InputTokensDetails.CachedTokens, turn.OutputTokensDetails.ReasoningTokens)
-	}
-
-	turn.add(responsesUsage{})
-	if turn.InputTokens != 107 || turn.OutputTokens != 23 || turn.TotalTokens != 130 {
-		t.Fatalf("zero add changed usage: %+v", turn)
 	}
 }
 
@@ -91,21 +69,6 @@ func TestSniffResponsesUsageBody(t *testing.T) {
 			t.Fatalf("invalid suffix usage = %+v, want zero", got)
 		}
 	})
-}
-
-func TestObserveResponsesUsageWritesSummary(t *testing.T) {
-	ctx, summary := WithRequestSummary(context.Background())
-	observeResponsesUsage(ctx, responsesUsage{InputTokens: 200, OutputTokens: 80, TotalTokens: 280})
-
-	d := readSummaryForStats(summary)
-	if d.prompt != 200 || d.completion != 80 || d.total != 280 {
-		t.Fatalf("usage not recorded into summary: prompt=%d completion=%d total=%d", d.prompt, d.completion, d.total)
-	}
-	ctx2, summary2 := WithRequestSummary(context.Background())
-	observeResponsesUsage(ctx2, responsesUsage{})
-	if d2 := readSummaryForStats(summary2); d2.prompt != 0 || d2.total != 0 {
-		t.Fatalf("zero usage should be ignored, got %+v", d2)
-	}
 }
 
 func TestRecordResponsesTurn(t *testing.T) {

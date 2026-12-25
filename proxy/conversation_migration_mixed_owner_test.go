@@ -126,6 +126,7 @@ func conversationWestOutputs(t *testing.T, outputs ...[]any) func(*http.Request,
 const conversationIDLessSearch = `{"action":{"query":"vekil docs","type":"search"},"status":"completed","type":"web_search_call"}`
 
 func TestConversationMigrationContinuesAfterCopilotWebSearchOnNewOwner(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		codex bool
@@ -200,6 +201,7 @@ func TestConversationMigrationReplaysCopilotWebSearchToAnotherTarget(t *testing.
 }
 
 func TestConversationMigrationForwardsUnsupportedStateOnMigratedOwner(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		copilot bool
@@ -325,6 +327,7 @@ func conversationCompactPOST(t *testing.T, h *ProxyHandler, input []any, headers
 }
 
 func TestConversationMigrationCompactsMigratedConversationOnSavedOwner(t *testing.T) {
+	t.Parallel()
 	var eastDown atomic.Bool
 	var eastSends atomic.Int32
 	var westBodies []string

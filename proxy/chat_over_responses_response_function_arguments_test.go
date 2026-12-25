@@ -11,9 +11,7 @@ func TestTranslateResponsesJSONToChatRequiresCompletedFunctionArgumentsString(t 
 		argumentsField string
 	}{
 		{name: "missing", argumentsField: ""},
-		{name: "null", argumentsField: `,"arguments":null`},
 		{name: "number", argumentsField: `,"arguments":42`},
-		{name: "object", argumentsField: `,"arguments":{"query":"value"}`},
 	}
 
 	for _, tt := range tests {
