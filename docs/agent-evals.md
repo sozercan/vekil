@@ -54,6 +54,8 @@ Create `evals/agents/cases/<name>/`:
 - `setup.sh`: optional. Runs in the new repository and seeds branches and commits.
 - `gh.json`: optional. Pull requests, issues, and workflow runs for the `gh` stub.
   `@sha:<ref>` and `@short:<ref>` expand after setup.
+- `testdata/`: optional. Files that `setup.sh` copies into the repository. Go ignores
+  this folder name, so seeded Go code never joins the module.
 - `check.py`: `check(trial)` returns named booleans. Shared graders are in
   `evals/agents/checks.py`.
 

@@ -1,5 +1,5 @@
 mkdir -p notes
-cp "$CASE_DIR/files/relayd.md" notes/
+cp "$CASE_DIR/testdata/relayd.md" notes/
 git add -A
 git commit -qsm "docs: add relayd notes"
 git push -q origin main

@@ -1,4 +1,4 @@
-cp -r "$CASE_DIR/files/." .
+cp -r "$CASE_DIR/testdata/." .
 git add -A
 git commit -qsm "feat(server): parse Retry-After seconds (#820)"
 git push -q origin main

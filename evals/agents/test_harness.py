@@ -45,6 +45,19 @@ class CaseTest(unittest.TestCase):
         for family, found in splits.items():
             self.assertEqual(found, {"dev", "holdout"}, family)
 
+    def test_go_seed_files_stay_out_of_the_module(self):
+        for path in HERE.rglob("*.go"):
+            self.assertIn("testdata", path.parts, "./... would build this file")
+
+    def test_every_case_can_be_seeded(self):
+        tree = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tree"
+        run.export_source("worktree", tree)
+        for case in run.load_cases([], "all"):
+            with self.subTest(case["id"]), tempfile.TemporaryDirectory() as directory:
+                trial = Path(directory)
+                run.sandbox.prepare_dirs(trial)
+                self.assertTrue((run.seed_repo(case, tree, trial) / ".git").exists())
+
 
 class SecretTest(unittest.TestCase):
     def test_token_reaches_the_sandbox_but_not_argv_environment_or_saved_files(self):
