@@ -14949,7 +14949,8 @@ func TestCompactionKeepsEveryToolCallWithItsOutput(t *testing.T) {
 		"tool_search_call": "tool_search_output",
 	} {
 		call, output := json.RawMessage(`{"type":"`+callType+`","call_id":"c1"}`), json.RawMessage(`{"type":"`+outputType+`","call_id":"c1"}`)
-		if !responsesInputItemIsToolLikeCall(call) || responsesInputItemIsToolLikeOutput(call) || responsesInputItemIsToolLikeCall(output) || !responsesInputItemIsToolLikeOutput(output) {
+		callLinks, outputLinks := responsesInputItemToolLinksFor(call), responsesInputItemToolLinksFor(output)
+		if !callLinks.call || callLinks.output || outputLinks.call || !outputLinks.output {
 			t.Errorf("%s and %s are not classified as a call and its output", callType, outputType)
 		}
 		for _, last := range []json.RawMessage{output, note} {
