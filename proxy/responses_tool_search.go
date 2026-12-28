@@ -8,7 +8,7 @@ import (
 
 const responsesToolSearchType = "tool_search"
 
-var copilotSearchToolModel = regexp.MustCompile(`^gpt-(?:5\.[6-9]|[6-9])(?:\.\d+)?-(?:sol|luna|terra|astra)(?:-|$)`)
+var copilotSearchToolModel = regexp.MustCompile(`^gpt-(?:5\.(?:[6-9]|[1-9]\d)|[6-9]|[1-9]\d)(?:\.\d+)?-(?:sol|luna|terra|astra)(?:-|$)`)
 
 func providerReplaysResponsesToolSearch(provider *providerRuntime, upstreamModel string) bool {
 	switch {

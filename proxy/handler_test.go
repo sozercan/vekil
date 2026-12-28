@@ -12412,9 +12412,9 @@ func TestHandleModels_CopilotSearchToolSupport(t *testing.T) {
 	native := func(id string) string {
 		return `{"id":"` + id + `","supported_endpoints":["/responses"]}`
 	}
-	supported := []string{"gpt-5.6-sol", "gpt-5.6-sol-fast", "gpt-5.9-luna", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-7-astra"}
+	supported := []string{"gpt-5.6-sol", "gpt-5.6-sol-fast", "gpt-5.9-luna", "gpt-5.10-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-7-astra", "gpt-10-sol", "gpt-10.2-luna"}
 	unsupported := []string{
-		"gpt-5.3-codex", "gpt-5.4-nano", "gpt-5.5-sol", "gpt-6-nano", "gpt-6-solar", "grok-4.7", "mai-code-2",
+		"gpt-5.3-codex", "gpt-5.4-nano", "gpt-5.1-sol", "gpt-5.5-sol", "gpt-6-nano", "gpt-6-solar", "grok-4.7", "mai-code-2",
 		"unknown", "my-gpt-6-astra",
 	}
 	entries := []string{
