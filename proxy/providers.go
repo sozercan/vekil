@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -3496,9 +3495,10 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 		return filterProviderModels(provider, discovered)
 	}
 
+	configsByUpstream := staticConfigsByDiscoveredModel(provider, discovered)
 	merged := make([]providerModel, 0, len(discovered))
 	for _, model := range discovered {
-		configs := staticConfigsForDiscoveredProviderModel(provider, model, discovered)
+		configs := configsByUpstream[model.publicID]
 		if len(configs) == 0 {
 			if _, reserved := provider.staticConfigs[model.publicID]; reserved {
 				continue
@@ -3525,12 +3525,13 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 	return filterProviderModels(provider, merged)
 }
 
-func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model providerModel, discovered []providerModel) []ProviderModelConfig {
-	if provider == nil || len(provider.staticOrder) == 0 {
-		return nil
+func staticConfigsByDiscoveredModel(provider *providerRuntime, discovered []providerModel) map[string][]ProviderModelConfig {
+	discoveredIDs := make(map[string]struct{}, len(discovered))
+	for i := range discovered {
+		discoveredIDs[discovered[i].publicID] = struct{}{}
 	}
 
-	configs := make([]ProviderModelConfig, 0, 1)
+	byUpstream := make(map[string][]ProviderModelConfig, len(provider.staticOrder))
 	for _, publicID := range provider.staticOrder {
 		cfg, ok := provider.staticConfigs[publicID]
 		if !ok {
@@ -3538,14 +3539,12 @@ func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model pr
 		}
 		upstreamID := publicID
 		deployment := strings.TrimSpace(cfg.Deployment)
-		if slices.ContainsFunc(discovered, func(other providerModel) bool { return deployment != "" && other.publicID == deployment }) {
+		if _, present := discoveredIDs[deployment]; deployment != "" && present {
 			upstreamID = deployment
 		}
-		if upstreamID == model.publicID {
-			configs = append(configs, cfg)
-		}
+		byUpstream[upstreamID] = append(byUpstream[upstreamID], cfg)
 	}
-	return configs
+	return byUpstream
 }
 
 func decodeOllamaModelsFromBody(provider *providerRuntime, body []byte) ([]providerModel, error) {
