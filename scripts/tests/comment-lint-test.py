@@ -40,6 +40,21 @@ var two = 2 //nolint:unused // explanatory prose
         self.assertEqual(self.texts('main.go', source), ['// inline', '/* block', '* body', '*/', '// explanatory prose', '// end'])
         self.assertEqual(self.texts('go.mod', 'require example.com/a v1.0.0 // indirect\n// text'), ['// text'])
 
+    def test_go_literals_containing_comment_markers(self):
+        source = r'''package sample
+
+var quote = '"' // after quote rune
+var tick = '\'' /* after tick rune */
+var slash = "\\" // after escaped backslash
+var text = "\"// literal\""
+var raw = `"
+// literal
+/* literal */` // after raw string
+'''
+        self.assertEqual(self.texts('main.go', source), [
+            '// after quote rune', '/* after tick rune */', '// after escaped backslash', '// after raw string',
+        ])
+
     def test_go_cgo_preamble_comment_groups(self):
         source = '''package sample
 
