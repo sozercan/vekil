@@ -408,9 +408,52 @@ func (s *stateBindingStore) refreshExpiryLocked(record *stateBindingRecord, now 
 }
 
 func (s *stateBindingStore) pruneExpiredLocked(now time.Time) {
+	const bulkExpiryDivisor = 64
+	budget := len(s.expiry)/bulkExpiryDivisor + 1
 	for len(s.expiry) > 0 && s.expiry[0].expired(now) {
+		if budget == 0 {
+			s.pruneExpiryBurstLocked(now)
+			return
+		}
 		s.removeLocked(s.entries[s.expiry[0].key], stateBindingRemovalExpired)
+		budget--
 	}
+}
+
+func (s *stateBindingStore) pruneExpiryBurstLocked(now time.Time) {
+	if s.expiry.allExpired(now) {
+		s.expirations += uint64(len(s.expiry))
+		s.entries = make(map[stateBindingKey]*list.Element)
+		s.recency.Init()
+		s.expiry = nil
+		return
+	}
+	live := s.expiry[:0]
+	for elem := s.recency.Back(); elem != nil; {
+		prev := elem.Prev()
+		record := elem.Value.(*stateBindingRecord)
+		if record.expired(now) {
+			delete(s.entries, record.key)
+			s.recency.Remove(elem)
+			s.expirations++
+		} else {
+			record.expiryIndex = len(live)
+			live = append(live, record)
+		}
+		elem = prev
+	}
+	clear(s.expiry[len(live):])
+	s.expiry = live
+	heap.Init(&s.expiry)
+}
+
+func (h stateBindingExpiryHeap) allExpired(now time.Time) bool {
+	for i := len(h) - 1; i >= len(h)/2; i-- {
+		if !h[i].expired(now) {
+			return false
+		}
+	}
+	return true
 }
 
 type stateBindingRemovalReason uint8

@@ -158,3 +158,42 @@ func TestStateBindingStoreExpiryAfterConflictedBatch(t *testing.T) {
 		t.Fatalf("at collision deadline: %+v", got)
 	}
 }
+
+func TestStateBindingStoreExpiryBurstAndReuse(t *testing.T) {
+	const size = 256
+	const ttl = time.Hour
+	clock := &stateBindingTestClock{now: time.Unix(0, 0)}
+	store := newTestStateBindingStore(t, size, ttl, clock.Now)
+	owner := stateBindingOwner{routeID: "r", targetID: "a"}
+	other := stateBindingOwner{routeID: "r", targetID: "b"}
+	tokens := make([]stateBindingToken, size)
+	for i := range tokens {
+		tokens[i] = stateBindingToken{stateBindingTypeResponseID, strconv.Itoa(i)}
+	}
+	for cycle := range 3 {
+		requireStateBindingResult(t, store.bindAll(tokens, owner), stateBindingLookupKnown, owner)
+		clock.Advance(ttl / 2)
+		requireStateBindingResult(t, store.bindAll(tokens[23:25], owner), stateBindingLookupKnown, owner)
+		requireStateBindingResult(t, store.bind(stateBindingTypeResponseID, "7", other), stateBindingLookupConflict, stateBindingOwner{})
+		store.lookup(stateBindingTypeResponseID, "23")
+		store.lookup(stateBindingTypeResponseID, "0")
+		clock.Advance(ttl / 2)
+		want := stateBindingStoreStats{entries: 3, tombstones: 1, collisions: uint64(cycle + 1), expirations: uint64((cycle+1)*size - 3)}
+		if got := store.stats(); got != want {
+			t.Fatalf("cycle %d partial expiry: %+v, want %+v", cycle, got, want)
+		}
+		if len(store.expiry) != 3 || store.recency.Len() != 3 || store.recency.Back() != store.entries[store.bindingKey(stateBindingTypeResponseID, "24")] {
+			t.Fatal("partial expiry lost survivor recency or heap membership")
+		}
+		for _, r := range store.expiry[len(store.expiry):cap(store.expiry)] {
+			if r != nil {
+				t.Fatal("partial expiry retained removed records")
+			}
+		}
+		clock.Advance(ttl / 2)
+		want = stateBindingStoreStats{collisions: uint64(cycle + 1), expirations: uint64((cycle + 1) * size)}
+		if got := store.stats(); got != want || len(store.expiry) != 0 || store.recency.Len() != 0 {
+			t.Fatalf("cycle %d full expiry: %+v, want %+v", cycle, got, want)
+		}
+	}
+}
