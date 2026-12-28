@@ -100,6 +100,7 @@ func newChatExecutionTestHandler(t *testing.T, baseURL string, endpoints []strin
 	if err != nil {
 		t.Fatalf("NewProxyHandler() error = %v", err)
 	}
+	h.retryBaseDelay = time.Millisecond
 	t.Cleanup(h.BeginShutdown)
 	return h
 }

@@ -1017,7 +1017,7 @@ func NewProxyHandler(a *auth.Authenticator, log *logger.Logger, opts ...Option) 
 		},
 		copilotURL:                      "https://api.githubcopilot.com",
 		copilotHeaders:                  CopilotHeaderConfig{},
-		azureIdentityTokenSourceFactory: newDefaultAzureIdentityTokenSource,
+		azureIdentityTokenSourceFactory: shareAzureIdentityTokenSources(newDefaultAzureIdentityTokenSource),
 		responsesWS:                     DefaultResponsesWebSocketConfig(),
 		streamingUpstreamTimeout:        streamingUpstreamTimeout,
 		chatRoutes:                      newChatRouteDiscoveryCache(),
@@ -1451,13 +1451,11 @@ func (h *ProxyHandler) HandleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	setup := h.providerSetup()
-	for _, providerID := range setup.providerOrder {
-		provider := setup.providerByID(providerID)
-		if !h.providerWithinAllowedModelScope(provider) {
-			continue
-		}
-		if err := h.checkProviderReady(ctx, provider); err != nil {
+	probes := queryProviders(ctx, h.providersWithinAllowedModelScope(h.providerSetup()), func(ctx context.Context, provider *providerRuntime) (struct{}, error) {
+		return struct{}{}, h.checkProviderReady(ctx, provider)
+	})
+	for _, probe := range probes {
+		if err := probe.err; err != nil {
 			if shouldSuppressReadyzResponse(r.Context(), err) {
 				return
 			}
@@ -1734,16 +1732,14 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 	sawDynamicProvider := false
 	allDynamicProvidersUnchanged := true
 
-	for _, providerID := range setup.providerOrder {
-		provider := setup.providerByID(providerID)
-		if !h.providerWithinAllowedModelScope(provider) {
-			continue
+	fetches := queryProviders(ctx, h.providersWithinAllowedModelScope(setup), func(ctx context.Context, provider *providerRuntime) (providerModelsFetchResult, error) {
+		return h.fetchProviderModels(ctx, provider, rawQuery, validators[provider.id])
+	})
+	for provider, fetched := range fetches {
+		if fetched.err != nil {
+			return cachedModelsResponse{}, false, fetched.err
 		}
-
-		result, err := h.fetchProviderModels(ctx, provider, rawQuery, validators[providerID])
-		if err != nil {
-			return cachedModelsResponse{}, false, err
-		}
+		providerID, result := provider.id, fetched.value
 
 		if result.notModified {
 			result.models = setup.modelsForProvider(providerID)
