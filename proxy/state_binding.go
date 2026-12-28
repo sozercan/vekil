@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"container/heap"
 	"container/list"
 	"crypto/hmac"
 	"crypto/rand"
@@ -105,10 +106,11 @@ type stateBindingKey struct {
 }
 
 type stateBindingRecord struct {
-	key       stateBindingKey
-	owner     stateBindingOwner
-	outcome   stateBindingLookupOutcome
-	expiresAt time.Time
+	key         stateBindingKey
+	owner       stateBindingOwner
+	outcome     stateBindingLookupOutcome
+	expiresAt   time.Time
+	expiryIndex int
 }
 
 type stateBindingStore struct {
@@ -122,6 +124,7 @@ type stateBindingStore struct {
 
 	entries map[stateBindingKey]*list.Element
 	recency *list.List
+	expiry  stateBindingExpiryHeap
 
 	evictions   uint64
 	expirations uint64
@@ -196,12 +199,12 @@ func (s *stateBindingStore) bind(stateType stateBindingType, token string, owner
 			case record.outcome == stateBindingLookupConflict:
 				return stateBindingLookupResult{outcome: stateBindingLookupConflict}
 			case record.owner == owner:
-				record.expiresAt = now.Add(s.ttl)
+				s.refreshExpiryLocked(record, now)
 				return stateBindingLookupResult{outcome: stateBindingLookupKnown, owner: owner}
 			default:
 				record.owner = stateBindingOwner{}
 				record.outcome = stateBindingLookupConflict
-				record.expiresAt = now.Add(s.ttl)
+				s.refreshExpiryLocked(record, now)
 				s.collisions++
 				return stateBindingLookupResult{outcome: stateBindingLookupConflict}
 			}
@@ -215,14 +218,7 @@ func (s *stateBindingStore) bind(stateType stateBindingType, token string, owner
 		s.removeLocked(s.recency.Back(), stateBindingRemovalCapacity)
 	}
 
-	record := &stateBindingRecord{
-		key:       key,
-		owner:     owner,
-		outcome:   stateBindingLookupKnown,
-		expiresAt: now.Add(s.ttl),
-	}
-	elem := s.recency.PushFront(record)
-	s.entries[key] = elem
+	s.insertLocked(key, owner, now)
 	return stateBindingLookupResult{outcome: stateBindingLookupKnown, owner: owner}
 }
 
@@ -367,13 +363,53 @@ func (s *stateBindingStore) lookupKeyLocked(key stateBindingKey, now time.Time) 
 	return stateBindingLookupResult{outcome: stateBindingLookupKnown, owner: record.owner}
 }
 
+type stateBindingExpiryHeap []*stateBindingRecord
+
+func (h stateBindingExpiryHeap) Len() int { return len(h) }
+
+func (h stateBindingExpiryHeap) Less(i, j int) bool {
+	return h[i].expiresAt.Before(h[j].expiresAt)
+}
+
+func (h stateBindingExpiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].expiryIndex = i
+	h[j].expiryIndex = j
+}
+
+func (h *stateBindingExpiryHeap) Push(value any) {
+	record := value.(*stateBindingRecord)
+	record.expiryIndex = len(*h)
+	*h = append(*h, record)
+}
+
+func (h *stateBindingExpiryHeap) Pop() any {
+	last := len(*h) - 1
+	record := (*h)[last]
+	(*h)[last] = nil
+	*h = (*h)[:last]
+	return record
+}
+
+func (s *stateBindingStore) insertLocked(key stateBindingKey, owner stateBindingOwner, now time.Time) {
+	record := &stateBindingRecord{
+		key:       key,
+		owner:     owner,
+		outcome:   stateBindingLookupKnown,
+		expiresAt: now.Add(s.ttl),
+	}
+	s.entries[key] = s.recency.PushFront(record)
+	heap.Push(&s.expiry, record)
+}
+
+func (s *stateBindingStore) refreshExpiryLocked(record *stateBindingRecord, now time.Time) {
+	record.expiresAt = now.Add(s.ttl)
+	heap.Fix(&s.expiry, record.expiryIndex)
+}
+
 func (s *stateBindingStore) pruneExpiredLocked(now time.Time) {
-	for elem := s.recency.Back(); elem != nil; {
-		previous := elem.Prev()
-		if elem.Value.(*stateBindingRecord).expired(now) {
-			s.removeLocked(elem, stateBindingRemovalExpired)
-		}
-		elem = previous
+	for len(s.expiry) > 0 && s.expiry[0].expired(now) {
+		s.removeLocked(s.entries[s.expiry[0].key], stateBindingRemovalExpired)
 	}
 }
 
@@ -391,6 +427,7 @@ func (s *stateBindingStore) removeLocked(elem *list.Element, reason stateBinding
 	record := elem.Value.(*stateBindingRecord)
 	delete(s.entries, record.key)
 	s.recency.Remove(elem)
+	heap.Remove(&s.expiry, record.expiryIndex)
 	switch reason {
 	case stateBindingRemovalExpired:
 		s.expirations++
@@ -456,7 +493,7 @@ func (s *stateBindingStore) bindAllWithEvictionDelta(tokens []stateBindingToken,
 		if record.owner != owner {
 			record.owner = stateBindingOwner{}
 			record.outcome = stateBindingLookupConflict
-			record.expiresAt = now.Add(s.ttl)
+			s.refreshExpiryLocked(record, now)
 			s.collisions++
 			conflicted = true
 		}
@@ -470,16 +507,14 @@ func (s *stateBindingStore) bindAllWithEvictionDelta(tokens []stateBindingToken,
 			record := elem.Value.(*stateBindingRecord)
 			record.owner = owner
 			record.outcome = stateBindingLookupKnown
-			record.expiresAt = now.Add(s.ttl)
+			s.refreshExpiryLocked(record, now)
 			s.recency.MoveToFront(elem)
 			continue
 		}
 		for len(s.entries) >= s.maxEntries {
 			s.removeLocked(s.recency.Back(), stateBindingRemovalCapacity)
 		}
-		record := &stateBindingRecord{key: key, owner: owner, outcome: stateBindingLookupKnown, expiresAt: now.Add(s.ttl)}
-		elem := s.recency.PushFront(record)
-		s.entries[key] = elem
+		s.insertLocked(key, owner, now)
 	}
 	return finish(stateBindingLookupResult{outcome: stateBindingLookupKnown, owner: owner})
 }

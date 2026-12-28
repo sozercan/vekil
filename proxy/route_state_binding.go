@@ -148,13 +148,7 @@ func (s *stateBindingStore) resolveOrBindConversationForRoute(routeID string, to
 	for len(s.entries) >= s.maxEntries {
 		s.removeLocked(s.recency.Back(), stateBindingRemovalCapacity)
 	}
-	record := &stateBindingRecord{
-		key:       key,
-		owner:     bootstrapOwner,
-		outcome:   stateBindingLookupKnown,
-		expiresAt: now.Add(s.ttl),
-	}
-	s.entries[key] = s.recency.PushFront(record)
+	s.insertLocked(key, bootstrapOwner, now)
 	return finish(stateBindingLookupResult{outcome: stateBindingLookupKnown, owner: bootstrapOwner}, true)
 }
 
