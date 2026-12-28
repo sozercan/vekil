@@ -89,6 +89,7 @@ func newROCHandler(t *testing.T, upstreamURL string, opts ...Option) *ProxyHandl
 	if err != nil {
 		t.Fatalf("NewProxyHandler() error = %v", err)
 	}
+	h.retryBaseDelay = time.Millisecond
 	t.Cleanup(h.BeginShutdown)
 	return h
 }
