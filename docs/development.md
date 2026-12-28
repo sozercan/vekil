@@ -17,6 +17,8 @@ make docker-rtk-e2e     # verifies bundled RTK reduces tool output through Vekil
 ```bash
 make test              # full suite; ./proxy runs across processes
 make test-race         # full suite with the race detector
+make test RUN='Conversation|WebSocket'       # matching top-level tests, still split across processes
+make test-race RUN='Conversation|WebSocket'  # same, with the race detector
 go test ./... -count=1  # same tests in one process per package
 make compaction-lab    # fast in-process compaction regression harness
 make test-app          # macOS only; builds and verifies Vekil.app
@@ -33,6 +35,8 @@ scripts/tests/live-policy-routing-responses-effort-smoke-test.sh  # deterministi
 ```
 
 `make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. Pass `--workers` or `--chunk-size` to the script to tune it.
+
+`RUN` takes a `go test -run` pattern for top-level test names and applies it to every package. Use it instead of `go test ./proxy -run` for broad patterns, because `go test` runs the selected `proxy` tests one after another. For a subtest pattern such as `TestMapStopReason/stop`, use `go test -run`.
 
 `cmd/compaction-lab` starts an in-process proxy and fake `/responses` upstream, then exercises the compact-response shape, opaque compaction replay, remote compaction v2 trigger handling, and websocket `response.processed` control frames. It is intended as a quick deterministic check for compaction regressions before running live Copilot smoke tests.
 
