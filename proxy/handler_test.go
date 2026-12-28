@@ -317,7 +317,6 @@ func TestHandleHealthz(t *testing.T) {
 }
 
 func TestHandleReadyz(t *testing.T) {
-	t.Parallel()
 	assertProbeAborted := func(t *testing.T, w *httptest.ResponseRecorder) {
 		t.Helper()
 		if got := w.Header().Get("Content-Type"); got != "" {
@@ -2550,7 +2549,6 @@ func TestCompactResponsesRequestDepth_ProactiveSplitDoesNotConsumeBudgetBeforePo
 }
 
 func TestCompactResponsesRequestInChunks_RespectsChunkConcurrency(t *testing.T) {
-	t.Parallel()
 	const (
 		targetBodySize = 96 << 10
 		concurrency    = 2

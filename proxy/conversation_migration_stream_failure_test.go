@@ -194,7 +194,6 @@ func (w *conversationStallingWriter) Write(p []byte) (int, error) {
 }
 
 func TestConversationMigrationFailureAfterUndeliveredCallAllowsRetry(t *testing.T) {
-	t.Parallel()
 	var sends atomic.Int32
 	transport := routeExecutorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/models") {
@@ -364,7 +363,6 @@ func TestConversationMigrationCodexResendsCallAfterInterrupt(t *testing.T) {
 }
 
 func TestConversationMigrationUpstreamEndAllowsRetry(t *testing.T) {
-	t.Parallel()
 	reset := errors.New("connection reset by peer")
 	released := map[string]string{
 		"reasoning then close": "stream_ended", "message then reset": "stream_ended", "arguments then reset": "stream_ended",
@@ -769,7 +767,6 @@ func TestConversationMigrationWebSocketUpstreamEndAllowsRetry(t *testing.T) {
 }
 
 func TestConversationMigrationQuotaEvidenceHoldsPreambleForFailover(t *testing.T) {
-	t.Parallel()
 	for _, scenario := range []string{"slow failure", "large preamble"} {
 		t.Run(scenario, func(t *testing.T) {
 			var east, west atomic.Int32

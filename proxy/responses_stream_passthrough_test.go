@@ -153,7 +153,6 @@ func TestResponsesStreamPassthroughRejectionBoundary(t *testing.T) {
 }
 
 func TestResponsesStreamPassthroughQueuedCancellation(t *testing.T) {
-	t.Parallel()
 	for _, kind := range []string{"cancel", "deadline"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())

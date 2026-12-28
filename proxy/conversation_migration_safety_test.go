@@ -163,7 +163,6 @@ func TestConversationMigrationAzureRejectionAndCooldown(t *testing.T) {
 }
 
 func TestConversationMigrationCancellationClosesAdmission(t *testing.T) {
-	t.Parallel()
 	for _, scenario := range []string{"cancel", "shutdown", "deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			entered := make(chan struct{})

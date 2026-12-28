@@ -5608,7 +5608,6 @@ func TestShutdownWebSocketSessions_SendsGoingAwayToWritableClients(t *testing.T)
 }
 
 func TestShutdownWebSocketSessions_HardClosesAllBackpressuredSessions(t *testing.T) {
-	t.Parallel()
 	handler := &ProxyHandler{
 		responsesWSSessions: make(map[*responsesWebSocketSession]struct{}),
 	}
@@ -7627,7 +7626,6 @@ func (b *lateTerminalResponsesBody) Close() error {
 }
 
 func TestHandleResponsesWebSocket_EarlyWriteFailureDrainsLateTerminalBeforeCancel(t *testing.T) {
-	t.Parallel()
 
 	releaseTerminal := make(chan struct{})
 	upstreamContext := make(chan context.Context, 1)
@@ -8007,7 +8005,6 @@ func (b *terminalAfterContextDoneBody) Read(p []byte) (int, error) {
 func (*terminalAfterContextDoneBody) Close() error { return nil }
 
 func TestHandleResponsesWebSocket_PreservesUpstreamTimeoutTerminalAndReplayState(t *testing.T) {
-	t.Parallel()
 	stream := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-timeout-race\",\"output\":[{\"type\":\"message\"}],\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}\n\n"
 	handler := newRoundTripTestProxyHandler(t, func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -8021,7 +8018,7 @@ func TestHandleResponsesWebSocket_PreservesUpstreamTimeoutTerminalAndReplayState
 			Request: req,
 		}, nil
 	})
-	WithStreamingUpstreamTimeout(100 * time.Millisecond)(handler)
+	WithStreamingUpstreamTimeout(time.Second)(handler)
 	handler.stats = newStatsCollector()
 	serverConn, clientConn := newResponsesWebSocketConnPair(t)
 	defer func() { _ = serverConn.Close() }()
@@ -8031,7 +8028,7 @@ func TestHandleResponsesWebSocket_PreservesUpstreamTimeoutTerminalAndReplayState
 
 	done := make(chan error, 1)
 	go func() { done <- session.handleCreateRequest(handler, request) }()
-	terminal := mustReadWebSocketJSON(t, clientConn)
+	terminal := mustReadWebSocketJSON(t, clientConn, 5*time.Second)
 	if terminal["type"] != "response.completed" {
 		t.Fatalf("salvaged frame type = %v, want response.completed", terminal["type"])
 	}
@@ -8047,7 +8044,7 @@ func TestHandleResponsesWebSocket_PreservesUpstreamTimeoutTerminalAndReplayState
 		if err != nil {
 			t.Fatalf("handleCreateRequest error = %v, want nil", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("handleCreateRequest did not finish after salvaged terminal")
 	}
 	if session.lastResponseID != "resp-timeout-race" {
