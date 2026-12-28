@@ -96,10 +96,11 @@ func (b *splitChunkTerminalThenCancelBody) Read(p []byte) (int, error) {
 func (b *splitChunkTerminalThenCancelBody) Close() error { return nil }
 
 type peekReadOutcomeRaceBody struct {
-	prefix    *strings.Reader
-	err       error
-	onFailure func()
-	failed    bool
+	prefix             *strings.Reader
+	err                error
+	onFailure          func()
+	signalBeforePrefix bool
+	signaled           bool
 }
 
 func newPeekReadOutcomeRaceBody(prefix string, err error, onFailure func()) *peekReadOutcomeRaceBody {
@@ -107,14 +108,14 @@ func newPeekReadOutcomeRaceBody(prefix string, err error, onFailure func()) *pee
 }
 
 func (b *peekReadOutcomeRaceBody) Read(p []byte) (int, error) {
-	if b.prefix.Len() > 0 {
-		return b.prefix.Read(p)
-	}
-	if !b.failed {
-		b.failed = true
+	if !b.signaled && (b.signalBeforePrefix || b.prefix.Len() == 0) {
+		b.signaled = true
 		if b.onFailure != nil {
 			b.onFailure()
 		}
+	}
+	if b.prefix.Len() > 0 {
+		return b.prefix.Read(p)
 	}
 	return 0, b.err
 }
@@ -600,6 +601,7 @@ func TestResponsesPeekReadOutcomeCausalityHTTP(t *testing.T) {
 			var handler *ProxyHandler
 			handler = newRoundTripTestProxyHandler(t, func(req *http.Request) (*http.Response, error) {
 				body := newPeekReadOutcomeRaceBody(created, tt.readErr, handler.BeginShutdown)
+				body.signalBeforePrefix = tt.wantStatus == http.StatusServiceUnavailable
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: body, Request: req}, nil
 			})
 			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","input":"hello","stream":true}`))
