@@ -16,6 +16,8 @@ SPARKLE_FEED_URL ?= https://github.com/sozercan/vekil/releases/latest/download/a
 SPARKLE_PUBLIC_ED_KEY ?=
 PYTHON ?= python3
 COMMENT_BASE ?=
+RUN :=
+
 ifndef CI
 export GOFLAGS := $(shell go env GOFLAGS 2>/dev/null) -trimpath
 endif
@@ -102,10 +104,10 @@ build-tray-linux:
 		go build -ldflags="$(LDFLAGS) -X main.buildVersion=$(APP_VERSION)" -o $(TRAY_LINUX_BINARY) ./cmd/menubar/
 
 test:
-	"$(PYTHON)" scripts/test-sharded.py --ram-tmp
+	"$(PYTHON)" scripts/test-sharded.py --ram-tmp $(if $(value RUN),--run '$(value RUN)')
 
 test-race:
-	"$(PYTHON)" scripts/test-sharded.py --race
+	"$(PYTHON)" scripts/test-sharded.py --race $(if $(value RUN),--run '$(value RUN)')
 
 compaction-lab:
 	go run ./cmd/compaction-lab
