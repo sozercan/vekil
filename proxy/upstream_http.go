@@ -253,7 +253,27 @@ func applyProviderModelRequestPolicy(body []byte, endpoint string, owner provide
 	}
 	rewriteMaxTokens := endpoint == providerEndpointChatCompletions && owner.useMaxCompletionTokens
 	dropStopSequences := endpoint == providerEndpointChatCompletions && owner.dropStopSequences
-	if !owner.dropSamplingParams && !dropStopSequences && !rewriteMaxTokens && (owner.parallelToolCalls == nil || *owner.parallelToolCalls) {
+	dropParallelToolCalls := owner.parallelToolCalls != nil && !*owner.parallelToolCalls
+	if !owner.dropSamplingParams && !dropStopSequences && !rewriteMaxTokens && !dropParallelToolCalls {
+		return body
+	}
+	hasPolicyField := false
+	for token := range bytes.SplitSeq(body, []byte(`"`)) {
+		switch string(token) {
+		case "temperature", "top_p":
+			hasPolicyField = owner.dropSamplingParams
+		case "stop":
+			hasPolicyField = dropStopSequences
+		case "max_tokens":
+			hasPolicyField = rewriteMaxTokens
+		case "parallel_tool_calls":
+			hasPolicyField = dropParallelToolCalls
+		}
+		if hasPolicyField {
+			break
+		}
+	}
+	if !hasPolicyField && !rawJSONEscapesASCIIWord(body) {
 		return body
 	}
 	var payload map[string]json.RawMessage
@@ -285,7 +305,7 @@ func applyProviderModelRequestPolicy(body []byte, endpoint string, owner provide
 			changed = true
 		}
 	}
-	if owner.parallelToolCalls != nil && !*owner.parallelToolCalls {
+	if dropParallelToolCalls {
 		if _, ok := payload["parallel_tool_calls"]; ok {
 			delete(payload, "parallel_tool_calls")
 			changed = true
