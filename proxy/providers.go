@@ -869,21 +869,26 @@ func (h *ProxyHandler) ValidateDynamicProviderModels(ctx context.Context) error 
 	ctx, cancel := context.WithTimeout(ctx, modelsUpstreamTimeout)
 	defer cancel()
 
-	replacements := make(map[string][]providerModel)
+	providers := make([]*providerRuntime, 0, len(setup.providerOrder))
 	for _, providerID := range setup.providerOrder {
 		provider := setup.providerByID(providerID)
-		if !h.providerMayExposeAllowedModel(provider) || !providerUsesDynamicModels(provider) {
-			continue
+		if h.providerMayExposeAllowedModel(provider) && providerUsesDynamicModels(provider) {
+			providers = append(providers, provider)
 		}
+	}
+	fetches := queryProviders(ctx, providers, func(ctx context.Context, provider *providerRuntime) (providerModelsFetchResult, error) {
+		return h.fetchProviderModels(ctx, provider, "", "")
+	})
 
-		result, err := h.fetchProviderModels(ctx, provider, "", "")
-		if err != nil {
-			return fmt.Errorf("load models for provider %q: %w", provider.id, err)
+	replacements := make(map[string][]providerModel)
+	for provider, fetched := range fetches {
+		if fetched.err != nil {
+			return fmt.Errorf("load models for provider %q: %w", provider.id, fetched.err)
 		}
-		if err := h.validateDynamicExplicitRouteTargets(setup, provider, result.models); err != nil {
+		if err := h.validateDynamicExplicitRouteTargets(setup, provider, fetched.value.models); err != nil {
 			return err
 		}
-		replacements[providerID] = result.models
+		replacements[provider.id] = fetched.value.models
 	}
 	if err := h.replaceInstalledProviderModels(setup, replacements); err != nil {
 		return err
@@ -1188,6 +1193,16 @@ func (h *ProxyHandler) providerWithinAllowedModelScope(provider *providerRuntime
 		}
 	}
 	return false
+}
+
+func (h *ProxyHandler) providersWithinAllowedModelScope(setup *providerSetup) []*providerRuntime {
+	providers := make([]*providerRuntime, 0, len(setup.providerOrder))
+	for _, providerID := range setup.providerOrder {
+		if provider := setup.providerByID(providerID); h.providerWithinAllowedModelScope(provider) {
+			providers = append(providers, provider)
+		}
+	}
+	return providers
 }
 
 func providerCanExposeModel(provider *providerRuntime, model string) bool {

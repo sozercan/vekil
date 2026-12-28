@@ -21,6 +21,7 @@ def parse_args():
     parser.add_argument("--race", action="store_true", help="enable the race detector")
     parser.add_argument("--workers", type=int, help="concurrent proxy test processes")
     parser.add_argument("--chunk-size", type=int, help="tests per process")
+    parser.add_argument("--run", metavar="REGEX", help="run only top-level tests matching REGEX")
     parser.add_argument("--ram-tmp", action="store_true", help="use /dev/shm for test files when available")
     parser.add_argument("--timeout", default="10m", help="go test timeout for each process")
     args = parser.parse_args()
@@ -31,12 +32,14 @@ def parse_args():
         args.chunk_size = 6 if args.race else 24
     if args.workers < 1 or args.chunk_size < 1:
         parser.error("--workers and --chunk-size must be at least 1")
+    if args.run and "/" in args.run:
+        parser.error("--run matches top-level names; use go test -run for subtests")
     return args
 
 
-def list_tests(binary, cwd, env):
+def list_tests(binary, cwd, env, pattern):
     listed = subprocess.run(
-        [binary, "-test.list", "."], cwd=cwd, env=env, check=True, capture_output=True, text=True
+        [binary, "-test.list", pattern], cwd=cwd, env=env, check=True, capture_output=True, text=True
     ).stdout.split()
     return [name for name in listed if re.match(r"(Test|Example|Fuzz)", name)]
 
@@ -90,6 +93,7 @@ def main():
     args = parse_args()
     env = os.environ.copy()
     flags = ["-race"] if args.race else []
+    run_flags = ["-run", args.run] if args.run else []
     ram = "/dev/shm" if args.ram_tmp and os.access("/dev/shm", os.W_OK | os.X_OK) else None
 
     listed = subprocess.run(["go", "list", "./..."], cwd=ROOT, check=True, capture_output=True, text=True)
@@ -105,11 +109,11 @@ def main():
             if not args.race:
                 proxy_env.setdefault("GOMAXPROCS", "2")
             cwd = ROOT / SHARDED_PACKAGE
-            names = list_tests(binary, cwd, proxy_env)
-            if not names:
+            names = list_tests(binary, cwd, proxy_env, args.run or ".")
+            if not names and not args.run:
                 sys.exit(f"no tests found in {sharded}")
             others_process = subprocess.Popen(
-                ["go", "test", *flags, "-count=1", f"-timeout={args.timeout}", *others], cwd=ROOT, env=env
+                ["go", "test", *flags, *run_flags, "-count=1", f"-timeout={args.timeout}", *others], cwd=ROOT, env=env
             )
             started = time.monotonic()
             failures = run_sharded(binary, cwd, proxy_env, names, args)
@@ -122,7 +126,8 @@ def main():
         if missing:
             print(f"tests that never started: {' '.join(missing)}")
     status = "FAIL" if failures else "ok"
-    print(f"{status}\t{sharded}\t{elapsed:.3f}s ({len(names)} tests, {args.workers} workers)")
+    empty = "" if names else " [no tests to run]"
+    print(f"{status}\t{sharded}\t{elapsed:.3f}s ({len(names)} tests, {args.workers} workers){empty}")
     return 1 if failures or others_code else 0
 
 

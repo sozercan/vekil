@@ -51,6 +51,21 @@ func newDefaultAzureIdentityTokenSource(providerID, scope string) (azureTokenSou
 	return newAzureSDKTokenSource(credential, scope), nil
 }
 
+func shareAzureIdentityTokenSources(newSource azureIdentityTokenSourceFactory) azureIdentityTokenSourceFactory {
+	sources := make(map[string]azureTokenSource)
+	return func(providerID, scope string) (azureTokenSource, error) {
+		if source, ok := sources[scope]; ok {
+			return source, nil
+		}
+		source, err := newSource(providerID, scope)
+		if err != nil {
+			return nil, err
+		}
+		sources[scope] = source
+		return source, nil
+	}
+}
+
 func newAzureSDKTokenSource(credential azcore.TokenCredential, scope string) *azureSDKTokenSource {
 	return &azureSDKTokenSource{
 		credential: credential,
