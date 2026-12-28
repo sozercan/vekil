@@ -19,6 +19,8 @@ Important behavior:
 - Optimizers are fail-open. External errors, timeouts, saturation, invalid JSON, unsupported provider config, or invalid replacements are ignored and the original payload is used.
 - Each enabled stage gets one work deadline per inspected request/response turn. `timeout_ms` is the total stage budget; it is not reset for each tool item or provider attempt. A provider that returns a cancellation/deadline error is skipped for the rest of that turn, and no stage runs more than eight provider calls in one turn.
 - `output_reduce.timeout_ms: 0` disables the output-reduction stage deadline while still honoring the surrounding request context and fixed safety limits. `output_reduce.min_input_bytes: 0` disables the minimum-size gate, and `output_reduce.max_input_bytes: 0` disables the maximum-size gate.
+- `output_reduce` results are reused. Clients resend the whole history each turn, so Vekil keeps each replacement, or the fact that nothing changed, in a process-local, in-memory least-recently-used cache and runs the optimizer once per distinct request. The key covers the tool name, call ID, command, filter hint, metadata, and exact output. Only new outputs use the eight-call budget, so a history with more than eight unseen outputs is reduced over several turns, oldest first. Concurrent requests for the same output share one call. A restart empties the cache, and entries evicted by other traffic are reduced again within the same budget. Restart Vekil after changing what an optimizer does.
+- An output that no provider reduced because one failed is left unchanged and retried after five minutes. A fallback provider's valid result is kept, so history sent earlier does not change when the preferred provider recovers. When the first output an optimizer handles in a turn runs for more than half of `output_reduce.timeout_ms` and is still cut off by that deadline, Vekil also starts no new output reductions for 30 seconds; stored results still apply. Calls cut short by the request's own cancellation or deadline, or by a budget that other outputs already spent, are not recorded and can run again on the next turn.
 - External `rtk_cli` and `exec_json` calls share a manager-wide four-process concurrency limit. Waiting for a slot honors the stage/request context; a canceled or exhausted wait fails open without launching another process.
 - Non-streaming Responses and Chat bodies are inspected only when an enabled stage has at least one eligible provider. Complete bodies of at most 4 MiB may be parsed/transformed. Larger bodies stream byte-for-byte, skip optimizer inspection and usage sniffing, and are never buffered in full.
 - Tool argument strings must contain exactly one JSON value. Trailing values or garbage disable extraction/rewriting for that tool call. Built-in filter hints also require shell token boundaries (`go test` matches; `go testify` does not).
@@ -106,6 +108,7 @@ Fixed reliability limits:
 |-------|-------|
 | Provider calls per stage/turn | `8` |
 | Concurrent external calls per manager | `4` |
+| Stored output reductions per manager | `16777216` bytes (16 MiB) of replacement text and entry overhead |
 | Non-streaming inspection body cap | `4194304` bytes (4 MiB) |
 
 ## `exec_json` Provider Protocol
