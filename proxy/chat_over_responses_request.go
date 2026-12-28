@@ -65,7 +65,7 @@ type responsesChatRequestEnvelope struct {
 }
 
 func translateChatRequestToResponses(chatBody []byte, options responsesChatRequestOptions) (responsesChatRequestPlan, error) {
-	raw, err := decodeChatJSONObject(chatBody, "")
+	raw, err := borrowChatJSONFields(chatBody, "")
 	if err != nil {
 		return responsesChatRequestPlan{}, err
 	}
@@ -1484,6 +1484,25 @@ func emptyChatStop(raw json.RawMessage) (bool, error) {
 	return false, newChatInvalidRequest("stop", "stop must be a string or array of strings")
 }
 
+func borrowChatJSONFields(body []byte, param string) (map[string]json.RawMessage, error) {
+	scanner, ok := newStrictRawJSONObjectScanner(body)
+	fields := make(map[string]json.RawMessage)
+	for ok {
+		key, start, end, done, valid := scanner.next()
+		if !valid {
+			break
+		}
+		if done {
+			return fields, nil
+		}
+		if _, duplicate := fields[string(key)]; duplicate {
+			break
+		}
+		fields[string(key)] = body[start:end:end]
+	}
+	return decodeChatJSONObject(body, param)
+}
+
 func decodeChatJSONObject(body []byte, param string) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	token, err := decoder.Token()
@@ -1523,7 +1542,7 @@ func decodeChatJSONObject(body []byte, param string) (map[string]json.RawMessage
 }
 
 func validateChatRawObjectFields(raw json.RawMessage, param string, allowedFields ...string) (map[string]json.RawMessage, error) {
-	object, err := decodeChatJSONObject(raw, param)
+	object, err := borrowChatJSONFields(raw, param)
 	if err != nil {
 		return nil, err
 	}
