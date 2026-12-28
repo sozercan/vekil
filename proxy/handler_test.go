@@ -11257,12 +11257,16 @@ func TestFetchProviderModels_AzureNonOKDrainsResponseBody(t *testing.T) {
 		id:      "azure",
 		kind:    providerTypeAzureOpenAI,
 		baseURL: "http://example.test/openai/v1",
+		staticModels: map[string]providerModel{
+			"gpt-static": {publicID: "gpt-static", upstreamModel: "gpt-static"},
+		},
+		staticOrder: []string{"gpt-static"},
 	}, "", "")
 	if err != nil {
 		t.Fatalf("fetchProviderModels returned error: %v", err)
 	}
-	if len(result.models) != 0 {
-		t.Fatalf("expected no models, got %+v", result.models)
+	if len(result.models) != 1 || result.models[0].publicID != "gpt-static" {
+		t.Fatalf("expected the configured static model, got %+v", result.models)
 	}
 	if !body.closed {
 		t.Fatal("expected Azure /models body to be closed")
