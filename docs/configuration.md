@@ -38,7 +38,7 @@ configuration block, default application-data paths, retention, and pruning.
 | `--state-bindings-max-entries` | `STATE_BINDINGS_MAX_ENTRIES` | `0`, follows providers config | Logical-record capacity including tombstones; durable default 8,388,608, without preallocation |
 | `--policy-routing` | `POLICY_ROUTING_MODE` | `config` | Policy-routing ceiling: `config` follows each profile's YAML `mode`; `off`, `observe`, or `enforce` explicitly cap every profile. A profile cannot run above an explicit ceiling. |
 | `--policy-routing-allow-remote-single-tenant` | `POLICY_ROUTING_ALLOW_REMOTE_SINGLE_TENANT` | `false` | Acknowledge running policy `observe`/`enforce` on a non-loopback bind for one trusted tenant. This adds no authentication or tenant isolation. |
-| `--log-level` | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error` |
+| `--log-level` | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, or `error`. Successful `/healthz`, `/readyz`, and `/stats.json` polls that finish in under one second, and `405` responses to `GET /mcp/web-search`, are logged only at `debug` |
 | `--log-file` | — | stderr | Write logs only to this private file, rotating at 16 MiB with one `.1` backup |
 | `--env-file` | — | unset | Load `KEY=value` lines (`#` comments, optional `export ` and quotes) before reading other settings; file values override the process environment. Used by [`vekil service`](getting-started.md#run-as-a-background-service) |
 | — | `INBOUND_AUTH_TOKEN` | unset | Shared caller token; see [Caller authentication](#caller-authentication). Environment or `--env-file` only, there is no flag |
