@@ -1089,7 +1089,7 @@ func normalizeCompactionRequestFields(requestFields map[string]json.RawMessage) 
 }
 
 func stripCompactionAdditionalToolsInputItems(rawInput json.RawMessage) (json.RawMessage, int) {
-	if !bytes.Contains(rawInput, []byte("additional_tools")) && !bytes.Contains(rawInput, []byte(`\u`)) {
+	if !rawJSONMayContain(rawInput, responsesAdditionalToolsType) {
 		return rawInput, 0
 	}
 
@@ -2616,7 +2616,7 @@ func stripUnsupportedResponsesRequestFields(bodyBytes []byte, provider *provider
 		strippedToolTypes := make(map[string]struct{})
 		remainingTools, stripped := stripUnsupportedResponsesTools(payload, "tools", unsupportedToolTypes, strippedToolTypes)
 		strippedFields = append(strippedFields, stripped...)
-		if bytes.Contains(bodyBytes, []byte(responsesAdditionalToolsType)) || bytes.Contains(bodyBytes, []byte(`\u`)) {
+		if rawJSONMayContain(bodyBytes, responsesAdditionalToolsType) {
 			remaining, stripped := stripUnsupportedResponsesAdditionalTools(payload, unsupportedToolTypes, strippedToolTypes)
 			remainingTools += remaining
 			strippedFields = append(strippedFields, stripped...)
@@ -2649,15 +2649,15 @@ func responsesRequestNeedsUnsupportedFieldRewrite(bodyBytes []byte, unsupportedT
 		return true
 	}
 
-	hasUnicodeEscape := bytes.Contains(bodyBytes, []byte(`\u`))
+	hasEscapedWord := rawJSONEscapesASCIIWord(bodyBytes)
 	for _, field := range unsupportedSamplingFields {
-		if hasUnicodeEscape || bytes.Contains(bodyBytes, []byte(`"`+field+`"`)) {
+		if hasEscapedWord || bytes.Contains(bodyBytes, []byte(`"`+field+`"`)) {
 			return true
 		}
 	}
 
 	for toolType := range unsupportedToolTypes {
-		if hasUnicodeEscape || bytes.Contains(bodyBytes, []byte(toolType)) {
+		if hasEscapedWord || bytes.Contains(bodyBytes, []byte(toolType)) {
 			return true
 		}
 	}
@@ -3728,7 +3728,7 @@ func (h *ProxyHandler) maybeBuildResponsesCompactionTriggerResponse(ctx context.
 }
 
 func compactTriggerRequestFields(bodyBytes []byte) (map[string]json.RawMessage, bool, error) {
-	if !bytes.Contains(bodyBytes, responsesCompactionMarkerBytes) && !bytes.Contains(bodyBytes, []byte(`\u`)) {
+	if !rawJSONMayContain(bodyBytes, "compaction_trigger") {
 		return nil, false, nil
 	}
 

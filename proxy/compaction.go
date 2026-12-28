@@ -107,7 +107,7 @@ func responsesBodyMayContainContextCompaction(body []byte) bool {
 }
 
 func responsesBodyMayContainCompactionToken(body []byte) bool {
-	return bytes.Contains(body, []byte("compaction")) || bytes.Contains(body, []byte(`\u`))
+	return rawJSONMayContain(body, "compaction")
 }
 
 func rewriteSyntheticCompactionRequestFields(requestFields map[string]json.RawMessage) (map[string]json.RawMessage, int) {
