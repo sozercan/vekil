@@ -1,12 +1,36 @@
 package proxy
 
 import (
+	"container/list"
 	"math/rand/v2"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 )
+
+func checkStateBindingExpiryOrder(t *testing.T, store *stateBindingStore) {
+	t.Helper()
+	var prev *list.Element
+	count := 0
+	for elem := store.expiry.first; elem != nil; elem = bindingRecord(elem).later {
+		r := bindingRecord(elem)
+		if count >= len(store.entries) || store.entries[r.key] != elem || r.earlier != prev {
+			t.Fatalf("invalid expiry links at position %d", count)
+		}
+		if prev != nil && r.expiresAt.Before(bindingRecord(prev).expiresAt) {
+			t.Fatalf("deadlines out of order at position %d", count)
+		}
+		prev = elem
+		count++
+	}
+	if count != len(store.entries) || store.expiry.last != prev {
+		t.Fatalf("expiry index covers %d of %d entries or has a stale tail", count, len(store.entries))
+	}
+	if recent := store.expiry.recent; recent != nil && store.entries[bindingRecord(recent).key] != recent {
+		t.Fatal("expiry insertion hint retained a removed entry")
+	}
+}
 
 func TestStateBindingStoreExpiryMatchesScan(t *testing.T) {
 	const capacity = 8
@@ -106,17 +130,15 @@ func TestStateBindingStoreExpiryMatchesScan(t *testing.T) {
 		if store.evictions != stats.evictions || store.expirations != stats.expirations || store.collisions != stats.collisions {
 			t.Fatalf("step %d: evictions=%d expirations=%d collisions=%d, want %+v", step, store.evictions, store.expirations, store.collisions, stats)
 		}
-		if len(store.entries) != len(lru) || store.recency.Len() != len(lru) || len(store.expiry) != len(lru) {
-			t.Fatalf("step %d: entries=%d recency=%d expiry=%d, want %d", step, len(store.entries), store.recency.Len(), len(store.expiry), len(lru))
+		if len(store.entries) != len(lru) || store.recency.Len() != len(lru) {
+			t.Fatalf("step %d: entries=%d recency=%d, want %d", step, len(store.entries), store.recency.Len(), len(lru))
 		}
+		checkStateBindingExpiryOrder(t, store)
 		elem := store.recency.Back()
 		for _, b := range lru {
 			r := elem.Value.(*stateBindingRecord)
-			if store.entries[b.key] != elem || r.owner != b.owner || r.expiresAt != b.deadline || store.expiry[r.expiryIndex] != r {
+			if store.entries[b.key] != elem || r.owner != b.owner || r.expiresAt != b.deadline {
 				t.Fatalf("step %d: record %+v, want %+v", step, r, b)
-			}
-			if i := r.expiryIndex; i > 0 && r.expiresAt.Before(store.expiry[(i-1)/2].expiresAt) {
-				t.Fatalf("step %d: expiry heap out of order at %d", step, i)
 			}
 			elem = elem.Prev()
 		}
@@ -126,11 +148,7 @@ func TestStateBindingStoreExpiryMatchesScan(t *testing.T) {
 	if got := store.stats(); got != stats {
 		t.Fatalf("after drain: got %+v, want %+v", got, stats)
 	}
-	for _, r := range store.expiry[:cap(store.expiry)] {
-		if r != nil {
-			t.Fatal("expiry heap retained a removed record")
-		}
-	}
+	checkStateBindingExpiryOrder(t, store)
 }
 
 func TestStateBindingStoreExpiryAfterConflictedBatch(t *testing.T) {
@@ -182,18 +200,41 @@ func TestStateBindingStoreExpiryBurstAndReuse(t *testing.T) {
 		if got := store.stats(); got != want {
 			t.Fatalf("cycle %d partial expiry: %+v, want %+v", cycle, got, want)
 		}
-		if len(store.expiry) != 3 || store.recency.Len() != 3 || store.recency.Back() != store.entries[store.bindingKey(stateBindingTypeResponseID, "24")] {
-			t.Fatal("partial expiry lost survivor recency or heap membership")
-		}
-		for _, r := range store.expiry[len(store.expiry):cap(store.expiry)] {
-			if r != nil {
-				t.Fatal("partial expiry retained removed records")
-			}
+		checkStateBindingExpiryOrder(t, store)
+		if store.recency.Len() != 3 || store.recency.Back() != store.entries[store.bindingKey(stateBindingTypeResponseID, "24")] {
+			t.Fatal("partial expiry lost survivor recency")
 		}
 		clock.Advance(ttl / 2)
 		want = stateBindingStoreStats{collisions: uint64(cycle + 1), expirations: uint64((cycle + 1) * size)}
-		if got := store.stats(); got != want || len(store.expiry) != 0 || store.recency.Len() != 0 {
+		if got := store.stats(); got != want || store.recency.Len() != 0 {
 			t.Fatalf("cycle %d full expiry: %+v, want %+v", cycle, got, want)
 		}
+		checkStateBindingExpiryOrder(t, store)
+	}
+}
+
+func TestStateBindingStoreExpiryOutOfOrderBatch(t *testing.T) {
+	clock := &stateBindingTestClock{now: time.Unix(0, 0)}
+	store := newTestStateBindingStore(t, 6, time.Hour, clock.Now)
+	owner := stateBindingOwner{routeID: "route", targetID: "target"}
+	const id = stateBindingTypeResponseID
+	store.bind(id, "first", owner)
+	clock.Advance(10 * time.Minute)
+	store.bind(id, "last", owner)
+	store.bind(id, "refresh", owner)
+	clock.Advance(-5 * time.Minute)
+	batch := []stateBindingToken{{id, "a"}, {id, "refresh"}, {id, "b"}}
+	requireStateBindingResult(t, store.bindAll(batch, owner), stateBindingLookupKnown, owner)
+	clock.Advance(-10 * time.Minute)
+	store.bind(id, "earliest", owner)
+	store.lookup(id, "first")
+	checkStateBindingExpiryOrder(t, store)
+	clock.Advance(time.Hour)
+	for _, want := range []int{5, 4, 1, 0} {
+		if got := store.stats(); got.entries != want || got.expirations != uint64(6-want) || got.evictions != 0 {
+			t.Fatalf("at %v: %+v, want %d live", clock.Now(), got, want)
+		}
+		checkStateBindingExpiryOrder(t, store)
+		clock.Advance(5 * time.Minute)
 	}
 }
