@@ -82,3 +82,21 @@ func TestDirectAnthropicSSEShutdownSplitTail(t *testing.T) {
 		}
 	}
 }
+
+func TestAnthropicUsageSniffWriterWithoutObserver(t *testing.T) {
+	for _, terminal := range []string{`{"type":"message_stop"}`, `{"type":"error","error":{"type":"rate_limit_error"}}`} {
+		sniffer := newAnthropicUsageSniffWriter(nil)
+		_, _ = io.WriteString(sniffer, "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\n")
+		if sniffer.sawTerminalEvent {
+			t.Fatal("usage event marked terminal")
+		}
+		_, _ = io.WriteString(sniffer, "data: "+terminal+"\r\n")
+		if !sniffer.pendingTerminalNeedsDelimiter() {
+			t.Fatalf("terminal not pending: %s", terminal)
+		}
+		_, _ = io.WriteString(sniffer, "\r\n")
+		if !sniffer.sawTerminalEvent {
+			t.Fatalf("terminal not detected: %s", terminal)
+		}
+	}
+}

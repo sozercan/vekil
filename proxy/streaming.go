@@ -1382,15 +1382,13 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 	if len(lifecycleHooks) > 0 {
 		lifecycle = lifecycleHooks[0]
 	}
-	observeData := func(data []byte) bool {
+	observeData := func(data []byte, errorStatus int) {
 		if raw := usage.observe(data); lifecycle.onCopilotUsage != nil && !rawJSONIsNullOrEmpty(raw) {
 			lifecycle.onCopilotUsage(raw)
 		}
-		if status, ok := anthropicStreamErrorStatus(data); ok {
-			observeResponseFailureStatus(ctx, status)
-			return true
+		if errorStatus != 0 {
+			observeResponseFailureStatus(ctx, errorStatus)
 		}
-		return anthropicStreamDataIsMessageStop(data)
 	}
 	emitShutdownError := func() {
 		_ = writeAnthropicShutdownSSEEvent(w)
@@ -1497,9 +1495,17 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 	}
 }
 
-func observeAnthropicSSELine(line string, observeData func([]byte) bool) bool {
+func observeAnthropicSSELine(line string, observeData func([]byte, int)) bool {
 	data, ok := parseSSELine(line)
-	return ok && taskUsageStreamEventNeedsInspection(providerEndpointMessages, "", data) && observeData([]byte(data))
+	if !ok || !taskUsageStreamEventNeedsInspection(providerEndpointMessages, "", data) {
+		return false
+	}
+	payload := []byte(data)
+	status, isError := anthropicStreamErrorStatus(payload)
+	if observeData != nil {
+		observeData(payload, status)
+	}
+	return isError || anthropicStreamDataIsMessageStop(payload)
 }
 
 func anthropicStreamDataIsMessageStop(data []byte) bool {
@@ -1513,7 +1519,7 @@ func anthropicStreamDataIsMessageStop(data []byte) bool {
 }
 
 type anthropicUsageSniffWriter struct {
-	observeData       func([]byte) bool
+	observeData       func([]byte, int)
 	line              []byte
 	tail              []byte
 	overflow          bool
@@ -1524,7 +1530,7 @@ type anthropicUsageSniffWriter struct {
 	sawTerminalEvent  bool
 }
 
-func newAnthropicUsageSniffWriter(observeData func([]byte) bool) *anthropicUsageSniffWriter {
+func newAnthropicUsageSniffWriter(observeData func([]byte, int)) *anthropicUsageSniffWriter {
 	return &anthropicUsageSniffWriter{
 		observeData: observeData,
 		line:        make([]byte, 0, 512),
