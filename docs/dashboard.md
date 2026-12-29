@@ -12,7 +12,9 @@ For a default local run that is <http://localhost:1337/dashboard>. In the tray a
 
 ## What it shows
 
-The dashboard polls `GET /stats.json` once per second and renders:
+While visible, the dashboard polls `GET /stats.json` every second, skipping ticks while a request is pending. It cancels a poll after 10 seconds or when the tab is hidden. Polling resumes immediately when the tab becomes visible.
+
+The dashboard shows:
 
 - **Cards** — in-flight requests, requests/sec, tokens/sec, error rate, latency p50/p95, upstream retries, and cumulative tokens.
 - **Provider state** shows storage mode, entry count, configured capacity, and database size, with capacity and storage-failure warnings.
