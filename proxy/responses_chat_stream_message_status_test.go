@@ -661,7 +661,7 @@ func TestResponsesChatStreamFinishesTruncatedCallAfterCompletedMessage(t *testin
 		{"response.incomplete", `"response":` + truncatedCallTerminal},
 	}
 	state := newResponsesChatStreamState(responsesChatStreamConfig{PublicModel: "gpt-public", Now: time.Now})
-	finish := ""
+	content, finish := "", ""
 	for index, event := range events {
 		data := fmt.Sprintf(`{"type":%q,"sequence_number":%d,%s}`, event.name, index, event.fields)
 		transition, err := state.handleMessage(responsesSSEMessage{event: event.name, data: data, semantic: true})
@@ -670,13 +670,23 @@ func TestResponsesChatStreamFinishesTruncatedCallAfterCompletedMessage(t *testin
 		}
 		for _, chunk := range transition.chunks {
 			for _, choice := range chunk.Choices {
+				if len(choice.Delta.ToolCalls) != 0 {
+					t.Fatalf("event %d %s exposed the truncated call: %#v", index, event.name, choice.Delta.ToolCalls)
+				}
+				if len(choice.Delta.Content) != 0 {
+					var delta string
+					if err := json.Unmarshal(choice.Delta.Content, &delta); err != nil {
+						t.Fatal(err)
+					}
+					content += delta
+				}
 				if choice.FinishReason != nil {
 					finish = *choice.FinishReason
 				}
 			}
 		}
 	}
-	if finish != "length" {
-		t.Fatalf("finish reason = %q, want length", finish)
+	if content != "Checking." || finish != "length" {
+		t.Fatalf("content = %q, finish reason = %q, want Checking. and length", content, finish)
 	}
 }

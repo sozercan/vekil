@@ -280,4 +280,8 @@ func TestTranslateResponsesJSONToChatFinishesTruncatedCallAfterCompletedMessage(
 	if result.Response == nil || len(result.Response.Choices) != 1 || result.Response.Choices[0].FinishReason == nil || *result.Response.Choices[0].FinishReason != "length" {
 		t.Fatalf("response = %#v, want finish_reason length", result.Response)
 	}
+	message := result.Response.Choices[0].Message
+	if string(message.Content) != `"Checking."` || len(message.ToolCalls) != 0 {
+		t.Fatalf("content = %s, tool calls = %#v, want the completed text and no calls", message.Content, message.ToolCalls)
+	}
 }
