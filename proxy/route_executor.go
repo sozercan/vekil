@@ -3681,6 +3681,9 @@ func forwardExplicitPreparedResponses(h *ProxyHandler, w http.ResponseWriter, r 
 	w.Header().Del("Content-Length")
 	setSSEHeaders(w)
 	w.WriteHeader(http.StatusOK)
+	if upstreamCancel != nil {
+		defer context.AfterFunc(r.Context(), upstreamCancel)()
+	}
 	if operation := routeOperationFromContext(upstreamCtx); operation != nil {
 		operation.setCommitment(downstreamCommitmentProtocolFrame)
 	}
