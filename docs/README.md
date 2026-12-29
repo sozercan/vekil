@@ -25,6 +25,7 @@ This folder is intentionally split into small, single-purpose files so humans an
 | [`adr/README.md`](adr/README.md) | architecture decision records and permanent design rationale | an ADR is added or superseded |
 | [`dashboard.md`](dashboard.md) | live browser dashboard, route/attempt and full-task metrics, AI insights, and `/stats.json` | dashboard metrics, endpoints, insight routing, or stats behavior change |
 | [`menubar.md`](menubar.md) | macOS/Linux tray app usage | tray behavior or packaging changes |
+| [`blood.md`](blood.md) | experimental Blood port: build, implemented surface, differences from Go, and unported features | the port gains or drops behavior, or its toolchain version changes |
 | [`development.md`](development.md) | build, test, route-safety, policy-routing, and Chat-over-Responses matrices, benchmark/evaluation baselines, and CI workflows | local dev, test gates, benchmark commands, evaluation gates, or CI change |
 
 ## Agent Notes

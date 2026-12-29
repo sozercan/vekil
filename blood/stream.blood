@@ -1,0 +1,291 @@
+namespace vekil
+
+@derive(Copy)
+priv struct ToolBlock { tool: u64, block: u64, open: bool }
+
+pub struct AnthropicStream {
+    model: str,
+    id: str,
+    next_block: u64 = 0,
+    text_block: Option<u64> = .None,
+    tools: Vec<ToolBlock> = [],
+    finish: str = "",
+    usage: Option<std.json.Value> = .None,
+}
+
+priv fn emit(mut out: std.bytes.Bytes, kind: str, move o: std.json.ObjectBuilder) {
+    out.push_str("event: $kind\ndata: ")
+    out.push_str(o.finish().encode())
+    out.push_str("\n\n")
+}
+
+priv fn event(kind: str) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("type", text(kind))
+    o
+}
+
+priv fn block_event(kind: str, index: u64) -> std.json.ObjectBuilder {
+    let o = event(kind)
+    o.push("index", std.json.Value.from_u64(index))
+    o
+}
+
+pub fn AnthropicStream.start(s: AnthropicStream, mut out: std.bytes.Bytes) {
+    let m = std.json.object()
+    m.push("id", text(s.id))
+    m.push("type", text("message"))
+    m.push("role", text("assistant"))
+    m.push("content", list([]))
+    m.push("model", text(s.model))
+    m.push("stop_reason", .Null)
+    m.push("stop_sequence", .Null)
+    m.push("usage", anthropic_usage(.None))
+    let o = event("message_start")
+    o.push("message", m.finish())
+    emit(mut out, "message_start", move o)
+}
+
+priv fn AnthropicStream.close_text(mut s: AnthropicStream, mut out: std.bytes.Bytes) {
+    if s.text_block is .Some(index) { emit(mut out, "content_block_stop", block_event("content_block_stop", index)) }
+    s.text_block = .None
+}
+
+priv fn AnthropicStream.close_tools(mut s: AnthropicStream, mut out: std.bytes.Bytes) {
+    for i in 0..s.tools.len() {
+        if s.tools[i].open {
+            emit(mut out, "content_block_stop", block_event("content_block_stop", s.tools[i].block))
+            s.tools[i].open = false
+        }
+    }
+}
+
+priv fn AnthropicStream.add_text(mut s: AnthropicStream, value: str, mut out: std.bytes.Bytes) {
+    s.close_tools(mut out)
+    let index: u64 = match s.text_block {
+        .Some(found) => found
+        .None => {
+            let fresh = s.next_block
+            s.next_block += 1
+            s.text_block = .Some(fresh)
+            let block = event("text")
+            block.push("text", text(""))
+            let o = block_event("content_block_start", fresh)
+            o.push("content_block", block.finish())
+            emit(mut out, "content_block_start", move o)
+            fresh
+        }
+    }
+    let delta = event("text_delta")
+    delta.push("text", text(value))
+    let o = block_event("content_block_delta", index)
+    o.push("delta", delta.finish())
+    emit(mut out, "content_block_delta", move o)
+}
+
+priv fn AnthropicStream.add_tool(mut s: AnthropicStream, call: std.json.Value, mut out: std.bytes.Bytes) {
+    let tool = u64_at(call, "index")
+    let id = str_at(call, "id")
+    let slot = s.tools.find_index({ t => t.tool == tool })
+    let name = ""
+    let arguments = ""
+    if call.get_view("function") is .Some(function) {
+        name = str_at(function, "name")
+        arguments = str_at(function, "arguments")
+    }
+    if !id.is_empty() {
+        s.close_text(mut out)
+        if slot is .None {
+            s.tools.push(ToolBlock { tool, block: s.next_block, open: false })
+            s.next_block += 1
+            slot = .Some(s.tools.len() - 1)
+        }
+        if slot is .Some(at) {
+            if !s.tools[at].open {
+                let block = event("tool_use")
+                block.push("id", text(id))
+                block.push("name", text(name))
+                block.push("input", std.json.object().finish())
+                let o = block_event("content_block_start", s.tools[at].block)
+                o.push("content_block", block.finish())
+                emit(mut out, "content_block_start", move o)
+                s.tools[at].open = true
+            }
+        }
+    }
+    if arguments.is_empty() { return }
+    if slot is .Some(at) {
+        if s.tools[at].open {
+            let delta = event("input_json_delta")
+            delta.push("partial_json", text(arguments))
+            let o = block_event("content_block_delta", s.tools[at].block)
+            o.push("delta", delta.finish())
+            emit(mut out, "content_block_delta", move o)
+        }
+    }
+}
+
+pub fn AnthropicStream.chunk(mut s: AnthropicStream, chunk: std.json.Value, mut out: std.bytes.Bytes) {
+    if chunk.get_view("usage") is .Some(usage) { if !usage.is_null() { s.usage = .Some(usage.to_owned()) } }
+    let .Some(choices) = chunk.get_view("choices") else { return }
+    for i in 0..choices.len() {
+        let .Some(choice) = choices.at_view(i) else { continue }
+        if choice.get_view("delta") is .Some(delta) {
+            for key in ["content", "refusal"] {
+                let piece = str_at(delta, key)
+                if !piece.is_empty() { s.add_text(piece, mut out) }
+            }
+            if delta.get_view("tool_calls") is .Some(calls) {
+                for j in 0..calls.len() { if calls.at_view(j) is .Some(call) { s.add_tool(call, mut out) } }
+            }
+        }
+        if !is_missing(choice, "finish_reason") { s.finish = str_at(choice, "finish_reason") }
+    }
+}
+
+pub fn AnthropicStream.finish_stream(mut s: AnthropicStream, mut out: std.bytes.Bytes) {
+    s.close_text(mut out)
+    s.close_tools(mut out)
+    let delta = std.json.object()
+    if !s.finish.is_empty() { delta.push("stop_reason", text(stop_reason(s.finish))) }
+    let o = event("message_delta")
+    o.push("delta", delta.finish())
+    if s.usage is .Some(usage) { o.push("usage", anthropic_usage(.Some(usage))) }
+    emit(mut out, "message_delta", move o)
+    emit(mut out, "message_stop", event("message_stop"))
+}
+
+pub fn stream_error(kind: str, message: str, mut out: std.bytes.Bytes) {
+    let o = event("error")
+    let inner = std.json.object()
+    inner.push("message", text(message))
+    inner.push("type", text(kind))
+    o.push("error", inner.finish())
+    emit(mut out, "error", move o)
+}
+
+priv struct ToolCall { index: u64, id: str = "", kind: str = "", name: str = "", arguments: str = "" }
+
+priv struct Choice {
+    index: u64,
+    role: str = "assistant",
+    texts: Vec<Option<str>> = [.None, .None, .None, .None],
+    calls: Vec<ToolCall> = [],
+    finish: Option<str> = .None,
+}
+
+priv const TEXT_KEYS: [str; 4] = ["reasoning_content", "reasoning_text", "content", "refusal"]
+
+pub struct Aggregate {
+    head: Option<std.json.Value> = .None,
+    fingerprint: str = "",
+    choices: Vec<Choice> = [],
+    usage: Option<std.json.Value> = .None,
+    copilot_usage: Option<std.json.Value> = .None,
+}
+
+priv fn Choice.add(mut c: Choice, delta: std.json.Value) {
+    let role = str_at(delta, "role")
+    if !role.is_empty() { c.role = role }
+    for i in 0..4u64 {
+        let .Some(raw) = delta.get_view(TEXT_KEYS[i]) else { continue }
+        let .Some(piece) = raw.as_str() else { continue }
+        let joined = std.mem.replace<Option<str>>(mut c.texts[i], .None) ?? ""
+        joined.push(piece)
+        c.texts[i] = .Some(move joined)
+    }
+    let .Some(calls) = delta.get_view("tool_calls") else { return }
+    for i in 0..calls.len() {
+        let .Some(call) = calls.at_view(i) else { continue }
+        let index = u64_at(call, "index")
+        let at: u64 = match c.calls.find_index({ t => t.index == index }) {
+            .Some(found) => found
+            .None => {
+                c.calls.push(ToolCall { index })
+                c.calls.len() - 1
+            }
+        }
+        let id = str_at(call, "id")
+        if !id.is_empty() { c.calls[at].id = id }
+        let kind = str_at(call, "type")
+        if !kind.is_empty() { c.calls[at].kind = kind }
+        if call.get_view("function") is .Some(function) {
+            let name = str_at(function, "name")
+            if !name.is_empty() { c.calls[at].name = name }
+            c.calls[at].arguments.push(str_at(function, "arguments"))
+        }
+    }
+}
+
+pub fn Aggregate.chunk(mut a: Aggregate, chunk: std.json.Value) {
+    let unset = match a.head {
+        .Some(head) => str_at(head, "id").is_empty()
+        .None => true
+    }
+    if unset { a.head = .Some(chunk.clone()) }
+    if a.fingerprint.is_empty() { a.fingerprint = str_at(chunk, "system_fingerprint") }
+    if chunk.get_view("usage") is .Some(usage) { if !usage.is_null() { a.usage = .Some(usage.to_owned()) } }
+    if chunk.get_view("copilot_usage") is .Some(usage) { if !usage.is_null() { a.copilot_usage = .Some(usage.to_owned()) } }
+    let .Some(choices) = chunk.get_view("choices") else { return }
+    for i in 0..choices.len() {
+        let .Some(choice) = choices.at_view(i) else { continue }
+        let index = u64_at(choice, "index")
+        let at: u64 = match a.choices.find_index({ c => c.index == index }) {
+            .Some(found) => found
+            .None => {
+                a.choices.push(Choice { index })
+                a.choices.len() - 1
+            }
+        }
+        if choice.get_view("delta") is .Some(delta) { a.choices[at].add(delta) }
+        if !is_missing(choice, "finish_reason") { a.choices[at].finish = .Some(str_at(choice, "finish_reason")) }
+    }
+}
+
+pub fn Aggregate.response(mut a: Aggregate) -> std.json.Value {
+    let o = std.json.object()
+    if a.head is .Some(head) {
+        o.push("id", text(str_at(head, "id")))
+        o.push("object", text("chat.completion"))
+        o.push("created", std.json.Value.from_u64(u64_at(head, "created")))
+        o.push("model", text(str_at(head, "model")))
+    }
+    a.choices.sort_by { x, y => x.index.cmp(y.index) }
+    let choices: Vec<std.json.Value> = []
+    for i in 0..a.choices.len() {
+        a.choices[i].calls.sort_by { x, y => x.index.cmp(y.index) }
+        let finish: str = a.choices[i].finish ?? ""
+        let interrupted = finish == "length" || finish == "content_filter"
+        let message = std.json.object()
+        message.push("role", text(a.choices[i].role))
+        for k in 0..4u64 {
+            if a.choices[i].texts[k] is .Some(value) { message.push(TEXT_KEYS[k], text(value)) }
+        }
+        if a.choices[i].calls.len() > 0 {
+            let calls: Vec<std.json.Value> = []
+            for call in a.choices[i].calls {
+                let function = std.json.object()
+                function.push("name", text(call.name))
+                let arguments = call.arguments.clone()
+                if !interrupted && !is_valid_json(arguments) { arguments = "{}" }
+                function.push("arguments", text(arguments))
+                let item = std.json.object()
+                item.push("id", text(call.id))
+                item.push("type", text(call.kind))
+                item.push("function", function.finish())
+                calls.push(item.finish())
+            }
+            message.push("tool_calls", list(move calls))
+        }
+        let choice = std.json.object()
+        choice.push("index", std.json.Value.from_u64(a.choices[i].index))
+        choice.push("message", message.finish())
+        if a.choices[i].finish is .Some(reason) { choice.push("finish_reason", text(reason)) }
+        choices.push(choice.finish())
+    }
+    o.push("choices", list(move choices))
+    if a.usage is .Some(usage) { o.push("usage", usage) }
+    if !a.fingerprint.is_empty() { o.push("system_fingerprint", text(a.fingerprint)) }
+    if a.copilot_usage is .Some(usage) { o.push("copilot_usage", usage) }
+    o.finish()
+}

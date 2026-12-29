@@ -1,0 +1,36 @@
+namespace vekil
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+pub fn normalize_model(model: str) -> str {
+    let name: str = model.clone()
+    let n = name.len()
+    if n > 9 && name.byte(n - 9) == '-' && is_digits(name[n - 8..n]) {
+        name = name[0..n - 9].clone()
+    }
+    let parts = name.split("-")
+    let count = parts.len()
+    if count < 3 || parts[0] != "claude" || !is_digits(parts[count - 1]) || !is_digits(parts[count - 2]) {
+        return name.clone()
+    }
+    for i in 1..count - 2 {
+        if parts[i].is_empty() { return name.clone() }
+    }
+    let cut = name.len() - parts[count - 1].len() - 1
+    "${name[0..cut]}.${parts[count - 1]}"
+}
+
+test "strips dates and maps version hyphens" {
+    assert normalize_model("claude-sonnet-4-5") == "claude-sonnet-4.5"
+    assert normalize_model("claude-sonnet-4-5-20250929") == "claude-sonnet-4.5"
+    assert normalize_model("claude-opus-4-20250514") == "claude-opus-4"
+    assert normalize_model("claude-3-5-sonnet") == "claude-3-5-sonnet"
+    assert normalize_model("gpt-5.4") == "gpt-5.4"
+}

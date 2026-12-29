@@ -1,0 +1,125 @@
+namespace vekil
+
+pub layer Hosted = {
+    std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live,
+    std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup
+}
+
+pub layer Runtime = { Hosted, http.tls.Live }
+
+pub struct AuthFailed { message: str }
+
+pub struct Config {
+    host: str = "127.0.0.1",
+    port: u16 = 1337,
+    token_dir: str = "",
+    upstream: str = "https://api.githubcopilot.com",
+    github: str = "https://api.github.com",
+    inbound_token: str = "",
+    env_token: str = "",
+    allow_insecure_upstream: bool = false,
+}
+
+pub struct TokenCache { source: str = "", token: str = "", expires_at: i64 = 0 }
+
+pub fn unix_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+pub fn stream_config(config: Config) -> http.StreamConfig {
+    http.StreamConfig { allow_http: config.allow_insecure_upstream, allow_private_ips: config.allow_insecure_upstream }
+}
+
+pub fn is_direct_bearer(token: str) -> bool {
+    for prefix in ["gho_", "ghu_", "github_pat_", "ghs_"] {
+        if token.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn read_trimmed(path: str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    raw.trim()
+}
+
+priv fn cached_copilot_token(dir: str, now: i64) -> Option<TokenCache> needs { std.sys.Fs } {
+    let parsed = try std.json.Value.parse(read_trimmed(std.path.join(dir, "api-key.json")))
+    let .Ok(value) = move parsed else { return .None }
+    let token = str_at(value, "token")
+    let expires: i64 = match value.get_view("expires_at") {
+        .Some(v) => v.as_i64() ?? 0
+        .None => 0
+    }
+    if token.is_empty() || now >= expires.saturating_sub(300) { return .None }
+    .Some(TokenCache { source: "api-key.json", token, expires_at: expires.saturating_sub(300) })
+}
+
+priv fn github_cli_token(dir: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(std.path.join(dir, "signed-out")) ?? true { return "" }
+    let parsed = try std.json.Value.parse(read_trimmed(std.path.join(dir, "auth-preferences.json")))
+    let .Ok(preferences) = move parsed else { return "" }
+    if !bool_at(preferences, "github_cli_auto_sign_in") { return "" }
+    let command = std.sys.command("env")
+    for arg in ["-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "GH_PROMPT_DISABLED=1", "gh", "auth", "token", "--hostname", "github.com"] {
+        std.sys.arg(mut command, arg)
+    }
+    command.timeout_ns = 5_000_000_000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(command)
+    match move result {
+        .Some(output) => output.stdout.trim()
+        .None => ""
+    }
+}
+
+priv fn exchange(config: Config, source: str) -> TokenCache needs { Runtime } fails { AuthFailed } {
+    let raw: Option<(u16, str)> = try {
+        let req = http.ClientRequest.get("${config.github}/copilot_internal/v2/token")
+            .with_header("Authorization", "token $source")?
+            .with_header("Accept", "application/json")?
+            .with_header("User-Agent", "GitHubCopilotChat/0.26.7")?
+        let s = http.HttpStream.open(req, stream_config(config))?
+        defer http.HttpStream.close(move s)
+        (s.status(), s.read_all_text()?)
+    }
+    let .Some(reply) = move raw else { fail AuthFailed { message: "requesting copilot token failed" } }
+    let (status, body) = move reply
+    let parsed = try std.json.Value.parse(body)
+    let .Ok(value) = move parsed else {
+        fail AuthFailed { message: "decoding copilot token response failed with status $status" }
+    }
+    let token = str_at(value, "token")
+    if token.is_empty() {
+        if status == 401 { fail AuthFailed { message: "invalid access token" } }
+        fail AuthFailed { message: "copilot token request failed with status $status" }
+    }
+    let expires: i64 = match value.get_view("expires_at") {
+        .Some(v) => v.as_i64() ?? 0
+        .None => 0
+    }
+    TokenCache { source: source.clone(), token, expires_at: expires.saturating_sub(300) }
+}
+
+priv fn credential(config: Config, source: str) -> TokenCache needs { Runtime } fails { AuthFailed } {
+    if is_direct_bearer(source) {
+        return TokenCache { source: source.clone(), token: source.clone(), expires_at: unix_now() + 900 }
+    }
+    exchange(config, source)?
+}
+
+pub fn acquire_token(config: Config, mut cache: TokenCache) -> str needs { Runtime } fails { AuthFailed } {
+    let now = unix_now()
+    let from_env = config.env_token.trim()
+    if !cache.token.is_empty() && now < cache.expires_at && (from_env.is_empty() || cache.source == from_env) {
+        return cache.token.clone()
+    }
+    let fresh: TokenCache = if !from_env.is_empty() {
+        credential(config, from_env)?
+    } else if cached_copilot_token(config.token_dir, now) is .Some(found) {
+        found.clone()
+    } else {
+        let stored = read_trimmed(std.path.join(config.token_dir, "access-token"))
+        let source = if stored.is_empty() { github_cli_token(config.token_dir) } else { stored }
+        if source.is_empty() { fail AuthFailed { message: "not authenticated" } }
+        credential(config, source)?
+    }
+    cache = move fresh
+    cache.token.clone()
+}

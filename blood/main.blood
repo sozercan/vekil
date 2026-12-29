@@ -1,0 +1,50 @@
+namespace vekil
+
+@derive(cli.Command)
+priv struct Flags {
+    @cli.Command(last_wins: true, value_name: "HOST", help: "Listen host") host: Option<str>,
+    @cli.Command(last_wins: true, value_name: "PORT", help: "Listen port") port: Option<u16>,
+    @cli.Command(last_wins: true, value_name: "DIR", help: "Token storage directory (default: ~/.config/vekil)") token_dir: Option<str>,
+}
+
+pub fn default_token_dir() -> str needs { std.sys.Env } {
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".config/vekil")
+}
+
+priv fn pick(flag_value: Option<str>, name: str, fallback: str) -> str needs { std.sys.Env } {
+    if flag_value is .Some(v) { return v.clone() }
+    let found = std.sys.Env.var(name) ?? ""
+    if found.is_empty() { fallback.clone() } else { found }
+}
+
+pub fn main() -> u8 {
+    provide { Hosted, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        try {
+            let flags = cli.parse<Flags>(std.os.args())?
+            let port: u16 = match flags.port {
+                .Some(p) => p
+                .None => {
+                    let wanted = std.num.parse_u64(pick(.None, "PORT", "1337"))?
+                    if wanted > 65_535 { fail std.Malformed { at: 0 } }
+                    wanted.to_u16()
+                }
+            }
+            let config = Config {
+                host: pick(flags.host, "HOST", "127.0.0.1"),
+                port,
+                token_dir: pick(flags.token_dir, "TOKEN_DIR", default_token_dir()),
+                env_token: pick(.None, "COPILOT_GITHUB_TOKEN", ""),
+                inbound_token: pick(.None, "INBOUND_AUTH_TOKEN", "").trim(),
+            }
+            let app = App.new(move config)
+            defer app.close()
+            serve(app)?
+            0
+        } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("error: $kind"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("error: invalid listen address or port"); 2 }
+            std.Overflow { .. } => { std.sys.Stdio.eprintln("error: invalid port"); 2 }
+            u => cli.report(u)
+        }
+    }
+}

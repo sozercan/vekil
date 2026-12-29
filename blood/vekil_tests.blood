@@ -1,0 +1,68 @@
+namespace vekil
+
+priv fn translated(request: str) -> str fails { Invalid, BadCache, std.json.Bad } {
+    chat_from_anthropic(std.json.Value.parse(request)?)?.body.encode()
+}
+
+priv fn replay(chunks: Vec<str>) -> str fails { std.json.Bad, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let s = AnthropicStream { model: "m", id: "msg_1" }
+    for chunk in chunks { s.chunk(std.json.Value.parse(chunk)?, mut out) }
+    s.finish_stream(mut out)
+    out.to_str()?
+}
+
+test "tool results precede the user text that follows them" {
+    let body = translated(r#"{"model":"claude-sonnet-4-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"go"},{"type":"tool_result","tool_use_id":"t1","content":"r"}]}]}"#)?
+    assert body.contains(r#""messages":[{"role":"tool","content":"r","tool_call_id":"t1"},{"role":"user","content":"go"}]"#)
+    assert body.contains(r#""model":"claude-sonnet-4.5""#)
+}
+
+test "a cache boundary splits a text message" {
+    let body = translated(r#"{"max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}},{"type":"text","text":"b"}]}]}"#)?
+    assert body.contains(r#"{"role":"user","content":"a","copilot_cache_control":{"type":"ephemeral"}},{"role":"user","content":"b"}"#)
+}
+
+test "a cache boundary cannot split tool calls" {
+    let result: str = translated(r#"{"max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}},{"type":"tool_use","id":"t","name":"n","input":{}}]}]}"#) catch {
+        BadCache { message } => message
+        Invalid { message } => message
+        std.json.Bad { .. } => "bad json"
+    }
+    assert result == "cache_control cannot split a message containing tool calls or results"
+}
+
+test "stream closes text before a tool block and reports usage" {
+    let out = replay([
+        r#"{"choices":[{"delta":{"content":"hi"}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"n","arguments":"{}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":4}}}"#,
+    ])?
+    let kinds: Vec<str> = []
+    for line in out.lines() { if line.starts_with("event: ") { kinds.push(line[7..].clone()) } }
+    assert std.text.join(kinds, " ") == "content_block_start content_block_delta content_block_stop content_block_start content_block_delta content_block_stop message_delta message_stop"
+    assert out.contains(r#""stop_reason":"tool_use""#)
+    assert out.contains(r#""usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":4}"#)
+}
+
+test "aggregate repairs invalid tool arguments only when generation completed" {
+    for finish in ["tool_calls", "length"] {
+        let all = Aggregate {}
+        all.chunk(std.json.Value.parse(r#"{"id":"x","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"n","arguments":"{\"a\":"}}]}}]}"#)?)
+        all.chunk(std.json.Value.parse("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"$finish\"}]}")?)
+        let body = all.response().encode()
+        assert body.contains(if finish == "length" { r#""arguments":"{\"a\":""# } else { r#""arguments":"{}""# })
+    }
+}
+
+test "inbound auth accepts either header and exempts probes" {
+    assert authorized("/v1/models", "", "", "")
+    assert authorized("/healthz", "", "", "secret")
+    assert !authorized("/v1/models", "", "", "secret")
+    assert !authorized("/v1/models", "wrong", "", "secret")
+    assert authorized("/v1/models", "secret", "", "secret")
+    assert authorized("/v1/models", "", "bearer secret", "secret")
+    assert !authorized("/v1/models", "", "Bearer ", "secret")
+    assert !authorized("/v1/models", "", "Beareré", "secret")
+}

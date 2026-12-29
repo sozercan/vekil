@@ -1,0 +1,636 @@
+namespace vekil
+
+pub struct Invalid { message: str }
+
+pub struct BadCache { message: str }
+
+priv struct Placed {
+    value: std.json.Value,
+    first: u64,
+    last: u64,
+    cache: Option<std.json.Value> = .None,
+}
+
+priv struct Boundary { after: u64, value: std.json.Value }
+
+priv struct Turn {
+    texts: str = "",
+    parts: Vec<std.json.Value> = [],
+    calls: Vec<std.json.Value> = [],
+    results: Vec<Placed> = [],
+    images: Vec<Placed> = [],
+    first: u64 = 0,
+    last: u64 = 0,
+}
+
+priv fn text_part(value: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", text("text"))
+    o.push("text", text(value))
+    o.finish()
+}
+
+priv fn Turn.add_text(mut t: Turn, value: str) {
+    if t.parts.len() == 0 { t.texts.push(value) } else { t.parts.push(text_part(value)) }
+}
+
+priv fn image_part(block: std.json.Value) -> std.json.Value fails { Invalid } {
+    let .Some(source) = block.get_view("source") else { fail Invalid { message: "image content block is missing source" } }
+    let kind = str_at(source, "type")
+    let url: str = match kind {
+        "base64" => {
+            let media = str_at(source, "media_type")
+            let data = str_at(source, "data")
+            if media.is_empty() || data.is_empty() {
+                fail Invalid { message: "base64 image source requires media_type and data" }
+            }
+            if !std.text.ascii_lower_str(media).starts_with("image/") {
+                fail Invalid { message: "unsupported image media_type \"$media\"" }
+            }
+            "data:$media;base64,$data"
+        }
+        "url" => {
+            let found = str_at(source, "url")
+            if found.is_empty() { fail Invalid { message: "url image source requires url" } }
+            found
+        }
+        _ => fail Invalid { message: "unsupported image source type \"$kind\"" }
+    }
+    let inner = std.json.object()
+    inner.push("url", text(url))
+    let o = std.json.object()
+    o.push("type", text("image_url"))
+    o.push("image_url", inner.finish())
+    o.finish()
+}
+
+priv fn tool_result_text(block: std.json.Value, index: u64, mut images: Vec<std.json.Value>) -> str fails { Invalid } {
+    let .Some(content) = block.get_view("content") else { return "" }
+    if content.is_null() { return "" }
+    if content.as_str() is .Some(plain) { return plain }
+    let out = ""
+    let image: u64 = 0
+    let after_reference = false
+    for i in 0..content.len() {
+        let .Some(item) = content.at_view(i) else {
+            fail Invalid { message: "extracting tool_result content: tool_result content is neither string nor []ContentBlock" }
+        }
+        let kind = str_at(item, "type")
+        match kind {
+            "text" => {
+                let piece = str_at(item, "text")
+                if piece.is_empty() { continue }
+                if after_reference && !piece.starts_with("\n") { out.push("\n") }
+                out.push(piece)
+                after_reference = false
+            }
+            "image" => {
+                if after_reference { out.push("\n") }
+                after_reference = false
+                image += 1
+                let label = "Tool result $index image $image"
+                let part = image_part(item)?
+                out.push("[$label]")
+                images.push(text_part("$label (tool results numbered in conversation order; attachment from tool output):"))
+                images.push(move part)
+            }
+            "tool_reference" => {
+                let name = str_at(item, "tool_name")
+                if name.trim().is_empty() { continue }
+                if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+                out.push("Tool loaded: $name")
+                after_reference = true
+            }
+            _ => fail Invalid { message: "extracting tool_result content: unsupported tool_result content block type \"$kind\" on Chat translation" }
+        }
+    }
+    out
+}
+
+priv fn is_primary(kind: str) -> bool { kind == "text" || kind == "image" || kind == "tool_use" }
+
+priv fn Turn.add_block(mut t: Turn, block: std.json.Value, role: str, position: u64, mut result_index: u64) fails { Invalid } {
+    let kind = str_at(block, "type")
+    if is_primary(kind) {
+        if t.first == 0 { t.first = position }
+        t.last = position
+    }
+    match kind {
+        "text" => t.add_text(str_at(block, "text"))
+        "image" => {
+            let part = image_part(block)?
+            if !t.texts.is_empty() {
+                t.parts.push(text_part(t.texts))
+                t.texts = ""
+            }
+            t.parts.push(move part)
+        }
+        "tool_use" => {
+            let args: str = match block.get_view("input") {
+                .Some(input) => input.encode()
+                .None => "{}"
+            }
+            let call = std.json.object()
+            call.push("name", text(str_at(block, "name")))
+            call.push("arguments", text(args))
+            let o = std.json.object()
+            o.push("id", text(str_at(block, "id")))
+            o.push("type", text("function"))
+            o.push("function", call.finish())
+            t.calls.push(o.finish())
+        }
+        "tool_result" => {
+            result_index += 1
+            let found: Vec<std.json.Value> = []
+            let content = tool_result_text(block, result_index, mut found)?
+            if found.len() > 0 && role != "user" {
+                fail Invalid { message: "extracting tool_result content: image-bearing tool_result requires a user message" }
+            }
+            let o = std.json.object()
+            o.push("role", text("tool"))
+            o.push("content", text(content))
+            o.push("tool_call_id", text(str_at(block, "tool_use_id")))
+            t.results.push(Placed { value: o.finish(), first: position, last: position })
+            if found.len() > 0 {
+                let user = std.json.object()
+                user.push("role", text("user"))
+                user.push("content", list(move found))
+                t.images.push(Placed { value: user.finish(), first: position, last: position })
+            }
+        }
+        "thinking" | "redacted_thinking" => {}
+        _ => fail Invalid { message: "unsupported content block type \"$kind\"" }
+    }
+}
+
+priv fn append_all(mut out: Vec<Placed>, move items: Vec<Placed>) {
+    for item in move items { out.push(move item) }
+}
+
+priv fn Turn.place(mut t: Turn, role: str, mut out: Vec<Placed>, mut pending: Vec<Placed>) -> u64 {
+    let calls_first = t.calls.len() > 0
+    let count = t.results.len()
+    let primary: Option<Placed> = if t.texts.is_empty() && t.parts.len() == 0 && !calls_first {
+        .None
+    } else {
+        let o = std.json.object()
+        o.push("role", text(role))
+        if t.parts.len() > 0 {
+            o.push("content", list(std.mem.take(mut t.parts)))
+        } else if !t.texts.is_empty() {
+            o.push("content", text(t.texts))
+        }
+        if calls_first { o.push("tool_calls", list(std.mem.take(mut t.calls))) }
+        .Some(Placed { value: o.finish(), first: t.first, last: t.last })
+    }
+    if primary is .Some(_) { count += 1 }
+    if calls_first {
+        append_all(mut out, std.mem.take(mut pending))
+        if move primary is .Some(p) { out.push(move p) }
+        append_all(mut out, std.mem.take(mut t.results))
+        append_all(mut pending, std.mem.take(mut t.images))
+    } else {
+        append_all(mut out, std.mem.take(mut t.results))
+        append_all(mut pending, std.mem.take(mut t.images))
+        if move primary is .Some(p) {
+            append_all(mut out, std.mem.take(mut pending))
+            out.push(move p)
+        }
+    }
+    count
+}
+
+priv fn cache_of(block: std.json.Value) -> Option<std.json.Value> {
+    match block.get_view("cache_control") {
+        .Some(found) => if found.is_null() { .None } else { .Some(found.to_owned()) }
+        .None => .None
+    }
+}
+
+priv fn check_cache(cache: std.json.Value) fails { BadCache } {
+    if str_at(cache, "type") != "ephemeral" {
+        fail BadCache { message: "cache_control must use type ephemeral on native Chat" }
+    }
+    if cache is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys.get(i) != "type" && keys.get(i) != "ttl" {
+                fail BadCache { message: "unsupported cache_control field on native Chat" }
+            }
+        }
+    }
+    let ttl = str_at(cache, "ttl")
+    if cache.get_view("ttl") is .Some(_) && ttl != "5m" && ttl != "1h" {
+        fail BadCache { message: "cache_control.ttl must be 5m or 1h on native Chat" }
+    }
+}
+
+priv fn result_cache(block: std.json.Value) -> Option<std.json.Value> fails { BadCache } {
+    let own = cache_of(block)
+    let .Some(content) = block.get_view("content") else { return own }
+    if !content.is_array() { return own }
+    for i in 0..content.len() {
+        let .Some(part) = content.at_view(i) else { continue }
+        let .Some(nested) = cache_of(part) else { continue }
+        let conflict = match own {
+            .Some(outer) => outer != nested
+            .None => false
+        }
+        if i + 1 != content.len() || conflict {
+            fail BadCache { message: "cache_control cannot split a tool result on native Chat" }
+        }
+        own = .Some(nested)
+    }
+    own
+}
+
+priv struct BlockShape {
+    can_split: bool = true,
+    has_calls: bool = false,
+    first_primary: Option<u64> = .None,
+    last_primary: Option<u64> = .None,
+    first_result: Option<u64> = .None,
+    last_result: Option<u64> = .None,
+}
+
+priv fn block_shape(content: std.json.Value) -> BlockShape {
+    let s = BlockShape {}
+    for i in 0..content.len() {
+        let .Some(block) = content.at_view(i) else { continue }
+        let kind = str_at(block, "type")
+        if kind != "text" && kind != "image" { s.can_split = false }
+        if kind == "tool_use" { s.has_calls = true }
+        if is_primary(kind) {
+            if s.first_primary is .None { s.first_primary = .Some(i) }
+            s.last_primary = .Some(i)
+        }
+        if kind == "tool_result" {
+            if s.first_result is .None { s.first_result = .Some(i) }
+            s.last_result = .Some(i)
+        }
+    }
+    s
+}
+
+priv fn check_placement(s: BlockShape, at: u64, is_result: bool) fails { BadCache } {
+    if s.can_split { return }
+    if !is_result && s.last_primary != .Some(at) {
+        fail BadCache { message: "cache_control cannot split a message containing tool calls or results" }
+    }
+    let reordered = if is_result {
+        if s.has_calls { (s.last_primary ?? 0) > at } else { s.first_primary is .Some(p) && p < at }
+    } else {
+        if s.has_calls { s.first_result is .Some(r) && r < at } else { (s.last_result ?? 0) > at }
+    }
+    if reordered { fail BadCache { message: "cache_control cannot cross reordered tool-call or result content" } }
+}
+
+priv fn apply_boundaries(mut out: Vec<Placed>, boundaries: Vec<Boundary>) fails { BadCache } {
+    let end: u64 = 0
+    let highest: u64 = 0
+    for boundary in boundaries {
+        while end < out.len() && std.num.max(highest, out[end].last) <= boundary.after {
+            highest = std.num.max(highest, out[end].last)
+            end += 1
+        }
+        for i in end..out.len() {
+            if out[i].first <= boundary.after {
+                fail BadCache { message: "cache_control cannot cross reordered tool-call or result content" }
+            }
+        }
+        if end == 0 { fail BadCache { message: "cache_control requires non-empty message content" } }
+        if out[end - 1].cache is .Some(current) {
+            if current != boundary.value { fail BadCache { message: "cache_control has conflicting source boundaries" } }
+        }
+        out[end - 1].cache = .Some(boundary.value.clone())
+    }
+}
+
+priv fn project_messages(messages: std.json.Value, mut finished: Vec<std.json.Value>) fails { Invalid, BadCache } {
+    let out: Vec<Placed> = []
+    let pending: Vec<Placed> = []
+    let boundaries: Vec<Boundary> = []
+    let result_index: u64 = 0
+    let position: u64 = 0
+    for i in 0..messages.len() {
+        let .Some(message) = messages.at_view(i) else { continue }
+        let role = str_at(message, "role")
+        let .Some(content) = message.get_view("content") else {
+            fail Invalid { message: "content is neither string nor []ContentBlock" }
+        }
+        if content.as_str() is .Some(plain) {
+            position += 1
+            append_all(mut out, std.mem.take(mut pending))
+            let o = std.json.object()
+            o.push("role", text(role))
+            o.push("content", text(plain))
+            out.push(Placed { value: o.finish(), first: position, last: position })
+            continue
+        }
+        if !content.is_array() { fail Invalid { message: "content is neither string nor []ContentBlock" } }
+        let shape = block_shape(content)
+        let turn = Turn {}
+        for j in 0..content.len() {
+            position += 1
+            let .Some(block) = content.at_view(j) else { continue }
+            turn.add_block(block, role, position, mut result_index)?
+            let is_result = str_at(block, "type") == "tool_result"
+            let cache = if is_result { result_cache(block)? } else { cache_of(block) }
+            if cache is .Some(value) {
+                check_cache(value)?
+                check_placement(shape, j, is_result)?
+                boundaries.push(Boundary { after: position, value: value.clone() })
+                if shape.can_split {
+                    if turn.place(role, mut out, mut pending) != 1 {
+                        fail BadCache { message: "cache_control requires non-empty message content" }
+                    }
+                    turn = Turn {}
+                }
+            }
+        }
+        let _ = turn.place(role, mut out, mut pending)
+    }
+    append_all(mut out, move pending)
+    apply_boundaries(mut out, boundaries)?
+    for item in out {
+        finished.push(match item.cache {
+            .Some(cache) => with_member(item.value, "copilot_cache_control", cache)
+            .None => item.value.clone()
+        })
+    }
+}
+
+priv fn ends_line(s: str) -> bool { s.ends_with("\n") || s.ends_with("\r") }
+
+priv fn starts_line(s: str) -> bool { s.starts_with("\n") || s.starts_with("\r") }
+
+priv fn system_message(content: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("role", text("system"))
+    o.push("content", text(content))
+    o.finish()
+}
+
+priv fn add_system(system: std.json.Value, mut out: Vec<std.json.Value>) fails { Invalid, BadCache } {
+    if system.as_str() is .Some(plain) {
+        if !plain.is_empty() { out.push(system_message(plain)) }
+        return
+    }
+    if !system.is_array() { fail Invalid { message: "parsing system message: system is neither string nor []ContentBlock" } }
+    let joined = ""
+    let previous = ""
+    for i in 0..system.len() {
+        let .Some(block) = system.at_view(i) else { continue }
+        let kind = str_at(block, "type")
+        if kind != "text" { fail Invalid { message: "parsing system message: unsupported system content block type \"$kind\"" } }
+        let piece = str_at(block, "text")
+        if !piece.is_empty() {
+            if !previous.is_empty() && !ends_line(previous) && !starts_line(piece) { piece = "\n$piece" }
+            joined.push(piece)
+            previous = move piece
+        }
+        if cache_of(block) is .Some(cache) {
+            check_cache(cache)?
+            if joined.is_empty() { fail BadCache { message: "cache_control requires non-empty system content" } }
+            out.push(with_member(system_message(joined), "copilot_cache_control", cache))
+            joined = ""
+        }
+    }
+    if !joined.is_empty() { out.push(system_message(joined)) }
+}
+
+priv fn tool_choice(choice: std.json.Value) -> std.json.Value {
+    let kind = str_at(choice, "type")
+    match kind {
+        "any" => text("required")
+        "tool" => {
+            let inner = std.json.object()
+            inner.push("name", text(str_at(choice, "name")))
+            let o = std.json.object()
+            o.push("type", text("function"))
+            o.push("function", inner.finish())
+            o.finish()
+        }
+        _ => text(kind)
+    }
+}
+
+priv fn response_format(format: std.json.Value) -> std.json.Value fails { Invalid } {
+    if !format.is_object() { fail Invalid { message: "output_config.format must be an object" } }
+    let kind = str_at(format, "type")
+    if kind.trim() != "json_schema" { fail Invalid { message: "output_config.format.type \"$kind\" is not supported" } }
+    let .Some(schema) = format.get_view("schema") else {
+        fail Invalid { message: "output_config.format.schema must be a JSON object" }
+    }
+    if !schema.is_object() { fail Invalid { message: "output_config.format.schema must be a JSON object" } }
+    let inner = std.json.object()
+    inner.push("name", text("response"))
+    inner.push("schema", schema)
+    let o = std.json.object()
+    o.push("type", text("json_schema"))
+    o.push("json_schema", inner.finish())
+    o.finish()
+}
+
+pub fn check_token_limits(req: std.json.Value, interleaved_beta: bool) fails { Invalid } {
+    if is_missing(req, "max_tokens") { fail Invalid { message: "max_tokens is required" } }
+    let limit: i64 = match req.get_view("max_tokens") {
+        .Some(v) => v.as_i64() ?? 0
+        .None => 0
+    }
+    if limit < 0 { fail Invalid { message: "max_tokens must be greater than or equal to 0" } }
+    let thinking = match req.get_view("thinking") {
+        .Some(t) => str_at(t, "type") == "enabled"
+        .None => false
+    }
+    let choice = match req.get_view("tool_choice") {
+        .Some(c) => std.text.ascii_lower_str(str_at(c, "type").trim())
+        .None => ""
+    }
+    if limit == 0 {
+        if bool_at(req, "stream") { fail Invalid { message: "max_tokens must be greater than 0 when stream is true" } }
+        if thinking { fail Invalid { message: "max_tokens must be greater than 0 when thinking is enabled" } }
+        if choice == "any" || choice == "tool" {
+            fail Invalid { message: "max_tokens must be greater than 0 when tool_choice forces tool use" }
+        }
+    }
+    if !thinking { return }
+    if choice == "any" || choice == "tool" { fail Invalid { message: "thinking is not compatible with forced tool_choice" } }
+    let .Some(config) = req.get_view("thinking") else { return }
+    if is_missing(config, "budget_tokens") {
+        fail Invalid { message: "thinking.budget_tokens is required when thinking.type is enabled" }
+    }
+    let budget: i64 = match config.get_view("budget_tokens") {
+        .Some(v) => v.as_i64() ?? 0
+        .None => 0
+    }
+    if budget < 1024 { fail Invalid { message: "thinking.budget_tokens must be greater than or equal to 1024" } }
+    let interleaved = interleaved_beta && has_items(req, "tools") && (choice.is_empty() || choice == "auto")
+    if budget >= limit && !interleaved {
+        fail Invalid { message: "thinking.budget_tokens must be less than max_tokens unless interleaved thinking with tools is enabled" }
+    }
+}
+
+pub struct ChatRequest {
+    body: std.json.Value,
+    client_stream: bool,
+    upstream_stream: bool,
+    injected_usage: bool,
+}
+
+pub fn chat_from_anthropic(req: std.json.Value) -> ChatRequest fails { Invalid, BadCache } {
+    let client_stream = bool_at(req, "stream")
+    let has_tools = has_items(req, "tools")
+    let messages: Vec<std.json.Value> = []
+    if req.get_view("system") is .Some(system) {
+        if !system.is_null() { add_system(system, mut messages)? }
+    }
+    if req.get_view("messages") is .Some(found) {
+        project_messages(found, mut messages) catch {
+            Invalid { message } => fail Invalid { message: "translating message: $message" }
+            _ => ?
+        }
+    }
+    let out = std.json.object()
+    out.push("model", text(normalize_model(str_at(req, "model"))))
+    out.push("messages", list(move messages))
+    if has_tools {
+        let tools: Vec<std.json.Value> = []
+        if req.get_view("tools") is .Some(found) {
+            for i in 0..found.len() {
+                let .Some(tool) = found.at_view(i) else { continue }
+                let f = std.json.object()
+                f.push("name", text(str_at(tool, "name")))
+                let description = str_at(tool, "description")
+                if !description.is_empty() { f.push("description", text(description)) }
+                if tool.get_view("input_schema") is .Some(schema) { f.push("parameters", schema) }
+                let o = std.json.object()
+                o.push("type", text("function"))
+                o.push("function", f.finish())
+                if cache_of(tool) is .Some(cache) {
+                    check_cache(cache)?
+                    o.push("copilot_cache_control", cache)
+                }
+                tools.push(o.finish())
+            }
+        }
+        out.push("tools", list(move tools))
+    }
+    let choice_kind = ""
+    let parallel = true
+    if req.get_view("tool_choice") is .Some(choice) {
+        if !choice.is_null() {
+            choice_kind = str_at(choice, "type")
+            parallel = !bool_at(choice, "disable_parallel_tool_use")
+            out.push("tool_choice", tool_choice(choice))
+        }
+    }
+    if has_tools && !std.text.eq_ignore_ascii_case(choice_kind.trim(), "none") {
+        out.push("parallel_tool_calls", flag(parallel))
+    }
+    for key in ["temperature", "top_p"] {
+        if req.get_view(key) is .Some(v) { if !v.is_null() { out.push(key, v) } }
+    }
+    if req.get_view("output_config") is .Some(config) {
+        let effort = str_at(config, "effort").trim()
+        if !effort.is_empty() { out.push("reasoning_effort", text(effort)) }
+        if config.get_view("format") is .Some(format) {
+            if !format.is_null() { out.push("response_format", response_format(format)?) }
+        }
+    }
+    if req.get_view("max_tokens") is .Some(limit) {
+        if !limit.is_null() {
+            let thinking = match req.get_view("thinking") {
+                .Some(t) => str_at(t, "type") == "enabled"
+                .None => false
+            }
+            out.push(if thinking { "max_completion_tokens" } else { "max_tokens" }, limit)
+        }
+    }
+    if has_items(req, "stop_sequences") {
+        if req.get_view("stop_sequences") is .Some(stop) { out.push("stop", stop) }
+    }
+    let prewarm = match req.get_view("max_tokens") {
+        .Some(limit) => limit.as_i64() == .Some(0)
+        .None => false
+    }
+    if !prewarm {
+        out.push("stream", flag(true))
+        let options = std.json.object()
+        options.push("include_usage", flag(true))
+        out.push("stream_options", options.finish())
+    }
+    ChatRequest { body: out.finish(), client_stream, upstream_stream: !prewarm, injected_usage: !prewarm }
+}
+
+pub fn stop_reason(finish: str) -> str {
+    match finish {
+        "length" => "max_tokens"
+        "tool_calls" | "function_call" => "tool_use"
+        _ => "end_turn"
+    }
+}
+
+pub fn anthropic_usage(usage: Option<view std.json.Value>) -> std.json.Value {
+    let prompt: u64 = 0
+    let completion: u64 = 0
+    let cached: u64 = 0
+    if usage is .Some(u) {
+        prompt = u64_at(u, "prompt_tokens")
+        completion = u64_at(u, "completion_tokens")
+        if u.get_view("prompt_tokens_details") is .Some(details) { cached = u64_at(details, "cached_tokens") }
+    }
+    let o = std.json.object()
+    o.push("input_tokens", std.json.Value.from_u64(if prompt > cached { prompt - cached } else { 0 }))
+    o.push("output_tokens", std.json.Value.from_u64(completion))
+    if cached > 0 { o.push("cache_read_input_tokens", std.json.Value.from_u64(cached)) }
+    o.finish()
+}
+
+pub fn anthropic_from_chat(resp: std.json.Value, model: str) -> std.json.Value {
+    let content: Vec<std.json.Value> = []
+    let reason = "end_turn"
+    if resp.get_view("choices") is .Some(choices) {
+        if choices.at_view(0) is .Some(choice) {
+            let finish = str_at(choice, "finish_reason")
+            reason = stop_reason(finish)
+            if choice.get_view("message") is .Some(message) {
+                for key in ["content", "refusal"] {
+                    let piece = str_at(message, key)
+                    if !piece.trim().is_empty() { content.push(text_part(piece)) }
+                }
+                if message.get_view("tool_calls") is .Some(calls) {
+                    for i in 0..calls.len() {
+                        let .Some(call) = calls.at_view(i) else { continue }
+                        let .Some(function) = call.get_view("function") else { continue }
+                        let parsed = try std.json.Value.parse(str_at(function, "arguments"))
+                        let input: std.json.Value = match move parsed {
+                            .Ok(v) => v
+                            .Err(_) => {
+                                if finish == "length" || finish == "content_filter" { continue }
+                                std.json.object().finish()
+                            }
+                        }
+                        let o = std.json.object()
+                        o.push("type", text("tool_use"))
+                        o.push("id", text(str_at(call, "id")))
+                        o.push("name", text(str_at(function, "name")))
+                        o.push("input", input)
+                        content.push(o.finish())
+                    }
+                }
+            }
+        }
+    }
+    let id = str_at(resp, "id")
+    if id.is_empty() { id = "msg_${u64_at(resp, "created")}" }
+    let o = std.json.object()
+    o.push("id", text(id))
+    o.push("type", text("message"))
+    o.push("role", text("assistant"))
+    o.push("content", list(move content))
+    o.push("model", text(model))
+    o.push("stop_reason", text(reason))
+    o.push("stop_sequence", .Null)
+    o.push("usage", anthropic_usage(resp.get_view("usage")))
+    o.finish()
+}

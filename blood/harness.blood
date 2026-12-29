@@ -1,0 +1,26 @@
+namespace vekil.harness
+
+pub fn main() -> u8 {
+    provide { vekil.Hosted, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        try {
+            let port = std.num.parse_u64(std.sys.Env.var("PORT") ?? "")?
+            let upstream = std.sys.Env.var("HARNESS_UPSTREAM") ?? ""
+            let config = vekil.Config {
+                port: port.to_u16(),
+                token_dir: std.sys.Env.var("TOKEN_DIR") ?? "",
+                upstream: upstream.clone(),
+                github: upstream,
+                env_token: std.sys.Env.var("COPILOT_GITHUB_TOKEN") ?? "",
+                inbound_token: std.sys.Env.var("INBOUND_AUTH_TOKEN") ?? "",
+                allow_insecure_upstream: true,
+            }
+            let app = vekil.App.new(move config)
+            defer app.close()
+            vekil.serve(app)?
+            0
+        } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("error: $kind"); 1 }
+            std.Malformed { .. } | std.Overflow { .. } => 2
+        }
+    }
+}

@@ -1,0 +1,623 @@
+namespace vekil
+
+priv const MAX_BODY: u64 = 10_485_760
+priv const SECOND: u64 = 1_000_000_000
+priv const READ_WAIT: u64 = 30 * SECOND
+priv const IDLE_WAIT: u64 = 120 * SECOND
+priv const WRITE_WAIT: u64 = 60 * SECOND
+priv const ATTEMPTS: u64 = 3
+
+pub struct App {
+    config: Config,
+    tokens: std.sync.Mutex<TokenCache>,
+}
+
+pub fn App.new(move config: Config) -> App {
+    App { config, tokens: std.sync.Mutex.new(TokenCache {}) }
+}
+
+pub fn App.close(move app: App) {
+    let App { tokens, .. } = move app
+    let _ = std.sync.Mutex.into_inner(move tokens)
+}
+
+priv struct Header { name: str, value: str }
+
+priv struct Reply {
+    status: u16 = 200,
+    body: str = "",
+    kind: str = "application/json",
+    headers: Vec<Header> = [],
+}
+
+priv struct Call {
+    method: http.Method,
+    path: str,
+    query: str,
+    body: str,
+    metadata: Vec<Header>,
+    interleaved_beta: bool,
+}
+
+priv struct Upstream { status: u16, headers: Vec<Header>, body: str }
+
+priv fn deadline(wait: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + wait }
+
+priv fn openai_error(status: u16, message: str, kind: str) -> Reply {
+    let inner = std.json.object()
+    inner.push("message", text(message))
+    inner.push("type", text(kind))
+    inner.push("param", .Null)
+    inner.push("code", .Null)
+    let o = std.json.object()
+    o.push("error", inner.finish())
+    Reply { status, body: o.finish().encode() }
+}
+
+pub fn anthropic_error_kind(status: u16) -> str {
+    match status {
+        400 => "invalid_request_error"
+        401 => "authentication_error"
+        403 => "permission_error"
+        404 => "not_found_error"
+        413 => "request_too_large"
+        429 => "rate_limit_error"
+        503 | 529 => "overloaded_error"
+        _ => "api_error"
+    }
+}
+
+priv fn anthropic_error(status: u16, message: str) -> Reply {
+    let inner = std.json.object()
+    inner.push("type", text(anthropic_error_kind(status)))
+    inner.push("message", text(message))
+    let o = std.json.object()
+    o.push("type", text("error"))
+    o.push("error", inner.finish())
+    Reply { status, body: o.finish().encode() }
+}
+
+priv fn api_error(anthropic: bool, status: u16, message: str, kind: str) -> Reply {
+    if anthropic { anthropic_error(status, message) } else { openai_error(status, message, kind) }
+}
+
+priv fn head_text(status: u16, kind: str, headers: Vec<Header>) -> str {
+    let head = "HTTP/1.1 $status ${http.reason(status)}\r\nContent-Type: $kind\r\nX-Content-Type-Options: nosniff\r\n"
+    for h in headers { head.push("${h.name}: ${h.value}\r\n") }
+    head
+}
+
+priv fn send_reply(mut sock: http.Socket, reply: Reply, close: bool, head_only: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
+{
+    let head = head_text(reply.status, reply.kind, reply.headers)
+    if close { head.push("Connection: close\r\n") }
+    head.push("Content-Length: ${reply.body.len()}\r\n\r\n")
+    if !head_only { head.push(reply.body) }
+    sock.write_all(head, deadline(WRITE_WAIT))?
+}
+
+priv fn send_chunk(mut sock: http.Socket, data: [u8])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
+{
+    if data.len() == 0 { return }
+    let frame = std.bytes.Bytes.with_capacity(data.len() + 24)
+    frame.push_str("${std.text.fmt_hex_u64(data.len(), 1)}\r\n")
+    frame.push_bytes(data)
+    frame.push_str("\r\n")
+    sock.write_all(frame.view_of(), deadline(WRITE_WAIT))?
+}
+
+priv fn send_stream_head(mut sock: http.Socket, headers: Vec<Header>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
+{
+    let head = head_text(200, "text/event-stream", headers)
+    head.push("Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n")
+    sock.write_all(head, deadline(WRITE_WAIT))?
+}
+
+priv fn build_request(app: App, token: str, id: str, method: http.Method, path: str, body: str, metadata: Vec<Header>)
+    -> http.ClientRequest fails { http.InvalidHeader }
+{
+    let req = http.ClientRequest.new(method, "${app.config.upstream}$path")
+        .with_header("Authorization", "Bearer $token")?
+        .with_header("editor-version", "vscode/1.95.0")?
+        .with_header("editor-plugin-version", "copilot-chat/0.26.7")?
+        .with_header("user-agent", "GitHubCopilotChat/0.26.7")?
+        .with_header("copilot-integration-id", "copilot-developer-cli")?
+        .with_header("x-github-api-version", "2026-08-20")?
+        .with_header("x-request-id", id)?
+    if path == "/chat/completions" { req = req.with_header("openai-intent", "conversation-panel")? }
+    for h in metadata { req = req.with_header(h.name, h.value)? }
+    if method is .Post { req = req.with_json_body(body) }
+    req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 })
+}
+
+priv fn fresh_id() -> str needs { std.sys.Random } {
+    let id = std.Uuid.v4() ?? std.Uuid.nil()
+    id.text()
+}
+
+priv fn upstream_request(app: App, method: http.Method, path: str, body: str, metadata: Vec<Header>)
+    -> http.ClientRequest needs { Runtime } fails { AuthFailed }
+{
+    let token = app.tokens.with { mut cache => acquire_token(app.config, mut cache)? }
+    let built = try build_request(app, token, fresh_id(), method, path, body, metadata)
+    let .Ok(req) = move built else { fail AuthFailed { message: "upstream request failed" } }
+    req
+}
+
+priv fn is_diagnostic(name: str) -> bool {
+    for exact in ["retry-after", "retry-after-ms", "x-ms-retry-after-ms", "x-request-id", "x-github-request-id", "x-copilot-service-request-id"] {
+        if name == exact { return true }
+    }
+    for prefix in ["x-ratelimit-", "ratelimit-", "x-quota-snapshot-", "x-usage-ratelimit-"] {
+        if name.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn diagnostics(headers: http.ClientHeaders) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers.entries() {
+        let name = std.text.ascii_lower_str(h.name)
+        if !is_diagnostic(name) { continue }
+        if headers.get(name) is .Some(value) { out.push(Header { name, value }) }
+    }
+    out
+}
+
+priv fn relay_anthropic(mut s: http.HttpStream, mut sock: http.Socket, model: str, id: str)
+    needs { Runtime } fails { std.sys.IoError, tls.Error }
+{
+    send_stream_head(mut sock, [])?
+    let out = std.bytes.Bytes.new()
+    let state = AnthropicStream { model: model.clone(), id: id.clone() }
+    state.start(mut out)
+    send_chunk(mut sock, out.view_of())?
+    let parser = http.SseParser.new()
+    loop {
+        out.clear()
+        let step = try s.next_sse(mut parser)
+        match move step {
+            .Err(_) => {
+                stream_error("api_error", "upstream stream read failed", mut out)
+                send_chunk(mut sock, out.view_of())?
+                break
+            }
+            .Ok(.None) => {
+                stream_error("api_error", "upstream stream ended before [DONE]", mut out)
+                send_chunk(mut sock, out.view_of())?
+                break
+            }
+            .Ok(.Some(event)) => {
+                if event.data == "[DONE]" {
+                    state.finish_stream(mut out)
+                    send_chunk(mut sock, out.view_of())?
+                    break
+                }
+                let parsed = try std.json.Value.parse(event.data)
+                let .Ok(chunk) = move parsed else { continue }
+                if !is_missing(chunk, "error") {
+                    let message = match chunk.get_view("error") {
+                        .Some(inner) => str_at(inner, "message")
+                        .None => ""
+                    }
+                    stream_error("api_error", if message.is_empty() { "upstream stream ended unexpectedly" } else { message }, mut out)
+                    send_chunk(mut sock, out.view_of())?
+                    break
+                }
+                state.chunk(chunk, mut out)
+                send_chunk(mut sock, out.view_of())?
+            }
+        }
+    }
+    sock.write_all(b"0\r\n\r\n", deadline(WRITE_WAIT))?
+}
+
+priv fn is_injected_usage(data: str) -> bool {
+    let parsed = try std.json.Value.parse(data)
+    let .Ok(chunk) = move parsed else { return false }
+    !is_missing(chunk, "usage") && !has_items(chunk, "choices")
+}
+
+priv fn relay_openai(mut s: http.HttpStream, mut sock: http.Socket, drop_usage: bool, headers: Vec<Header>) -> bool
+    needs { Runtime } fails { std.sys.IoError, tls.Error }
+{
+    send_stream_head(mut sock, headers)?
+    let parser = http.SseParser.new()
+    loop {
+        let step = try s.next_sse(mut parser)
+        let .Ok(.Some(event)) = move step else { return false }
+        if drop_usage && is_injected_usage(event.data) { continue }
+        let out = std.bytes.Bytes.new()
+        if event.event != "message" { out.push_str("event: ${event.event}\n") }
+        for line in event.data.split("\n") { out.push_str("data: $line\n") }
+        out.push_str("\n")
+        send_chunk(mut sock, out.view_of())?
+        if event.data == "[DONE]" { break }
+    }
+    sock.write_all(b"0\r\n\r\n", deadline(WRITE_WAIT))?
+    true
+}
+
+priv fn aggregate(mut s: http.HttpStream) -> std.json.Value needs { Runtime } fails { AuthFailed } {
+    let all = Aggregate {}
+    let parser = http.SseParser.new()
+    loop {
+        let step = try s.next_sse(mut parser)
+        let .Ok(.Some(event)) = move step else { fail AuthFailed { message: "failed to process upstream response" } }
+        if event.data == "[DONE]" { break }
+        let parsed = try std.json.Value.parse(event.data)
+        let .Ok(chunk) = move parsed else { continue }
+        if !is_missing(chunk, "error") { fail AuthFailed { message: "failed to process upstream response" } }
+        all.chunk(chunk)
+    }
+    all.response()
+}
+
+priv fn openai_chat(body: std.json.Value) -> ChatRequest {
+    let client_stream = bool_at(body, "stream")
+    let has_tools = has_items(body, "tools")
+    let out = body.clone()
+    let choice = str_at(body, "tool_choice")
+    if has_tools && choice != "none" && body.get_view("parallel_tool_calls") is .None {
+        out = with_member(out, "parallel_tool_calls", flag(true))
+    }
+    let options = std.json.object()
+    options.push("include_usage", flag(true))
+    let usage = options.finish()
+    let forced = has_tools && !client_stream
+    let injected_usage = forced || (client_stream && body.get_view("stream_options") is .None)
+    if forced {
+        out = with_member(with_member(out, "stream", flag(true)), "stream_options", usage)
+    } else if injected_usage {
+        out = with_member(out, "stream_options", usage)
+    }
+    ChatRequest { body: out, client_stream, upstream_stream: client_stream || forced, injected_usage }
+}
+
+priv fn chat(app: App, call: Call, mut sock: http.Socket, anthropic: bool) -> Option<Reply>
+    needs { Runtime } fails { std.sys.IoError, tls.Error }
+{
+    let parsed = try std.json.Value.parse(call.body)
+    let body: std.json.Value = match move parsed {
+        .Ok(v) => v
+        .Err(_) => return .Some(api_error(anthropic, 400, "invalid JSON in request body", "invalid_request_error"))
+    }
+    if !body.is_object() { return .Some(api_error(anthropic, 400, "invalid JSON in request body", "invalid_request_error")) }
+    let prepared: Result<ChatRequest, Invalid> = if anthropic {
+        try {
+            check_token_limits(body, call.interleaved_beta)?
+            chat_from_anthropic(body) catch {
+                Invalid { message } => fail Invalid { message: "translation error: $message" }
+                BadCache { message } => fail Invalid { message }
+            }
+        }
+    } else {
+        .Ok(openai_chat(body))
+    }
+    let request: ChatRequest = match move prepared {
+        .Ok(r) => r
+        .Err(e) => return .Some(api_error(anthropic, 400, e.message, "invalid_request_error"))
+    }
+    let sent = try open_chat(app, request.body.encode(), call.metadata)
+    match move sent {
+        .Err(e) => .Some(api_error(anthropic, 502, e.message, "server_error"))
+        .Ok(s) => {
+            if s.status() != 400 || !request.injected_usage { return answer(move s, body, request, mut sock, anthropic)? }
+            let raw = s.read_all_text() ?? ""
+            let headers = diagnostics(s.headers())
+            http.HttpStream.close(move s)
+            if !retries_without_usage(raw) { return .Some(refused(anthropic, 400, raw, move headers)) }
+            let plain = ChatRequest { body: without_member(request.body, "stream_options"), injected_usage: false, ..request }
+            let again = try open_chat(app, plain.body.encode(), call.metadata)
+            match move again {
+                .Ok(second) => answer(move second, body, plain, mut sock, anthropic)?
+                .Err(_) => .Some(refused(anthropic, 400, raw, move headers))
+            }
+        }
+    }
+}
+
+priv fn is_retryable(status: u16) -> bool {
+    match status {
+        408 | 429 | 502 | 503 | 504 | 520 | 521 | 522 | 523 | 524 | 529 | 530 => true
+        _ => false
+    }
+}
+
+priv fn retry_wait(headers: http.ClientHeaders, attempt: u64) -> u64 {
+    let base = SECOND << attempt
+    let asked = std.num.parse_u64((headers.get("Retry-After") ?? "").trim()) ?? 0
+    std.num.max(base, std.num.min(asked, 300) * SECOND)
+}
+
+priv fn open_chat(app: App, body: str, metadata: Vec<Header>) -> http.HttpStream from {} needs { Runtime } fails { AuthFailed } {
+    loop (attempt: u64 = 0) {
+        let outgoing = upstream_request(app, .Post, "/chat/completions", body, metadata)?
+        let opened = try http.HttpStream.open(outgoing, stream_config(app.config))
+        match move opened {
+            .Ok(s) => {
+                if attempt + 1 >= ATTEMPTS || !is_retryable(s.status()) { break s }
+                let wait = retry_wait(s.headers(), attempt)
+                http.HttpStream.close(move s)
+                std.sys.Clock.sleep(std.time.nanos(wait))
+            }
+            .Err(_) => {
+                if attempt + 1 >= ATTEMPTS { fail AuthFailed { message: "upstream request failed" } }
+                std.sys.Clock.sleep(std.time.nanos(SECOND << attempt))
+            }
+        }
+        continue(attempt + 1)
+    }
+}
+
+priv fn refused(anthropic: bool, status: u16, raw: str, move headers: Vec<Header>) -> Reply {
+    if anthropic {
+        let reply = anthropic_error(status, upstream_message(status, raw))
+        reply.headers = move headers
+        return reply
+    }
+    if is_retryable(status) {
+        let reply = openai_error(status, upstream_message(status, raw), "server_error")
+        reply.headers = move headers
+        return reply
+    }
+    Reply { status, body: raw.clone(), headers }
+}
+
+priv fn anthropic_answer(value: std.json.Value, model: str, request: std.json.Value) -> Reply {
+    let translated = anthropic_from_chat(value, model)
+    let zero = match request.get_view("max_tokens") {
+        .Some(limit) => limit.as_i64() == .Some(0)
+        .None => false
+    }
+    if zero {
+        translated = with_member(translated, "content", list([]))
+        translated = with_member(translated, "stop_reason", text("max_tokens"))
+    }
+    Reply { body: translated.encode() }
+}
+
+priv fn answer(move s: http.HttpStream, body: std.json.Value, request: ChatRequest, mut sock: http.Socket, anthropic: bool) -> Option<Reply>
+    needs { Runtime } fails { std.sys.IoError, tls.Error }
+{
+    defer http.HttpStream.close(move s)
+    let headers = diagnostics(s.headers())
+    if s.status() != 200 { return .Some(refused(anthropic, s.status(), s.read_all_text() ?? "", move headers)) }
+    let model = str_at(body, "model")
+    if request.client_stream {
+        if anthropic {
+            relay_anthropic(mut s, mut sock, model, "msg_${fresh_id()}")?
+            return .None
+        }
+        if !relay_openai(mut s, mut sock, request.injected_usage, headers)? {
+            fail std.sys.io(std.sys.IoKind.BrokenPipe, "upstream stream ended early")
+        }
+        return .None
+    }
+    let value: std.json.Value = if request.upstream_stream {
+        match (try aggregate(mut s)) {
+            .Ok(v) => v.clone()
+            .Err(e) => return .Some(api_error(anthropic, 502, e.message, "server_error"))
+        }
+    } else {
+        let parsed = try std.json.Value.parse(s.read_all_text() ?? "")
+        match move parsed {
+            .Ok(v) => v
+            .Err(_) => return .Some(api_error(anthropic, 502, "failed to process upstream response", "server_error"))
+        }
+    }
+    let normal = normalize_completion(value, model, fresh_id(), unix_now())
+    if anthropic { return .Some(anthropic_answer(normal, model, body)) }
+    .Some(Reply { body: normal.encode(), headers })
+}
+
+priv fn fetch_models(app: App) -> Upstream needs { Runtime } fails { AuthFailed } {
+    let req = upstream_request(app, .Get, "/models", "", [])?
+    let result: Option<Upstream> = try {
+        let s = http.HttpStream.open(req, stream_config(app.config))?
+        defer http.HttpStream.close(move s)
+        Upstream { status: s.status(), headers: diagnostics(s.headers()), body: s.read_all_text()? }
+    }
+    let .Some(found) = move result else { fail AuthFailed { message: "upstream request failed" } }
+    found
+}
+
+priv fn ready(app: App) -> Reply needs { Runtime } {
+    let problem: str = match (try fetch_models(app)) {
+        .Ok(found) => if found.status == 200 { "" } else { "provider \"copilot\" upstream probe returned ${found.status}" }
+        .Err(e) => e.message.clone()
+    }
+    let o = std.json.object()
+    if problem.is_empty() {
+        o.push("status", text("ready"))
+        return Reply { body: o.finish().encode() }
+    }
+    o.push("error", text(problem))
+    o.push("status", text("not_ready"))
+    Reply { status: 503, body: o.finish().encode() }
+}
+
+priv fn models(app: App) -> Reply needs { Runtime } {
+    match (try fetch_models(app)) {
+        .Ok(found) => {
+            let parsed = try std.json.Value.parse(found.body)
+            if found.status == 200 && parsed is .Ok(value) { Reply { body: value.encode() } }
+            else { openai_error(found.status, upstream_message(found.status, found.body), "server_error") }
+        }
+        .Err(e) => openai_error(502, e.message, "server_error")
+    }
+}
+
+priv fn not_allowed(allow: str) -> Reply {
+    let reply = Reply { status: 405, body: "Method Not Allowed\n", kind: "text/plain; charset=utf-8" }
+    reply.headers.push(Header { name: "Allow", value: allow.clone() })
+    reply
+}
+
+priv fn dispatch(app: App, call: Call, mut sock: http.Socket) -> Option<Reply>
+    needs { Runtime } fails { std.sys.IoError, tls.Error }
+{
+    match (call.method, call.path) {
+        (.Get, "/healthz") => .Some(Reply { body: "{\"status\":\"ok\"}" })
+        (.Get, "/readyz") => .Some(ready(app))
+        (.Get, "/v1/models") => .Some(models(app))
+        (.Post, "/v1/chat/completions") => chat(app, call, mut sock, false)?
+        (.Post, "/v1/messages") => chat(app, call, mut sock, true)?
+        (_, "/healthz" | "/readyz" | "/v1/models") => .Some(not_allowed("GET, HEAD"))
+        (_, "/v1/chat/completions" | "/v1/messages") => .Some(not_allowed("POST"))
+        _ => .Some(Reply { status: 404, body: "404 page not found\n", kind: "text/plain; charset=utf-8" })
+    }
+}
+
+priv fn header_value(rx: [u8], head: http.RequestHead, name: str) -> str {
+    let span = try http.header(rx, head, name)
+    match span {
+        .Ok(at) => {
+            let from = at.off.to_u64()
+            let value = http.text(rx, from, from + at.len.to_u64()) ?? ""
+            value.trim()
+        }
+        .Err(_) => ""
+    }
+}
+
+pub fn authorized(path: str, api_key: str, authorization: str, token: str) -> bool {
+    if token.is_empty() || path == "/healthz" || path == "/readyz" { return true }
+    let provided = api_key.clone()
+    if provided.is_empty() && authorization.len() > 7 && authorization.is_char_boundary(7) && std.text.eq_ignore_ascii_case(authorization[0..7], "Bearer ") {
+        provided = authorization[7..].trim()
+    }
+    std.crypto.ct_eq(provided, token)
+}
+
+priv fn metadata_headers(rx: [u8], head: http.RequestHead) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for name in ["X-Initiator", "X-Interaction-Id", "X-Client-Session-Id"] {
+        let value = header_value(rx, head, name)
+        if value.is_empty() || value.len() > 1024 { continue }
+        if name == "X-Initiator" && value != "user" && value != "agent" { continue }
+        out.push(Header { name: name.clone(), value })
+    }
+    out
+}
+
+priv fn serve_requests(app: App, mut sock: http.Socket) needs { Runtime } fails { std.sys.IoError, tls.Error } {
+    let rx = std.bytes.Bytes.new()
+    let limits = http.ConnLimits { max_head: 65_536, max_headers: 128, max_body: MAX_BODY }
+    loop {
+        let scan: u64 = 0
+        let continued = false
+        let req: http.WireRequest = loop {
+            match http.next_request_with_limits(rx.view_of(), mut scan, limits) {
+                .Whole(found) => break found
+                .Refused { status, .. } => {
+                    send_reply(mut sock, openai_error(status, http.reason(status), "invalid_request_error"), true, false)?
+                    return
+                }
+                .More => {
+                    if !continued && rx.len() > 0 {
+                        let peek: u64 = 0
+                        if http.next_head(rx.view_of(), mut peek, limits) is .Whole { head, .. } {
+                            if head.expect_continue { sock.write_all(b"HTTP/1.1 100 Continue\r\n\r\n", deadline(WRITE_WAIT))? }
+                            continued = true
+                        }
+                    }
+                    let wait = if rx.len() == 0 { IDLE_WAIT } else { READ_WAIT }
+                    if sock.read(mut rx, 65_536, deadline(wait))? == 0 { return }
+                }
+            }
+        }
+        let head = req.head
+        let bytes = rx.view_of()
+        let target = head.target.off.to_u64()
+        let path = http.text(bytes, target, target + head.path_len.to_u64()) ?? "/"
+        let keep = head.keep_alive
+        let head_only = head.method is .Head
+        let api_key = header_value(bytes, head, "x-api-key")
+        let authorization = header_value(bytes, head, "Authorization")
+        let from = req.body.off.to_u64()
+        let call = Call {
+            method: if head_only { http.Method.Get } else { head.method },
+            path,
+            query: "",
+            body: http.text(bytes, from, from + req.body.len.to_u64()) ?? "",
+            metadata: metadata_headers(bytes, head),
+            interleaved_beta: header_value(bytes, head, "anthropic-beta").contains("interleaved-thinking-2025-05-14"),
+        }
+        rx.consume(req.wire_len())
+        if !authorized(call.path, api_key, authorization, app.config.inbound_token) {
+            let reply = Reply { status: 401, body: "{\"error\":{\"message\":\"unauthorized\"}}" }
+            reply.headers.push(Header { name: "WWW-Authenticate", value: "Bearer" })
+            send_reply(mut sock, reply, !keep, head_only)?
+        } else if dispatch(app, call, mut sock)? is .Some(reply) {
+            send_reply(mut sock, reply, !keep, head_only)?
+        }
+        if !keep { return }
+    }
+}
+
+priv fn serve_connection(app: App, move fd: std.os.Fd) needs { Runtime } {
+    let wrapped = try http.Socket.from_fd(move fd)
+    let .Ok(sock) = move wrapped else { return }
+    let _done: Option<()> = try serve_requests(app, mut sock)
+    sock.close()
+}
+
+priv fn serve_next(app: App, incoming: std.sync.Channel<std.os.Fd>) needs { Hosted } {
+    let next = try incoming.recv()
+    if move next is .Ok(fd) { provide { http.tls.Live } { serve_connection(app, move fd) } }
+}
+
+priv fn is_transient_accept(code: i32) -> bool {
+    for known in [std.os.EMFILE, std.os.ENFILE, std.os.ECONNABORTED, std.os.ENOBUFS, std.os.ENOMEM] {
+        if code == known { return true }
+    }
+    false
+}
+
+priv fn reap(mut live: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    let at: u64 = 0
+    while at < live.len_linear() {
+        if live[at].is_finished() {
+            let done = try live.swap_remove(at)
+            if move done is .Ok(task) { task.join_ok() }
+        } else {
+            at += 1
+        }
+    }
+}
+
+pub fn serve(app: App) needs { Hosted, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let host = if app.config.host == "localhost" { "127.0.0.1" } else { app.config.host.clone() }
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(host)?, app.config.port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("vekil listening addr=$host:${std.sys.Net.local_port(listener)?}")
+    let incoming = std.sync.Channel.new<std.os.Fd>(0)
+    defer std.sync.Channel.close_drain(move incoming) { move fd => std.sys.Net.close_quiet(move fd) }
+    scope {
+        let live = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        defer Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move live) { move task => task.join_ok() }
+        loop {
+            reap(mut live)
+            let accepted = try std.sys.Net.accept(listener)
+            match move accepted {
+                .Ok(fd) => {
+                    match incoming.try_send(move fd) {
+                        .Ok(_) => live.push_linear(fork { serve_next(app, incoming) })
+                        .Err(.Full { item }) => std.sys.Net.close_quiet(move item)
+                        .Err(.Closed { item }) => std.sys.Net.close_quiet(move item)
+                    }
+                }
+                .Err(e) => {
+                    if e.is_interrupted() { continue }
+                    if !is_transient_accept(http.errno_of(e)) { fail e }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+            }
+        }
+    }
+}

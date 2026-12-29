@@ -1,0 +1,75 @@
+namespace vekil
+
+pub fn text(value: str) -> std.json.Value { .Str(value.clone()) }
+
+pub fn flag(value: bool) -> std.json.Value { .Bool(value) }
+
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in move items { out.push(move item) }
+    .List(move out)
+}
+
+pub fn is_missing(value: std.json.Value, key: str) -> bool {
+    match value.get_view(key) {
+        .Some(found) => found.is_null()
+        .None => true
+    }
+}
+
+pub fn str_at(value: std.json.Value, key: str) -> str {
+    match value.get_view(key) {
+        .Some(found) => found.as_str() ?? ""
+        .None => ""
+    }
+}
+
+pub fn bool_at(value: std.json.Value, key: str) -> bool {
+    match value.get_view(key) {
+        .Some(found) => found.as_bool() ?? false
+        .None => false
+    }
+}
+
+pub fn u64_at(value: std.json.Value, key: str) -> u64 {
+    match value.get_view(key) {
+        .Some(found) => found.as_u64() ?? 0
+        .None => 0
+    }
+}
+
+pub fn has_items(value: std.json.Value, key: str) -> bool {
+    match value.get_view(key) {
+        .Some(found) => found.is_array() && found.len() > 0
+        .None => false
+    }
+}
+
+pub fn with_member(value: std.json.Value, key: str, member: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let placed = false
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) == key {
+                if !placed { out.push(key, member) }
+                placed = true
+            } else {
+                out.push(keys.get(i), values.get(i))
+            }
+        }
+    }
+    if !placed { out.push(key, member) }
+    out.finish()
+}
+
+pub fn without_member(value: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != key { out.push(keys.get(i), values.get(i)) } }
+    }
+    out.finish()
+}
+
+pub fn is_valid_json(raw: str) -> bool {
+    (try std.json.Value.parse(raw)) is .Ok(_)
+}

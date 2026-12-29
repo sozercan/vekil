@@ -1,0 +1,116 @@
+namespace vekil
+
+priv fn filled(value: std.json.Value, key: str) -> bool { !str_at(value, key).trim().is_empty() }
+
+priv fn normalize_usage(usage: Option<view std.json.Value>) -> std.json.Value {
+    let base: std.json.Value = match usage {
+        .Some(found) => if found.is_object() { found.to_owned() } else { std.json.object().finish() }
+        .None => std.json.object().finish()
+    }
+    let prompt = u64_at(base, "prompt_tokens")
+    let completion = u64_at(base, "completion_tokens")
+    let total = u64_at(base, "total_tokens")
+    if total == 0 { total = prompt.saturating_add(completion) }
+    let out = with_member(base, "prompt_tokens", std.json.Value.from_u64(prompt))
+    out = with_member(out, "completion_tokens", std.json.Value.from_u64(completion))
+    with_member(out, "total_tokens", std.json.Value.from_u64(total))
+}
+
+priv fn normalize_choice(choice: std.json.Value, at: u64) -> std.json.Value {
+    let out = choice.clone()
+    if is_missing(choice, "index") { out = with_member(out, "index", std.json.Value.from_u64(at)) }
+    let message: std.json.Value = match choice.get_view("message") {
+        .Some(found) => if found.is_object() { found.to_owned() } else { std.json.object().finish() }
+        .None => std.json.object().finish()
+    }
+    if !filled(message, "role") { message = with_member(message, "role", text("assistant")) }
+    if is_missing(message, "content") { message = with_member(message, "content", text("")) }
+    if !filled(choice, "finish_reason") {
+        let reason = if has_items(message, "tool_calls") { "tool_calls" } else { "stop" }
+        out = with_member(out, "finish_reason", text(reason))
+    }
+    with_member(out, "message", message)
+}
+
+pub fn normalize_completion(value: std.json.Value, model: str, id: str, now: i64) -> std.json.Value {
+    if !is_missing(value, "error") { return value.clone() }
+    let out = value.clone()
+    if !filled(value, "id") { out = with_member(out, "id", text("chatcmpl-$id")) }
+    if !filled(value, "object") { out = with_member(out, "object", text("chat.completion")) }
+    if u64_at(value, "created") == 0 { out = with_member(out, "created", std.json.Value.from_i64(now)) }
+    if !filled(value, "model") && !model.is_empty() { out = with_member(out, "model", text(model)) }
+    let choices: Vec<std.json.Value> = []
+    if value.get_view("choices") is .Some(found) {
+        for i in 0..found.len() { if found.at_view(i) is .Some(choice) { choices.push(normalize_choice(choice, i)) } }
+    }
+    out = with_member(out, "choices", list(move choices))
+    with_member(out, "usage", normalize_usage(value.get_view("usage")))
+}
+
+priv fn squeeze(value: str) -> str {
+    let words: Vec<str> = []
+    for line in value.lines() {
+        for word in line.replace("\t", " ").split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    }
+    let joined = std.text.join(words, " ")
+    let count: u64 = 0
+    let cut: u64 = 0
+    for i in 0..joined.len() {
+        if !joined.is_char_boundary(i) { continue }
+        count += 1
+        if count == 1024 { cut = i }
+    }
+    if count > 1024 { "${joined[0..cut]}…" } else { joined }
+}
+
+pub fn retries_without_usage(body: str) -> bool {
+    let parsed = try std.json.Value.parse(body)
+    let .Ok(value) = move parsed else { return true }
+    let .Some(inner) = value.get_view("error") else { return true }
+    for key in ["code", "type"] {
+        match std.text.ascii_lower_str(str_at(inner, key).trim()) {
+            "context_length_exceeded" | "max_prompt_tokens_exceeded" | "model_max_prompt_tokens_exceeded" => return false
+            _ => {}
+        }
+    }
+    let param = str_at(inner, "param")
+    param.is_empty() || param == "stream_options"
+}
+
+priv fn first_message(value: std.json.Value) -> str {
+    for key in ["message", "error_description", "detail"] {
+        let found = squeeze(str_at(value, key))
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+priv fn error_detail(body: str) -> str {
+    let parsed = try std.json.Value.parse(body)
+    let .Ok(value) = move parsed else { return squeeze(body) }
+    if value.get_view("error") is .Some(inner) {
+        if inner.as_str() is .Some(plain) { if !plain.trim().is_empty() { return squeeze(plain) } }
+        let message = first_message(inner)
+        let attrs: Vec<str> = []
+        for key in ["type", "code", "param", "status"] {
+            let found = squeeze(str_at(inner, key))
+            if !found.is_empty() { attrs.push("$key=$found") }
+        }
+        let extra = std.text.join(attrs, ", ")
+        if message.is_empty() && !extra.is_empty() { return extra }
+        if !message.is_empty() { return if extra.is_empty() { message } else { "$message ($extra)" } }
+    }
+    let message = first_message(value)
+    if message.is_empty() { squeeze(body) } else { message }
+}
+
+pub fn upstream_message(status: u16, body: str) -> str {
+    let detail = error_detail(body)
+    if detail.is_empty() { "upstream error ($status)" } else { "upstream error ($status): $detail" }
+}
+
+test "summarizes upstream errors" {
+    assert upstream_message(400, r#"{"error":{"message":"bad  thing","type":"t","code":"c"}}"#) == "upstream error (400): bad thing (type=t, code=c)"
+    assert upstream_message(413, "too big") == "upstream error (413): too big"
+    assert upstream_message(500, "") == "upstream error (500)"
+}
