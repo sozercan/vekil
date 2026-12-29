@@ -1382,13 +1382,15 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 	if len(lifecycleHooks) > 0 {
 		lifecycle = lifecycleHooks[0]
 	}
-	observeData := func(data []byte) {
+	observeData := func(data []byte) bool {
 		if raw := usage.observe(data); lifecycle.onCopilotUsage != nil && !rawJSONIsNullOrEmpty(raw) {
 			lifecycle.onCopilotUsage(raw)
 		}
 		if status, ok := anthropicStreamErrorStatus(data); ok {
 			observeResponseFailureStatus(ctx, status)
+			return true
 		}
+		return anthropicStreamDataIsMessageStop(data)
 	}
 	emitShutdownError := func() {
 		_ = writeAnthropicShutdownSSEEvent(w)
@@ -1442,14 +1444,8 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 		}
 		for _, line := range frame {
 			content, _ := splitSSELineEnding(line)
-			if data, ok := parseSSELine(content); ok {
-				dataBytes := []byte(data)
-				observeData(dataBytes)
-				if anthropicStreamDataIsMessageStop(dataBytes) {
-					sawTerminalEvent = true
-				} else if _, ok := anthropicStreamErrorStatus(dataBytes); ok {
-					sawTerminalEvent = true
-				}
+			if observeAnthropicSSELine(content, observeData) {
+				sawTerminalEvent = true
 			}
 		}
 		if !writeAnthropicSSEFrame(w, frame, publicModel) {
@@ -1501,6 +1497,11 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 	}
 }
 
+func observeAnthropicSSELine(line string, observeData func([]byte) bool) bool {
+	data, ok := parseSSELine(line)
+	return ok && taskUsageStreamEventNeedsInspection(providerEndpointMessages, "", data) && observeData([]byte(data))
+}
+
 func anthropicStreamDataIsMessageStop(data []byte) bool {
 	var event struct {
 		Type string `json:"type"`
@@ -1512,7 +1513,7 @@ func anthropicStreamDataIsMessageStop(data []byte) bool {
 }
 
 type anthropicUsageSniffWriter struct {
-	onData            func([]byte)
+	observeData       func([]byte) bool
 	line              []byte
 	tail              []byte
 	overflow          bool
@@ -1523,39 +1524,28 @@ type anthropicUsageSniffWriter struct {
 	sawTerminalEvent  bool
 }
 
-func newAnthropicUsageSniffWriter(onData func([]byte)) *anthropicUsageSniffWriter {
+func newAnthropicUsageSniffWriter(observeData func([]byte) bool) *anthropicUsageSniffWriter {
 	return &anthropicUsageSniffWriter{
-		onData: onData,
-		line:   make([]byte, 0, 512),
-		tail:   make([]byte, 0, 4),
+		observeData: observeData,
+		line:        make([]byte, 0, 512),
+		tail:        make([]byte, 0, 8),
 	}
 }
 
 func (s *anthropicUsageSniffWriter) Write(p []byte) (int, error) {
+	s.tail = append(s.tail, p[max(0, len(p)-4):]...)
+	if len(s.tail) > 4 {
+		copy(s.tail, s.tail[len(s.tail)-4:])
+		s.tail = s.tail[:4]
+	}
 	for _, b := range p {
 		s.bytesSeen = true
 		s.byteCount++
-		s.tail = append(s.tail, b)
-		if len(s.tail) > 4 {
-			copy(s.tail, s.tail[len(s.tail)-4:])
-			s.tail = s.tail[:4]
-		}
 		if b == '\n' {
 			lineContent := strings.TrimRight(string(s.line), "\r")
-			if !s.overflow {
-				if data, ok := parseSSELine(lineContent); ok {
-					dataBytes := []byte(data)
-					if s.onData != nil {
-						s.onData(dataBytes)
-					}
-					if anthropicStreamDataIsMessageStop(dataBytes) {
-						s.pendingTerminal = true
-						s.pendingTerminalAt = s.byteCount
-					} else if _, ok := anthropicStreamErrorStatus(dataBytes); ok {
-						s.pendingTerminal = true
-						s.pendingTerminalAt = s.byteCount
-					}
-				}
+			if !s.overflow && observeAnthropicSSELine(lineContent, s.observeData) {
+				s.pendingTerminal = true
+				s.pendingTerminalAt = s.byteCount
 			}
 			if lineContent == "" {
 				s.sawTerminalEvent = s.sawTerminalEvent || s.pendingTerminal
