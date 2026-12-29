@@ -60,7 +60,9 @@ func BenchmarkAnthropicDirectCarrierStrip(b *testing.B) {
 						b.Fatalf("unexpected upstream path: %s", r.URL.Path)
 					}
 					_, _ = io.Copy(io.Discard, r.Body)
-					r.Body.Close()
+					if err := r.Body.Close(); err != nil {
+						return nil, err
+					}
 					return jsonHTTPResponse(endpoint.response), nil
 				})}
 				b.SetBytes(int64(len(tc.body)))
