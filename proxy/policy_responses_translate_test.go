@@ -801,3 +801,37 @@ func TestTranslatePolicyResponsesRequestToChatCarriesBoundedReasoningEffortForCo
 		t.Fatalf("reasoning_effort = %#v", chat["reasoning_effort"])
 	}
 }
+
+func TestTranslateResponsesRequestToChatDefaultsMessageType(t *testing.T) {
+	const items = `[{%[1]s"role":"user","content":"hi"},{%[1]s"role":"assistant","content":[{"type":"output_text","text":"hello"}]},{%[1]s"role":"user","content":"again"}]`
+	for name, contract := range map[string]responsesChatTranslationContract{
+		"policy":              policyResponsesTranslationContract,
+		"responses over chat": responsesOverChatTranslationContract,
+	} {
+		t.Run(name, func(t *testing.T) {
+			translate := func(input string) (policyResponsesChatRequest, error) {
+				return translateResponsesRequestToChat([]byte(`{"model":"m","input":`+input+`}`), contract)
+			}
+			typed, err := translate(fmt.Sprintf(items, `"type":"message",`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			typeless, err := translate(fmt.Sprintf(items, ""))
+			if err != nil {
+				t.Fatalf("typeless messages rejected: %v", err)
+			}
+			if string(typeless.Body) != string(typed.Body) {
+				t.Fatalf("typeless body = %s, want %s", typeless.Body, typed.Body)
+			}
+			for _, input := range []string{
+				`[{"content":"hi"}]`,
+				`[{"type":null,"role":"user","content":"hi"}]`,
+				`[{"type":"","role":"user","content":"hi"}]`,
+			} {
+				if _, err := translate(input); err == nil {
+					t.Errorf("input %s was accepted", input)
+				}
+			}
+		})
+	}
+}

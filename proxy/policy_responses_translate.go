@@ -537,9 +537,14 @@ func parsePolicyResponsesInputItem(raw json.RawMessage, index int, contract resp
 	if err != nil {
 		return policyResponsesInputItem{}, newChatInvalidRequest(param, "input item must be an object")
 	}
-	itemType, err := requiredPolicyResponsesString(object, "type", 128)
-	if err != nil {
-		return policyResponsesInputItem{}, prefixPolicyResponsesError(err, param)
+	itemType := "message"
+	_, hasType := object["type"]
+	_, hasRole := object["role"]
+	if hasType || !hasRole {
+		itemType, err = requiredPolicyResponsesString(object, "type", 128)
+		if err != nil {
+			return policyResponsesInputItem{}, prefixPolicyResponsesError(err, param)
+		}
 	}
 	switch itemType {
 	case "message":
