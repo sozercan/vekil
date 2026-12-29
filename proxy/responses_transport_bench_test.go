@@ -94,6 +94,31 @@ func BenchmarkResponsesSessionHTTPSFullReplayToolHistoryMetadataToolOptimizerWar
 	benchmarkResponsesSessionHTTPSBodyWarm(b, marshalBenchmarkResponsesPOSTRequest(b, history), true)
 }
 
+func BenchmarkHandleResponsesToolHistoryMetadata(b *testing.B) {
+	for _, turns := range []int{16, 240} {
+		for _, density := range []string{"none", "sparse", "dense"} {
+			b.Run(fmt.Sprintf("%d/%s", turns, density), func(b *testing.B) {
+				history := benchmarkResponsesToolHistory(b, turns, 4096, density == "dense")
+				history = append(history, marshalBenchmarkResponsesHistoryMessage(b, "user", "continue", turns, density != "none"))
+				body := marshalBenchmarkResponsesPOSTRequest(b, history)
+				h := newTestProxyHandler(b, func(w http.ResponseWriter, r *http.Request) {
+					discardBenchmarkRequestBody(b, r)
+					writeBenchmarkResponsesStream(b, w, "")
+				})
+				b.ReportAllocs()
+				b.SetBytes(int64(len(body)))
+				for b.Loop() {
+					w := httptest.NewRecorder()
+					h.HandleResponses(w, httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body)))
+					if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("response.completed")) {
+						b.Fatalf("status %d: %s", w.Code, w.Body.String())
+					}
+				}
+			})
+		}
+	}
+}
+
 func benchmarkResponsesSessionHTTPSFullReplayLongHistoryWarm(b *testing.B, enableToolOptimizer bool) {
 	fixtures := newResponsesSessionBenchmarkFixtures(b)
 	benchmarkResponsesSessionHTTPSBodyWarm(b, fixtures.fullReplayPOSTBody, enableToolOptimizer)

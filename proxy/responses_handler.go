@@ -2719,6 +2719,9 @@ func stripResponsesInternalChatMessageMetadataPassthroughObject(raw json.RawMess
 	}
 
 	for key, value := range object {
+		if !rawJSONMayContain(value, responsesInternalChatMessageMetadataPassthroughField) {
+			continue
+		}
 		rewrittenValue, nestedStripCount, err := stripResponsesInternalChatMessageMetadataPassthrough(value)
 		if err != nil {
 			return raw, 0, err
@@ -2750,6 +2753,9 @@ func stripResponsesInternalChatMessageMetadataPassthroughArray(raw json.RawMessa
 	stripCount := 0
 	changed := false
 	for i, item := range items {
+		if !rawJSONMayContain(item, responsesInternalChatMessageMetadataPassthroughField) {
+			continue
+		}
 		rewrittenItem, itemStripCount, err := stripResponsesInternalChatMessageMetadataPassthrough(item)
 		if err != nil {
 			return raw, 0, err
