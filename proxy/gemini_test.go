@@ -4621,6 +4621,9 @@ func TestNormalizeGeminiFunctionResponse(t *testing.T) {
 		{name: "Gemini CLI output string unwraps", raw: `{"output":"ZX_LEFT"}`, unwrapCLI: true, want: "ZX_LEFT"},
 		{name: "CLI output with metadata stays structured", raw: `{"output":"ZX_LEFT","status":"ok"}`, unwrapCLI: true, want: `{"output":"ZX_LEFT","status":"ok"}`},
 		{name: "CLI non-string output stays structured", raw: `{"output":{"value":1}}`, unwrapCLI: true, want: `{"output":{"value":1}}`},
+		{name: "CLI null output stays structured", raw: `{"output":null}`, unwrapCLI: true, want: `{"output":null}`},
+		{name: "CLI number output stays structured", raw: `{"output":7}`, unwrapCLI: true, want: `{"output":7}`},
+		{name: "CLI empty string output unwraps", raw: `{"output":""}`, unwrapCLI: true, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
