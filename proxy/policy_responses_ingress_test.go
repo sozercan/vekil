@@ -1000,3 +1000,52 @@ func TestObservePolicyResponsesExecutionErrorRecordsUsage(t *testing.T) {
 		t.Fatalf("failed execution usage=%+v", stats)
 	}
 }
+
+func TestPolicyResponsesReturnsToolCallsFinishedWithStop(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { _ = r.Body.Close() }()
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, chunk := range []string{
+			`{"id":"c","object":"chat.completion.chunk","created":1,"model":"light-model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
+			`{"id":"c","object":"chat.completion.chunk","created":1,"model":"light-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`[DONE]`,
+		} {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	h, err := NewProxyHandler(nil, logger.New(logger.ParseLevel("error")),
+		WithProvidersConfig(policyIntegrationConfig(upstream.URL, upstream.URL, policyConfigModeOff)),
+		WithPolicyRoutingMode(PolicyRoutingModeOff),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.BeginShutdown)
+
+	recorder := httptest.NewRecorder()
+	h.HandleResponses(recorder, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
+		"model":"coding-economy",
+		"input":"look it up",
+		"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}],
+		"store":false
+	}`)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Status string           `json:"status"`
+		Output []map[string]any `json:"output"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "completed" || len(response.Output) != 1 {
+		t.Fatalf("response=%s", recorder.Body.String())
+	}
+	item := response.Output[0]
+	if item["type"] != "function_call" || item["name"] != "lookup" || item["arguments"] != "{}" {
+		t.Fatalf("output=%v", item)
+	}
+}
