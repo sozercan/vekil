@@ -780,6 +780,53 @@ func TestApplyProviderModelRequestPolicy_PreservesExplicitMaxCompletionTokens(t 
 	}
 }
 
+func TestApplyProviderModelRequestPolicy_FieldDetection(t *testing.T) {
+	all := providerModel{dropSamplingParams: true, dropStopSequences: true, useMaxCompletionTokens: true, parallelToolCalls: boolPointer(false)}
+	for _, tc := range []struct {
+		key, escaped, want string
+	}{
+		{`temperature`, `\u0074emperature`, `{}`},
+		{`top_p`, `top\u005fp`, `{}`},
+		{`stop`, `sto\u0070`, `{}`},
+		{`max_tokens`, `ma\u0078_tokens`, `{"max_completion_tokens":1}`},
+		{`parallel_tool_calls`, `parallel_tool_call\u0073`, `{}`},
+	} {
+		for _, key := range []string{tc.key, tc.escaped} {
+			body := []byte(`{"` + key + `" : 1}`)
+			if got := applyProviderModelRequestPolicy(body, providerEndpointChatCompletions, all); string(got) != tc.want {
+				t.Errorf("policy(%s) = %s, want %s", body, got, tc.want)
+			}
+		}
+	}
+
+	body := []byte(`{ "stop":1,"max_tokens":2,"temperature":3,"top_p":4,"parallel_tool_calls":false }`)
+	for endpoint, want := range map[string]string{
+		providerEndpointChatCompletions: `{"max_completion_tokens":2}`,
+		providerEndpointResponses:       `{"max_tokens":2,"stop":1}`,
+		copilotEndpointDecisions:        string(body),
+	} {
+		if got := applyProviderModelRequestPolicy(body, endpoint, all); string(got) != want {
+			t.Errorf("policy(%s) = %s, want %s", endpoint, got, want)
+		}
+	}
+}
+
+func TestApplyProviderModelRequestPolicy_UnchangedBody(t *testing.T) {
+	owner := providerModel{dropSamplingParams: true, parallelToolCalls: boolPointer(true)}
+	for _, input := range []string{
+		`{ "stop":1, "max_tokens":2, "parallel_tool_calls":true, "input":"\u003ctag\u003e" }`,
+		`{ "nested":{"temperature":1}, "input":"top_p" }`,
+		`{ "input":"\u0061" }`,
+		`{ "temperature":1, }`,
+	} {
+		body := []byte(input)
+		got := applyProviderModelRequestPolicy(body, providerEndpointChatCompletions, owner)
+		if string(got) != input || &got[0] != &body[0] {
+			t.Errorf("policy(%s) did not return original body: %s", input, got)
+		}
+	}
+}
+
 func TestResolveProviderRequest_RejectsKnownModelWithoutEndpointSupport(t *testing.T) {
 	handler := newProviderRoutingTestHandler(t, []string{"/responses"})
 
@@ -2312,6 +2359,37 @@ func TestToolExecutionScopeRecognizesCodexThreadHeaders(t *testing.T) {
 	} {
 		if got := toolExecutionScopeFromHeaders(headers); got != want {
 			t.Errorf("scope for %v = %q, want %q", headers, got, want)
+		}
+	}
+}
+
+func BenchmarkApplyProviderModelRequestPolicy(b *testing.B) {
+	sampling := providerModel{dropSamplingParams: true}
+	all := providerModel{dropSamplingParams: true, dropStopSequences: true, useMaxCompletionTokens: true, parallelToolCalls: boolPointer(false)}
+	for _, size := range []struct {
+		name, content string
+	}{
+		{"small", "hello"},
+		{"large", strings.Repeat(`func run() error { return nil }\n`, 18000)},
+		{"html", strings.Repeat(`\u003ctag\u003evalue\u003c/tag\u003e`, 16500)},
+	} {
+		for _, tc := range []struct {
+			name   string
+			owner  providerModel
+			fields string
+		}{
+			{"off", providerModel{}, ""},
+			{"sampling_absent", sampling, ""},
+			{"all_absent", all, ""},
+			{"sampling_present", sampling, `,"temperature":0.2`},
+		} {
+			b.Run(size.name+"/"+tc.name, func(b *testing.B) {
+				body := []byte(`{"model":"test","messages":[{"role":"user","content":"` + size.content + `"}]` + tc.fields + `}`)
+				b.ReportAllocs()
+				for b.Loop() {
+					applyProviderModelRequestPolicy(body, providerEndpointChatCompletions, tc.owner)
+				}
+			})
 		}
 	}
 }
