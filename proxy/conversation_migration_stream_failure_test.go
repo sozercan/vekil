@@ -92,6 +92,7 @@ const (
 )
 
 func TestConversationMigrationCommittedFailureAllowsRetry(t *testing.T) {
+	t.Parallel()
 	blocked := map[string]bool{"complete arguments before failure": true, "tool call in keepalive": true, "tool call in failure": true}
 	for _, scenario := range []string{
 		"failed", "error event", "queued then failed", "keepalive then error event", "reasoning and message before failure", "message in keepalive",
@@ -507,6 +508,7 @@ func TestConversationMigrationUpstreamEndAllowsRetry(t *testing.T) {
 }
 
 func TestConversationMigrationShutdownMidStreamKeepsConversationUsable(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"reasoning", "tool call last"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int32
@@ -600,6 +602,7 @@ func TestConversationClientResendsDelivered(t *testing.T) {
 }
 
 func TestConversationMigrationCodexRetryPassesUnsettledAttempt(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"complete arguments then close", "ambiguous write", "tool call then unrecognized event"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int32
@@ -695,6 +698,7 @@ func conversationWebSocketFailedTurn(t *testing.T, conn *websocket.Conn, fields 
 }
 
 func TestConversationMigrationWebSocketUpstreamEndAllowsRetry(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"reasoning then close", "tool call then close", "tool call then failed", "tool call then incomplete", "complete arguments then close"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int32

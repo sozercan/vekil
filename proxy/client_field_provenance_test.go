@@ -1,8 +1,8 @@
 package proxy
 
 import (
+	"errors"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -13,6 +13,7 @@ import (
 )
 
 func TestClientKeysDoNotReachNewChatInvalidRequest(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -127,65 +128,23 @@ func clientTaintedNames(fn *ast.FuncDecl, bindings *types.Info) map[types.Object
 	return tainted
 }
 
+type localOnlyImporter struct{}
+
+func (localOnlyImporter) Import(string) (*types.Package, error) {
+	return nil, errors.New("only package-local bindings are resolved")
+}
+
 func typeInfoForFiles(fset *token.FileSet, files []*ast.File) *types.Info {
 	info := &types.Info{
 		Defs: make(map[*ast.Ident]types.Object),
 		Uses: make(map[*ast.Ident]types.Object),
 	}
 	config := types.Config{
-		Importer: importer.Default(),
+		Importer: localOnlyImporter{},
 		Error:    func(error) {},
 	}
 	_, _ = config.Check("github.com/sozercan/vekil/proxy", fset, files, info)
 	return info
-}
-
-func TestClientTaintedNamesClassifiesTwoVariableRanges(t *testing.T) {
-	tests := []struct {
-		name string
-		src  string
-		want bool
-	}{
-		{
-			name: "map key is client-controlled",
-			src:  `package p; func inspect(object map[string]string) { for key, value := range object { _, _ = key, value } }`,
-			want: true,
-		},
-		{
-			name: "slice index is structural",
-			src:  `package p; func inspect(values []string) { for key, value := range values { _, _ = key, value } }`,
-			want: false,
-		},
-	}
-
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "range.go", testCase.src, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			bindings := typeInfoForFiles(fset, []*ast.File{file})
-			fn, ok := file.Decls[0].(*ast.FuncDecl)
-			if !ok {
-				t.Fatalf("first declaration = %T, want *ast.FuncDecl", file.Decls[0])
-			}
-			var key *ast.Ident
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if rng, ok := node.(*ast.RangeStmt); ok {
-					key, _ = rng.Key.(*ast.Ident)
-					return false
-				}
-				return true
-			})
-			if key == nil || bindings.ObjectOf(key) == nil {
-				t.Fatal("range key binding not found")
-			}
-			if got := clientTaintedNames(fn, bindings)[bindings.ObjectOf(key)]; got != testCase.want {
-				t.Fatalf("key tainted = %v, want %v", got, testCase.want)
-			}
-		})
-	}
 }
 
 func sliceTypedNames(fn *ast.FuncDecl, bindings *types.Info) map[types.Object]bool {

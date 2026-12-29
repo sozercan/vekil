@@ -20,7 +20,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--race", action="store_true", help="enable the race detector")
     parser.add_argument("--workers", type=int, help="concurrent proxy test processes")
-    parser.add_argument("--chunk-size", type=int, default=6, help="tests per process")
+    parser.add_argument("--chunk-size", type=int, help="tests per process")
     parser.add_argument("--run", metavar="REGEX", help="run only top-level tests matching REGEX")
     parser.add_argument("--ram-tmp", action="store_true", help="use /dev/shm for test files when available")
     parser.add_argument("--timeout", default="10m", help="go test timeout for each process")
@@ -28,6 +28,8 @@ def parse_args():
     if args.workers is None:
         cpus = os.cpu_count() or 1
         args.workers = cpus * 2 if args.race else max(12, cpus)
+    if args.chunk_size is None:
+        args.chunk_size = 6 if args.race else 24
     if args.workers < 1 or args.chunk_size < 1:
         parser.error("--workers and --chunk-size must be at least 1")
     if args.run and "/" in args.run:
@@ -101,9 +103,11 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="vekil-test-") as build_dir:
         binary = str(Path(build_dir) / ("proxy.test.exe" if os.name == "nt" else "proxy.test"))
-        subprocess.run(["go", "test", *flags, "-c", "-o", binary, SHARDED_PACKAGE], cwd=ROOT, env=env, check=True)
+        subprocess.run(["go", "test", *flags, "-c", "-ldflags=-s -w", "-o", binary, SHARDED_PACKAGE], cwd=ROOT, env=env, check=True)
         with tempfile.TemporaryDirectory(prefix="vekil-test-", dir=ram) as temp_dir:
-            proxy_env = {**env, "TMPDIR": temp_dir} if ram else env
+            proxy_env = {**env, "TMPDIR": temp_dir} if ram else env.copy()
+            if not args.race:
+                proxy_env.setdefault("GOMAXPROCS", "2")
             cwd = ROOT / SHARDED_PACKAGE
             names = list_tests(binary, cwd, proxy_env, args.run or ".")
             if not names and not args.run:

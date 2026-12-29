@@ -379,7 +379,13 @@ func containsCitationMarkerStart(raw []byte) bool {
 }
 
 func (r *responsesCitationRewriter) rewrite(data []byte, eventName string) ([]byte, bool) {
-	if validateUnambiguousResponsesJSON(data) != nil {
+	if delta, ok := scanResponsesTextDelta(data); ok {
+		state := r.textStateForKey(citationTextKey{outputIndex: delta.outputIndex, contentIndex: delta.contentIndex})
+		if state.held == "" && !bytes.Contains(delta.text, []byte(citationMarkerStart)) {
+			state.consumed += utf8.RuneCount(delta.text)
+			return data, false
+		}
+	} else if validateUnambiguousResponsesJSON(data) != nil {
 		return data, false
 	}
 	var event map[string]json.RawMessage
@@ -444,6 +450,10 @@ func (r *responsesCitationRewriter) textState(event map[string]json.RawMessage) 
 	if !ok {
 		return nil
 	}
+	return r.textStateForKey(key)
+}
+
+func (r *responsesCitationRewriter) textStateForKey(key citationTextKey) *citationTextState {
 	state := r.texts[key]
 	if state == nil {
 		state = &citationTextState{}

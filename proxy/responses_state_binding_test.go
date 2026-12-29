@@ -336,6 +336,7 @@ func TestHandleCompactValidatesContextCompactionStateBeforeSanitizing(t *testing
 }
 
 func TestHandleResponsesRetainsIdleCodexStateAcrossDefaultChurn(t *testing.T) {
+	t.Parallel()
 	h, route, primary, secondary := newExplicitResponsesStateBindingHandler(t)
 	idleOwner := stateBindingOwner{routeID: route.public.routeID, targetID: route.targets[0].id}
 	churnOwner := stateBindingOwner{routeID: route.public.routeID, targetID: route.targets[1].id}

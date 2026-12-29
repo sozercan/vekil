@@ -516,6 +516,7 @@ func newDeclaredRouteTestHandler(t *testing.T, baseURL string) *ProxyHandler {
 }
 
 func TestCarrierBudgetAppliedOnEveryClientPath(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("testdata/chat_over_responses/stream_reasoning_tool_call.sse")
 	if err != nil {
 		t.Fatal(err)

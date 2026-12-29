@@ -2077,7 +2077,6 @@ type responsesFailureTap struct {
 	scope                 string
 	responseScope         string
 	parser                responsesSSEParser
-	pendingBoundaryTail   []byte
 	overflowed            bool
 	overflowActive        bool
 	overflowEvent         responsesWebSocketStreamEvent
@@ -2142,24 +2141,15 @@ func (t *responsesFailureTap) writeChunk(p []byte) {
 		return
 	}
 
-	t.appendUsageTail(p)
+	scanFrom := max(0, len(t.parser.pending)-3)
 	t.parser.push(p)
-
-	combinedBoundary := append(append([]byte(nil), t.pendingBoundaryTail...), p...)
-	if responsesSSEBoundaryEnd(combinedBoundary) == 0 {
-		if len(t.parser.pending) > responsesFailureTapMaxBuffer {
-			t.startOverflowFromPending()
-			return
-		}
-		t.pendingBoundaryTail = trailingBytes(combinedBoundary, 3)
-		return
-	}
-
 	for {
-		boundaryEnd := responsesSSEBoundaryEnd(t.parser.pending)
+		boundaryEnd := responsesSSEBoundaryEnd(t.parser.pending[scanFrom:])
 		if boundaryEnd == 0 {
 			break
 		}
+		boundaryEnd += scanFrom
+		scanFrom = 0
 		if boundaryEnd > responsesFailureTapMaxBuffer {
 			overflowEvent := append([]byte(nil), t.parser.pending[:boundaryEnd]...)
 			remainder := append([]byte(nil), t.parser.pending[boundaryEnd:]...)
@@ -2171,7 +2161,6 @@ func (t *responsesFailureTap) writeChunk(p []byte) {
 			t.finishOverflowEvent()
 			t.parser.pending = nil
 			t.parser.allowBOM = false
-			t.pendingBoundaryTail = nil
 			if len(remainder) > 0 {
 				t.writeChunk(remainder)
 			}
@@ -2187,15 +2176,11 @@ func (t *responsesFailureTap) writeChunk(p []byte) {
 		if msg.semantic {
 			t.maybeProcess(msg)
 		}
-		t.usageTail = trailingBytes(t.parser.pending, responsesFailureTapOverflowTail)
 	}
 
 	if len(t.parser.pending) > responsesFailureTapMaxBuffer {
 		t.startOverflowFromPending()
-		return
 	}
-	t.pendingBoundaryTail = trailingBytes(t.parser.pending, 3)
-
 }
 
 func (t *responsesFailureTap) startOverflowFromPending() {
@@ -2206,10 +2191,10 @@ func (t *responsesFailureTap) startOverflowFromPending() {
 	t.overflowActive = true
 	t.rememberOverflowEvent(t.parser.pending)
 	t.overflowBoundaryTail = trailingBytes(t.parser.pending, 3)
+	t.usageTail = trailingBytes(t.parser.pending, responsesFailureTapOverflowTail)
 	t.sniffUsageFromOverflow(t.usageTail)
 	t.parser.pending = nil
 	t.parser.allowBOM = false
-	t.pendingBoundaryTail = nil
 }
 
 func (t *responsesFailureTap) appendUsageTail(p []byte) {

@@ -335,6 +335,7 @@ func TestDecisionsHonorsAllowedModels(t *testing.T) {
 }
 
 func TestDecisionsFailsClosedWithoutCatalog(t *testing.T) {
+	t.Parallel()
 	upstream := &decisionsTestUpstream{response: `{}`, noCatalog: true}
 	h := newDecisionsTestHandler(t, upstream)
 	rec := httptest.NewRecorder()

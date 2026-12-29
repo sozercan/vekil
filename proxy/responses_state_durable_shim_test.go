@@ -22,6 +22,7 @@ func (w *durableShimHeaderRecorder) WriteHeader(code int) {
 }
 
 func TestDurableResponsesShimNoContent(t *testing.T) {
+	t.Parallel()
 	for _, shim := range []string{"compact", "memory"} {
 		for _, status := range []int{http.StatusNoContent, http.StatusResetContent} {
 			for _, mode := range []string{"stateless", "header", "capacity", "io", "conflicting-headers"} {
@@ -121,6 +122,7 @@ func TestDurableResponsesShimNoContent(t *testing.T) {
 }
 
 func TestDurableResponsesShimExposure(t *testing.T) {
+	t.Parallel()
 	for _, shim := range []string{"compact", "memory"} {
 		for _, status := range []int{http.StatusOK, http.StatusCreated} {
 			for _, capacity := range []bool{false, true} {
@@ -176,6 +178,7 @@ func TestDurableResponsesShimExposure(t *testing.T) {
 }
 
 func TestDurableResponsesShimStorageLookupFailure(t *testing.T) {
+	t.Parallel()
 	for _, shim := range []string{"compact", "memory"} {
 		for _, withState := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/state=%t", shim, withState), func(t *testing.T) {

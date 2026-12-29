@@ -327,6 +327,7 @@ func TestCopilotNamespaceAcceptsOptionalFunctionFields(t *testing.T) {
 }
 
 func TestCopilotNamespaceSSEFailsClosedOnOversizedEvents(t *testing.T) {
+	t.Parallel()
 	tr, alias := newNamespaceTestTranslation(t)
 	first := fmt.Sprintf("data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc-1\",\"call_id\":\"call-1\",\"name\":%q,\"arguments\":\"\"}}\n\n", alias)
 	call := fmt.Sprintf(`{"type":"function_call","id":"fc-1","call_id":"call-1","name":%q,"arguments":%q}`, alias, strings.Repeat("x", openAIStreamScannerMaxBuffer))
@@ -426,6 +427,7 @@ func TestCopilotNamespaceDeepSchemaValidationIsLinear(t *testing.T) {
 }
 
 func TestCopilotNamespaceSharesCatalogBudgetAcrossAdditionalTools(t *testing.T) {
+	t.Parallel()
 	desc := strings.Repeat("d", 60<<10)
 	children := make([]string, 0, 170)
 	for i := 0; i < 170; i++ {

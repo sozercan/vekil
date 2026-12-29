@@ -12,6 +12,22 @@ make docker-rtk-e2e     # verifies bundled RTK reduces tool output through Vekil
 
 `go test ./...` and ordinary Go builds do not require Sparkle. The updater code is only compiled for the packaged macOS app build via `make build-app`, which downloads Sparkle 2.9.0 into `.build/sparkle/`, passes the `sparkle` build tag, embeds `Sparkle.framework`, and ad-hoc signs the finished app bundle.
 
+### Sharing the build cache between worktrees
+
+Go includes a package's directory in its cache key, so by default every new
+worktree recompiles all of Vekil. With `-trimpath` the key uses the import path
+instead, and worktrees at the same revision share compiled packages. `make`
+targets add the flag outside CI, and `.claude/settings.json` sets it for Claude
+Code sessions. Set it for your shell too, because mixing trimmed and untrimmed
+commands compiles everything twice:
+
+```bash
+export GOFLAGS=-trimpath
+```
+
+Panic traces then print import paths instead of absolute paths. CI keeps the
+default flags because it always checks out to the same directory.
+
 ## Test
 
 ```bash
@@ -34,7 +50,7 @@ scripts/tests/live-policy-routing-smoke-test.sh omitted  # repeat without tier e
 scripts/tests/live-policy-routing-responses-effort-smoke-test.sh  # deterministic Responses low/high routing gate
 ```
 
-`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. Pass `--workers` or `--chunk-size` to the script to tune it.
+`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. `make test` runs each proxy process with `GOMAXPROCS=2`, which costs less CPU than the default of one per core at the same wall time; set `GOMAXPROCS` to override it, and `make test-race` keeps the Go default so the race detector sees full parallelism. Pass `--workers` or `--chunk-size` to the script to tune it.
 
 `RUN` takes a `go test -run` pattern for top-level test names and applies it to every package. Use it instead of `go test ./proxy -run` for broad patterns, because `go test` runs the selected `proxy` tests one after another. For a subtest pattern such as `TestMapStopReason/stop`, use `go test -run`.
 
@@ -309,11 +325,13 @@ After the release gate passes, require at least 5,000 completed observations per
 ## Lint
 
 ```bash
-python3 -m venv .build/comment-lint
-.build/comment-lint/bin/python -m pip install -r scripts/comment-lint-requirements.txt
-make lint PYTHON=.build/comment-lint/bin/python
-make lint-comments PYTHON=.build/comment-lint/bin/python
+make lint
+make lint-comments
 ```
+
+The first run installs the pinned `scripts/comment-lint-requirements.txt` into
+`.build/comment-lint`. Pass `PYTHON=<interpreter>` to use an environment that
+already has them.
 
 The comment ratchet reached zero. Lint now checks the full first-party source
 tree, including unchanged tracked files and non-ignored untracked files, for

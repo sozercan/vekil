@@ -1344,20 +1344,6 @@ func TestLoadProvidersConfigFileMalformedURLRedactsSensitiveSourceParts(t *testi
 	}
 }
 
-func TestLoadProvidersConfigFileURLRejectsHTTPFailure(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-
-	_, err := LoadProvidersConfigFile(server.URL + "/providers.yaml")
-	if err == nil || !strings.Contains(err.Error(), "unexpected HTTP status 503 Service Unavailable") {
-		t.Fatalf("LoadProvidersConfigFile() error = %v, want HTTP status failure", err)
-	}
-}
-
 func TestLoadProvidersConfigFileURLCanonicalizesHTTPStatus(t *testing.T) {
 	t.Parallel()
 

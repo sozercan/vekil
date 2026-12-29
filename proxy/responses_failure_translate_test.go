@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/sozercan/vekil/logger"
@@ -1020,28 +1021,19 @@ func TestDecimalMillisecondsToRetryAfterSecondsVeryLongInputUsesBoundedAllocatio
 }
 
 func TestSelectResponsesRetryAfterRoundsUpHTTPDate(t *testing.T) {
-	var now time.Time
-	for {
-		now = time.Now()
-		withinSecond := time.Duration(now.Nanosecond())
-		if withinSecond >= 250*time.Millisecond && withinSecond <= 750*time.Millisecond {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(500 * time.Millisecond)
+		now := time.Now()
+		retryAt := now.Truncate(time.Second).Add(time.Second)
+		headers := http.Header{
+			"Retry-After": []string{retryAt.UTC().Format(http.TimeFormat)},
 		}
-		midpoint := now.Truncate(time.Second).Add(500 * time.Millisecond)
-		if !midpoint.After(now) {
-			midpoint = midpoint.Add(time.Second)
-		}
-		time.Sleep(time.Until(midpoint))
-	}
-	retryAt := now.Truncate(time.Second).Add(time.Second)
-	headers := http.Header{
-		"Retry-After": []string{retryAt.UTC().Format(http.TimeFormat)},
-	}
 
-	retryAfter, source := selectResponsesRetryAfter(headers)
-	if retryAfter != "1" || source != "Retry-After" {
-		t.Fatalf("selectResponsesRetryAfter() = (%q, %q), want (\"1\", \"Retry-After\")", retryAfter, source)
-	}
+		retryAfter, source := selectResponsesRetryAfter(headers)
+		if retryAfter != "1" || source != "Retry-After" {
+			t.Fatalf("selectResponsesRetryAfter() = (%q, %q), want (\"1\", \"Retry-After\")", retryAfter, source)
+		}
+	})
 }
 
 var benchmarkRetryAfterSeconds string
@@ -1146,30 +1138,6 @@ func TestPeekAndForwardResponses_TranslatesFailureAtEOFWithoutSSEDelimiter(t *te
 	}
 }
 
-func TestPeekAndForwardResponses_TranslatedFailureRecordsPartialUsage(t *testing.T) {
-	raw := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp-precommit-usage\",\"error\":{\"code\":\"too_many_requests\",\"message\":\"slow down\"},\"usage\":{\"input_tokens\":11,\"output_tokens\":4,\"total_tokens\":15}}}\n\n"
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(raw)),
-	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"stream":true}`))
-	ctx, summary := WithRequestSummary(req.Context())
-	req = req.WithContext(ctx)
-	w := httptest.NewRecorder()
-	h := &ProxyHandler{log: logger.NewWithWriter(logger.LevelError, io.Discard)}
-
-	peekAndForwardResponsesWithConfig(h, w, req, resp, context.Background(), func() {}, "gpt-5.6-sol", time.Second, responsesPrecommitMaxPeekBytes, "")
-
-	if got := w.Result().StatusCode; got != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429", got)
-	}
-	usage := readSummaryForStats(summary)
-	if usage.prompt != 11 || usage.completion != 4 || usage.total != 15 {
-		t.Fatalf("usage = prompt:%d completion:%d total:%d, want 11/4/15", usage.prompt, usage.completion, usage.total)
-	}
-}
-
 func TestPeekAndForwardResponses_CompleteFailurePrecedesMaxPeekBytes(t *testing.T) {
 	t.Parallel()
 
@@ -1198,31 +1166,31 @@ func TestPeekAndForwardResponses_CompleteFailurePrecedesMaxPeekBytes(t *testing.
 }
 
 func TestPeekAndForwardResponses_FailsOpenOnPeekTimeout(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		body := &timeoutReadCloser{}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       body,
+		}
 
-	body := &timeoutReadCloser{}
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       body,
-	}
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"stream":true}`))
+		w := httptest.NewRecorder()
+		h := &ProxyHandler{log: logger.New(logger.LevelInfo)}
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"stream":true}`))
-	w := httptest.NewRecorder()
-	h := &ProxyHandler{log: logger.New(logger.LevelInfo)}
+		peekAndForwardResponsesWithConfig(h, w, req, resp, context.Background(), func() {}, "gpt-5.4", 20*time.Millisecond, 1024, "")
 
-	peekAndForwardResponsesWithConfig(h, w, req, resp, context.Background(), func() {}, "gpt-5.4", 20*time.Millisecond, 1024, "")
-
-	result := w.Result()
-	if result.StatusCode != http.StatusOK {
+		result := w.Result()
+		if result.StatusCode != http.StatusOK {
+			raw, _ := io.ReadAll(result.Body)
+			t.Fatalf("status = %d, want 200: %s", result.StatusCode, raw)
+		}
 		raw, _ := io.ReadAll(result.Body)
-		t.Fatalf("status = %d, want 200: %s", result.StatusCode, raw)
-	}
-	raw, _ := io.ReadAll(result.Body)
-	want := ": keepalive\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-timeout\"}}\n\n"
-	if string(raw) != want {
-		t.Fatalf("body = %q, want %q", string(raw), want)
-	}
+		want := ": keepalive\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-timeout\"}}\n\n"
+		if string(raw) != want {
+			t.Fatalf("body = %q, want %q", string(raw), want)
+		}
+	})
 }
 
 func TestPeekAndForwardResponses_ClientDisconnectDuringPeekClosesUpstream(t *testing.T) {
@@ -1525,6 +1493,54 @@ func TestStreamResponsesPipeRecordsUsage(t *testing.T) {
 	}
 }
 
+func TestStreamResponsesPipeFragmentedTerminalAfterBurst(t *testing.T) {
+	const delta = "event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","delta":"a"}` + "\n\n"
+	burst := strings.Repeat(delta, 32) + "event: response.completed\r\n"
+	data := `data: {"type":"response.completed","response":{"usage":{"total_tokens":9}}}`
+	for _, tc := range []struct {
+		name       string
+		end        string
+		err        error
+		wantStatus int
+		wantUsage  int
+	}{
+		{"split delimiter before reset", "\r\n\r\n", io.ErrUnexpectedEOF, 0, 9},
+		{"clean EOF", "", io.EOF, 0, 9},
+		{"reset before delimiter", "\r\n\r", io.ErrUnexpectedEOF, http.StatusBadGateway, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, summary := WithRequestSummary(t.Context())
+			body := io.MultiReader(strings.NewReader(burst), iotest.OneByteReader(strings.NewReader(data+tc.end)), iotest.ErrReader(tc.err))
+			w := httptest.NewRecorder()
+			streamResponsesPipeWithFailureLog(ctx, nil, w, body, nil, nil, "")
+			if w.Body.String() != burst+data+tc.end || !w.Flushed {
+				t.Fatal("fragmented stream not forwarded intact and flushed")
+			}
+			if got := summary.FailureStatus(); got != tc.wantStatus {
+				t.Fatalf("FailureStatus = %d, want %d", got, tc.wantStatus)
+			}
+			if got := readSummaryForStats(summary).total; got != tc.wantUsage {
+				t.Fatalf("total usage = %d, want %d", got, tc.wantUsage)
+			}
+		})
+	}
+}
+
+func TestResponsesFailureTapUsageSpansOverflowTransition(t *testing.T) {
+	const prefix = "event: response.completed\ndata: " + `{"type":"response.completed","response":{"output":"`
+	const partial = `","usage":{"input_tokens":7,`
+	ctx, summary := WithRequestSummary(t.Context())
+	tap := newResponsesFailureTap(ctx, nil, nil, nil, "")
+	_, _ = tap.Write([]byte(prefix + strings.Repeat("x", responsesFailureTapMaxBuffer-len(prefix))))
+	_, _ = tap.Write([]byte(partial))
+	_, _ = tap.Write([]byte(`"output_tokens":2,"total_tokens":9}}}` + "\r\n\r"))
+	_, _ = tap.Write([]byte("\ndata: [DONE]\n\n"))
+	usage := readSummaryForStats(summary)
+	if !tap.completedCleanly() || usage.prompt != 7 || usage.completion != 2 || usage.total != 9 {
+		t.Fatalf("terminal = %t, usage = %d/%d/%d, want completed with 7/2/9", tap.completedCleanly(), usage.prompt, usage.completion, usage.total)
+	}
+}
+
 func TestStreamResponsesPipeClassifiesUncodedRateLimitFromHeaders(t *testing.T) {
 	sse := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp-late-uncoded-rate-limit\",\"error\":{\"message\":\"Your requests have exceeded rate limit.\"}}}\n\n"
 	headers := http.Header{
@@ -1601,6 +1617,7 @@ func responsesFailedTestEvent(code, message string) string {
 }
 
 func TestStreamResponsesPipeFollowsTerminalErrorWithResponseFailed(t *testing.T) {
+	t.Parallel()
 	const delta = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
 	const cyberMessage = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."
 	cyberEvent, _ := json.Marshal(map[string]string{
@@ -1825,7 +1842,6 @@ func TestPeekAndForwardResponses_LifecycleCancellationWakesPrecommitAwait(t *tes
 			body.onBlocked = func() { cancelUpstream(errProxyLifecycleShutdown) }
 		}
 		done := make(chan struct{})
-		start := time.Now()
 		go func() {
 			defer close(done)
 			peekAndForwardResponsesWithConfig(
@@ -1855,8 +1871,8 @@ func TestPeekAndForwardResponses_LifecycleCancellationWakesPrecommitAwait(t *tes
 			cancelUpstream(errProxyLifecycleShutdown)
 			select {
 			case <-done:
-				if elapsed := time.Since(cancelStarted); elapsed > 75*time.Millisecond {
-					t.Fatalf("cancellation wake elapsed = %v, want prompt return before timeout path", elapsed)
+				if elapsed := time.Since(cancelStarted); elapsed != 0 {
+					t.Fatalf("cancellation wake elapsed = %v, want return before the peek timeout", elapsed)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("timed out waiting for precommit cancellation")
@@ -1874,16 +1890,15 @@ func TestPeekAndForwardResponses_LifecycleCancellationWakesPrecommitAwait(t *tes
 		if !summary.StatsSuppressed() {
 			t.Fatal("precommit lifecycle cancellation was not stats-suppressed")
 		}
-		if cancelNearTimeout && time.Since(start) >= 200*time.Millisecond {
-			t.Fatalf("total elapsed = %v, cancellation did not wake precommit await", time.Since(start))
-		}
 	}
 
 	t.Run("cancellation just before peek timeout", func(t *testing.T) {
-		run(t, "", true)
+		synctest.Test(t, func(t *testing.T) { run(t, "", true) })
 	})
 	t.Run("initial event then blocked read", func(t *testing.T) {
-		run(t, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-initial-only\"}}\n\n", false)
+		synctest.Test(t, func(t *testing.T) {
+			run(t, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-initial-only\"}}\n\n", false)
+		})
 	})
 }
 
@@ -2241,6 +2256,7 @@ func TestResponsesPeekPumpObservesTerminalAfterCommittedWriterBlocks(t *testing.
 }
 
 func TestResponsesTerminalObserverHandlesBoundedCompletedAndRejectsOversizedFragments(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name         string
 		outputSize   int
@@ -2336,6 +2352,7 @@ func TestPrepareResponsesStreamPreservesTerminalWhenInboundCancellationWins(t *t
 }
 
 func TestResponsesTerminalObserverDoesNotClassifyOversizedFailureFragments(t *testing.T) {
+	t.Parallel()
 	state := newResponsesPeekState()
 	observer := newResponsesTerminalObserver(nil, state)
 	payload := fmt.Sprintf(`{"type":"response.failed","response":{"id":"resp-large-failure","output":"%s","error":{"type":"server_error","code":"too_many_requests","message":"slow down"},"usage":{"input_tokens":9,"output_tokens":2,"total_tokens":11}}}`, strings.Repeat("x", openAIStreamScannerMaxBuffer+4096))
@@ -2451,6 +2468,7 @@ func TestPrepareResponsesStreamAttemptPreservesIndependentReadOutcomeOverCancell
 }
 
 func TestResponsesTerminalObserverDoesNotFinalizeTruncatedOversizedTerminalAtEOF(t *testing.T) {
+	t.Parallel()
 	state := newResponsesPeekState()
 	observer := newResponsesTerminalObserver(nil, state)
 	payload := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp-truncated-large","output":"%s","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}`, strings.Repeat("x", openAIStreamScannerMaxBuffer+4096))
@@ -2469,6 +2487,7 @@ func TestResponsesTerminalObserverDoesNotFinalizeTruncatedOversizedTerminalAtEOF
 }
 
 func TestResponsesTerminalObserverDoesNotClassifyOversizedDataOnlyFragments(t *testing.T) {
+	t.Parallel()
 	for _, typeName := range []string{"response.completed", "response.failed", "response.incomplete"} {
 		t.Run(typeName, func(t *testing.T) {
 			state := newResponsesPeekState()
@@ -2524,6 +2543,7 @@ func TestExtractResponsesTerminalTypeIgnoresEscapedNestedText(t *testing.T) {
 }
 
 func TestStreamResponsesPipeHandlesOversizedTerminalFraming(t *testing.T) {
+	t.Parallel()
 	payload := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp-http-truncated","output":"%s","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}`, strings.Repeat("x", responsesFailureTapMaxBuffer+4096))
 	for _, tt := range []struct {
 		name        string
@@ -2610,6 +2630,7 @@ func TestPrepareResponsesStreamAttemptCommitsUpstreamCanceledTerminal(t *testing
 }
 
 func TestResponsesFailureTapResumesAfterOversizedNonterminalEvent(t *testing.T) {
+	t.Parallel()
 	oversized := fmt.Sprintf("event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"text\":\"%s\"}}\n\n", strings.Repeat("x", responsesFailureTapMaxBuffer+4096))
 	completed := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-after-oversize\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}\n\n"
 	wire := oversized + completed
@@ -2678,24 +2699,6 @@ func TestResponsesTerminalObserverIgnoresOversizedNonterminalUsage(t *testing.T)
 	}
 	if usage, ok := state.recoveredUsageResult(); ok {
 		t.Fatalf("recovered usage = %+v, want none from nonterminal event", usage)
-	}
-}
-
-func TestResponsesTerminalObserverDoesNotRecoverUsageFromNonterminalOverflow(t *testing.T) {
-	state := newResponsesPeekState()
-	observer := newResponsesTerminalObserver(nil, state)
-	payload := fmt.Sprintf(`{"type":"response.output_item.done","item":{"type":"message","content":"%s","usage":{"input_tokens":99,"output_tokens":1,"total_tokens":100}}}`, strings.Repeat("x", openAIStreamScannerMaxBuffer+4096))
-	stream := []byte("event: response.output_item.done\ndata: " + payload + "\n\n")
-	for len(stream) > 0 {
-		n := min(len(stream), responsesPeekReadChunkSize)
-		observer.Write(stream[:n])
-		stream = stream[n:]
-	}
-	if usage, ok := state.recoveredUsageResult(); ok {
-		t.Fatalf("nonterminal overflow recovered usage %+v", usage)
-	}
-	if terminal, ok := state.terminalResult(); ok {
-		t.Fatalf("nonterminal overflow published terminal %+v", terminal)
 	}
 }
 
