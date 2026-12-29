@@ -223,6 +223,50 @@ func TestStripUnsupportedResponsesRequestFieldsHandlesEscapedPolicyValues(t *tes
 	})
 }
 
+func TestStripResponsesInternalChatMessageMetadataPassthrough(t *testing.T) {
+	t.Parallel()
+
+	const unchanged = ` [ {"z":1,"z":2,"a":"\u003c"}, {"text":"internal_chat_message_metadata_passthrough"} ] `
+	for _, tc := range []struct {
+		name, input, want string
+		count             int
+		wantErr           bool
+	}{
+		{
+			name:  "unchanged including token in text",
+			input: unchanged, want: unchanged,
+		},
+		{
+			name: "mixed literal and escaped siblings",
+			input: `[{"internal_chat_message_metadata_passthrough":null},
+				{"z":1,"z":2,"a":"\u003c"},
+				{"nested":[{"internal\u005Fchat_message_metadata_passthrough":true,"keep":1}]},
+				{"nested":{"internal_chat_message_metadata_pass\u0074hrough":{}}}]`,
+			want:  `[{},{"z":1,"z":2,"a":"\u003c"},{"nested":[{"keep":1}]},{"nested":{}}]`,
+			count: 3,
+		},
+		{
+			name:  "duplicate keys in changed object",
+			input: `{"z":1,"internal_chat_message_metadata_passthrough":{},"a":2,"z":3,"\u0069nternal_chat_message_metadata_passthrough":false}`,
+			want:  `{"a":2,"z":3}`,
+			count: 1,
+		},
+		{name: "malformed without token", input: `[{"nested":}]`, want: `[{"nested":}]`, wantErr: true},
+		{name: "malformed with token", input: `{"internal_chat_message_metadata_passthrough":1,}`, want: `{"internal_chat_message_metadata_passthrough":1,}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := json.RawMessage(tc.input)
+			got, count, err := stripResponsesInternalChatMessageMetadataPassthrough(input)
+			if (err != nil) != tc.wantErr || count != tc.count || string(got) != tc.want {
+				t.Fatalf("got (%q, %d, %v), want (%q, %d, error=%t)", got, count, err, tc.want, tc.count, tc.wantErr)
+			}
+			if string(input) != tc.input {
+				t.Fatalf("mutated input: %s", input)
+			}
+		})
+	}
+}
+
 func TestPrepareResponsesRequestBuildsHeaderAndStreamingPlan(t *testing.T) {
 	t.Parallel()
 
