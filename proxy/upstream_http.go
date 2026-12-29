@@ -915,11 +915,12 @@ func (h *ProxyHandler) writeOpenAIChatCompletionResponse(ctx context.Context, w 
 		return err
 	}
 	return writePassthroughSniffingUsage(w, resp, func(body []byte) ([]byte, bool) {
-		observeChatCopilotUsage(ctx, body)
-		if usage, canonical := inspectCanonicalOpenAIChatCompletionResponse(body, requestedModel); canonical {
+		if usage, copilot, canonical := inspectCanonicalOpenAIChatCompletionResponse(body, requestedModel); canonical {
+			observeCopilotUsage(ctx, copilot)
 			observeOpenAIUsage(ctx, &usage)
 			return body, false
 		}
+		observeChatCopilotUsage(ctx, body)
 		out, changed, err := normalizeOpenAIChatCompletionResponse(body, requestedModel, time.Now())
 		if err != nil {
 			observeOpenAIUsage(ctx, sniffOpenAIUsage(body))
