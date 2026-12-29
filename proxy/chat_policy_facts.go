@@ -718,41 +718,32 @@ func fitPolicyFactsToSerializedBudget(facts *policyClassifierFacts, maxBytes int
 	}
 	facts.Truncation.SerializedBudget = true
 
-	for len(facts.FunctionTools) > 0 && len(encoded) > maxBytes {
-		last := len(facts.FunctionTools) - 1
-		facts.FunctionTools[last] = policyFactTool{}
-		facts.FunctionTools = facts.FunctionTools[:last]
-		facts.Counts.IncludedFunctionTools = len(facts.FunctionTools)
+	if len(facts.FunctionTools) > 0 {
 		facts.Truncation.FunctionTools = true
-		encoded, err = facts.marshal()
-		if err != nil {
+		fits, err := fitPolicyFactPrefix(facts, maxBytes, &facts.FunctionTools, &facts.Counts.IncludedFunctionTools)
+		if fits || err != nil {
 			return err
 		}
 	}
-
-	for len(facts.Anchors) > 0 && len(encoded) > maxBytes {
-		last := len(facts.Anchors) - 1
-		facts.Anchors[last] = policyFactMessage{}
-		facts.Anchors = facts.Anchors[:last]
-		facts.Counts.IncludedAnchorMessages = len(facts.Anchors)
+	if len(facts.Anchors) > 0 {
 		facts.Truncation.Anchors = true
-		encoded, err = facts.marshal()
-		if err != nil {
+		fits, err := fitPolicyFactPrefix(facts, maxBytes, &facts.Anchors, &facts.Counts.IncludedAnchorMessages)
+		if fits || err != nil {
 			return err
 		}
 	}
-	for len(facts.RecentMessages) > 0 && len(encoded) > maxBytes {
+	for len(facts.RecentMessages) > 0 {
 		facts.RecentMessages[0] = policyFactMessage{}
 		facts.RecentMessages = facts.RecentMessages[1:]
 		facts.Counts.IncludedRecentMessages = len(facts.RecentMessages)
 		facts.Truncation.RecentMessages = true
 		encoded, err = facts.marshal()
-		if err != nil {
+		if err != nil || len(encoded) <= maxBytes {
 			return err
 		}
 	}
 
-	if len(encoded) > maxBytes && facts.CurrentUserTask != nil && facts.CurrentUserTask.Text != "" {
+	if facts.CurrentUserTask != nil && facts.CurrentUserTask.Text != "" {
 		original := facts.CurrentUserTask.Text
 		best, ok, searchErr := largestPolicyUTF8PrefixThatFits(original, func(candidate string) (bool, error) {
 			facts.CurrentUserTask.Text = candidate
@@ -776,11 +767,36 @@ func fitPolicyFactsToSerializedBudget(facts *policyClassifierFacts, maxBytes int
 				return err
 			}
 		}
+		if len(encoded) <= maxBytes {
+			return nil
+		}
 	}
-	if len(encoded) > maxBytes {
-		return fmt.Errorf("policy facts metadata exceeds max_request_bytes")
+	return fmt.Errorf("policy facts metadata exceeds max_request_bytes")
+}
+
+func fitPolicyFactPrefix[T any](facts *policyClassifierFacts, maxBytes int, items *[]T, included *int) (bool, error) {
+	all := *items
+	lo, hi := 0, len(all)-1
+	best := -1
+	for n := hi; lo <= hi; n = lo + (hi-lo)/2 {
+		*items = all[:n]
+		*included = n
+		encoded, err := facts.marshal()
+		if err != nil {
+			return false, err
+		}
+		if len(encoded) <= maxBytes {
+			best = n
+			lo = n + 1
+		} else {
+			hi = n - 1
+		}
 	}
-	return nil
+	keep := max(best, 0)
+	clear(all[keep:])
+	*items = all[:keep]
+	*included = keep
+	return best >= 0, nil
 }
 
 func largestPolicyUTF8PrefixThatFits(value string, fits func(string) (bool, error)) (string, bool, error) {
