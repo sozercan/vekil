@@ -102,6 +102,136 @@ func rewriteOpenAIChatCompletionModelIdentity(payload map[string]json.RawMessage
 	return true
 }
 
+func (n *openAIChatCompletionChunkNormalizer) normalizeStream(eventType, data string) (out string, changed, noUsage bool) {
+	if n != nil && !n.syntheticStreamID && openAIChatStreamEventMayCarryChunk(eventType) && strings.Contains(data, `"object"`) {
+		if noUsage, ok := n.acceptCanonicalChunk([]byte(data)); ok {
+			return data, false, noUsage
+		}
+	}
+	out, changed = n.normalize(eventType, data)
+	return out, changed, false
+}
+
+func (n *openAIChatCompletionChunkNormalizer) acceptCanonicalChunk(data []byte) (noUsage, accepted bool) {
+	object, ok := newStrictRawJSONObjectScanner(data)
+	var id, model []byte
+	var created int64
+	var kind, choices, fingerprint, tier, usage, copilotUsage bool
+	noUsage = true
+	for ok {
+		key, start, done, valid := object.nextKey()
+		if !valid {
+			break
+		}
+		if done {
+			if !object.atEnd() || id == nil || model == nil || created == 0 || !kind || !choices {
+				break
+			}
+			if string(id) != n.streamID {
+				n.streamID = string(id)
+			}
+			if string(model) != n.model {
+				n.model = string(model)
+			}
+			n.created = created
+			return noUsage, true
+		}
+		if string(key) == "choices" {
+			if choices {
+				break
+			}
+			object.pos, choices = inspectCanonicalChatChunkChoices(data, start)
+			ok = choices
+			continue
+		}
+		raw, valid := object.value(start)
+		if !valid {
+			break
+		}
+		switch string(key) {
+		case "id":
+			ok = id == nil && rawJSONNonEmptyString(raw)
+			if ok {
+				id = bytes.TrimSpace(raw[1 : len(raw)-1])
+			}
+		case "model":
+			ok = model == nil && rawJSONNonEmptyString(raw)
+			if ok {
+				model = bytes.TrimSpace(raw[1 : len(raw)-1])
+			}
+		case "object":
+			ok = !kind && rawJSONStringIs(raw, openAIChatCompletionChunkObject)
+			kind = true
+		case "created":
+			value, err := strconv.ParseInt(string(raw), 10, 64)
+			ok = created == 0 && err == nil && value > 0
+			created = value
+		case "usage":
+			ok = !usage && (raw[0] == '{' || string(raw) == "null")
+			usage = true
+			noUsage = noUsage && string(raw) == "null"
+		case "copilot_usage":
+			ok = !copilotUsage && (raw[0] == '{' || string(raw) == "null")
+			copilotUsage = true
+			noUsage = noUsage && string(raw) == "null"
+		case "system_fingerprint":
+			ok = !fingerprint && (raw[0] == '"' || string(raw) == "null")
+			fingerprint = true
+		case "service_tier":
+			ok = !tier && (raw[0] == '"' || string(raw) == "null")
+			tier = true
+		default:
+			return false, false
+		}
+	}
+	return false, false
+}
+
+func inspectCanonicalChatChunkChoices(data []byte, start int) (int, bool) {
+	array, ok := newRawJSONCursor(data, start, '[')
+	for ok {
+		pos, done, valid := array.nextStart(']')
+		if !valid || done {
+			return array.pos, valid
+		}
+		array.pos, ok = inspectCanonicalChatChunkChoice(data, pos)
+	}
+	return 0, false
+}
+
+func inspectCanonicalChatChunkChoice(data []byte, pos int) (int, bool) {
+	choice, ok := rawJSONObjectAt(data, pos, 3)
+	var index, delta, finish, logprobs bool
+	for ok {
+		key, start, done, valid := choice.nextKey()
+		if !valid || done {
+			return choice.pos, valid && index && delta
+		}
+		raw, valid := choice.value(start)
+		if !valid {
+			break
+		}
+		switch string(key) {
+		case "index":
+			value, valid := rawJSONInt(raw)
+			ok = !index && valid && value >= 0
+			index = true
+		case "delta":
+			ok = !delta && raw[0] == '{'
+			delta = true
+		case "finish_reason":
+			ok = !finish && (raw[0] == '"' || string(raw) == "null")
+			finish = true
+		case "logprobs":
+			ok = !logprobs && (raw[0] == '{' || string(raw) == "null")
+			logprobs = true
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
 func (n *openAIChatCompletionChunkNormalizer) normalize(eventType, data string) (string, bool) {
 	if n == nil || !openAIChatStreamEventMayCarryChunk(eventType) {
 		return data, false
