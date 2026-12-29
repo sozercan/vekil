@@ -15,6 +15,8 @@ make vet     # go vet ./...
 make lint    # vet + prose-comment ban (see docs/development.md)
 ```
 
+Run bare `go` commands with `GOFLAGS=-trimpath`, as `make` does, so worktrees share one build cache.
+
 `go test ./proxy` runs its tests one after another, so use `make test` or `make test-race` with `RUN` for anything wider than a few tests.
 
 Other targets are in the `Makefile`. Scoped suites, race matrices, and benchmark baselines are in [`docs/development.md`](docs/development.md) — load it before running anything narrower than `make test`, because the suite-name regexes are not guessable.
