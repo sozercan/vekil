@@ -45,7 +45,6 @@ var (
 	_ = flag.String("c", "", "test-only Codex config argument")
 	_ = flag.String("m", "", "test-only Codex model argument")
 	_ = flag.Bool("no-auto-update", false, "test-only Copilot argument")
-	_ = flag.Bool("no-remote", false, "test-only Copilot argument")
 	_ = flag.Bool("no-remote-export", false, "test-only Copilot argument")
 	_ = flag.Bool("disable-builtin-mcps", false, "test-only Copilot argument")
 	_ = flag.String("secret-env-vars", "", "test-only Copilot argument")

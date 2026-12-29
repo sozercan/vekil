@@ -110,7 +110,6 @@ func (CopilotAdapter) Prepare(input PrepareInput) (PreparedProcess, error) {
 	args := append([]string(nil), executable.prefixArgs...)
 	args = append(args,
 		"--no-auto-update",
-		"--no-remote",
 		"--no-remote-export",
 		"--disable-builtin-mcps",
 		"--secret-env-vars="+strings.Join(secretNames, ","),
@@ -228,6 +227,7 @@ func validateCopilotForwardedArgs(args []string) error {
 				arg == "--session-id" || strings.HasPrefix(arg, "--session-id="),
 				arg == "--remote" || strings.HasPrefix(arg, "--remote="),
 				arg == "--remote-export" || strings.HasPrefix(arg, "--remote-export="),
+				arg == "--sync-session" || strings.HasPrefix(arg, "--sync-session="),
 				arg == "--share" || strings.HasPrefix(arg, "--share="), arg == "--share-gist":
 				return fmt.Errorf("remote, session-ID, or shared Copilot modes are not supported by an ephemeral Vekil launcher")
 			case arg == "--acp":

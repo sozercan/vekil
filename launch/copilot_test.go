@@ -60,10 +60,13 @@ func TestCopilotAdapterPrepareResponses(t *testing.T) {
 			t.Fatalf("EnvUnset missing %q: %#v", key, prepared.EnvUnset)
 		}
 	}
-	for _, want := range []string{"--no-auto-update", "--no-remote", "--no-remote-export", "--disable-builtin-mcps"} {
+	for _, want := range []string{"--no-auto-update", "--no-remote-export", "--disable-builtin-mcps"} {
 		if !containsString(prepared.Args, want) {
 			t.Fatalf("Copilot args missing %q: %#v", want, prepared.Args)
 		}
+	}
+	if containsString(prepared.Args, "--no-remote") {
+		t.Fatalf("Copilot args include --no-remote, which CLI 1.0.103 through 1.0.119 reject: %#v", prepared.Args)
 	}
 	joined := strings.Join(prepared.Args, "\n")
 	if strings.Contains(joined, "test-token-placeholder") {
@@ -270,6 +273,7 @@ func TestCopilotAdapterRejectsManagedOverridesAndRemoteModes(t *testing.T) {
 		{name: "attached session id", args: []string{"--session-id=56d7498d-6b2e-47ca-92a6-92ddee84ab25"}, want: "remote, session-ID, or shared"},
 		{name: "remote", args: []string{"--remote"}, want: "remote, session-ID, or shared"},
 		{name: "remote export", args: []string{"--remote-export"}, want: "remote, session-ID, or shared"},
+		{name: "sync session", args: []string{"--sync-session"}, want: "remote, session-ID, or shared"},
 		{name: "share", args: []string{"--share-gist"}, want: "remote, session-ID, or shared"},
 		{name: "acp", args: []string{"--acp"}, want: "ACP server"},
 		{name: "login", args: []string{"login"}, want: "not an agent session"},

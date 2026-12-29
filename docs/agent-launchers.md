@@ -415,15 +415,18 @@ explicit model ID. The launcher uses that mode as follows:
 - `COPILOT_OFFLINE=true` disables GitHub authentication, telemetry, web tools,
   GitHub MCP, and auto-update network activity.
 
-The command line also disables auto-update, remote control/export, and built-in
-MCPs. `--secret-env-vars` removes the local token plus provider and GitHub
+The command line also disables auto-update, remote export, and built-in MCPs.
+Offline mode keeps remote control unavailable; the launcher does not pass
+`--no-remote`, because CLI 1.0.103 through 1.0.119 reject it.
+`--secret-env-vars` removes the local token plus provider and GitHub
 credential names from shell and MCP subprocesses. Inherited GitHub, OpenAI,
 Anthropic, Azure, provider, and telemetry-header credentials are removed.
 
 Foreground local resume and continue arguments are forwarded. Forwarded model,
-custom-agent, connect/session-ID, remote/export/share, ACP-server, and non-agent
-subcommands remain rejected. Copilot's offline launch mode cannot resume remote
-task IDs even though `--resume` accepts task IDs as well as local session IDs.
+custom-agent, connect/session-ID, remote/export/sync/share, ACP-server, and
+non-agent subcommands remain rejected. Copilot's offline launch mode cannot
+resume remote task IDs even though `--resume` accepts task IDs as well as local
+session IDs.
 
 ## Antigravity CLI
 
