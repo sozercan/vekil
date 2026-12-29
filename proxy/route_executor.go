@@ -3350,7 +3350,11 @@ func routeAdapterMayExplicitlyReject(target targetBinding, endpoint string, stat
 }
 
 func routeAdapterCertifiesHTTPRejection(target targetBinding, endpoint string, response *capturedRouteResponse) bool {
-	if response == nil || target.provider == nil || response.bodyIncomplete || !routeHTTPRejectionBodyAllowsReplay(response) {
+	return target.provider != nil && providerCertifiesHTTPRejection(target.provider.kind, endpoint, response)
+}
+
+func providerCertifiesHTTPRejection(kind providerType, endpoint string, response *capturedRouteResponse) bool {
+	if response == nil || response.bodyIncomplete || !routeHTTPRejectionBodyAllowsReplay(response) {
 		return false
 	}
 	if response.statusCode == http.StatusTooManyRequests {
@@ -3360,7 +3364,7 @@ func routeAdapterCertifiesHTTPRejection(target targetBinding, endpoint string, r
 		return false
 	}
 	supported := false
-	switch target.provider.kind {
+	switch kind {
 	case providerTypeCopilot, providerTypeAzureOpenAI, providerTypeOpenAICompatible:
 		supported = endpoint == providerEndpointResponses || endpoint == providerEndpointChatCompletions
 	case providerTypeAnthropicCompatible:

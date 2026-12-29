@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -153,7 +154,7 @@ func durationSecondsCeil(delay time.Duration) int64 {
 }
 
 func drainAndClose(body io.ReadCloser) {
-	_ = captureAndDrainResponseBody(body, upstreamErrorDetailMaxBodyBytes, 0)
+	_, _ = captureAndDrainResponseBody(body, upstreamErrorDetailMaxBodyBytes, 0)
 }
 
 func drainReaderAndClose(reader io.Reader, body io.ReadCloser) {
@@ -256,6 +257,7 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 				return blocked, err
 			}
 		}
+		requireProof := inference && req.Method == http.MethodPost && taskUsageEndpoint(req) != providerEndpointMessagesCount
 		resp, err := h.sendRetryRequest(req, inference)
 		h.finishCopilotInference(req, resp, err, permit)
 		if err == nil {
@@ -276,6 +278,14 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 				return nil, err
 			}
 			if attempt < maxRetries-1 {
+				if requireProof && !inferenceDialFailure(err) {
+					admission, cancel := copilotInferenceAdmissionContext(req)
+					defer cancel()
+					if ctxErr := admission.Err(); ctxErr != nil {
+						return nil, ctxErr
+					}
+					return nil, err
+				}
 				delay := backoff(retryDelay, attempt)
 				if !retryDelayFitsBudget(req.Context(), delay) {
 					return nil, err
@@ -319,7 +329,13 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 			if !retryDelayFitsBudget(req.Context(), delay) {
 				return resp, nil
 			}
-			drainAndClose(resp.Body)
+			if requireProof {
+				if !captureInferenceRejection(req, resp, upstreamErr) {
+					return nil, upstreamErr
+				}
+			} else {
+				drainAndClose(resp.Body)
+			}
 			if req.Context().Err() != nil {
 				return nil, upstreamErr
 			}
@@ -339,6 +355,31 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 		}
 	}
 	return nil, lastErr
+}
+
+func inferenceDialFailure(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+func captureInferenceRejection(req *http.Request, resp *http.Response, upstreamErr *upstreamError) bool {
+	body, eof := captureAndDrainResponseBody(resp.Body, upstreamErrorDetailMaxBodyBytes+1, 0)
+	upstreamErr.body = body[:min(len(body), upstreamErrorDetailMaxBodyBytes)]
+	if !eof || len(body) > upstreamErrorDetailMaxBodyBytes || resp.ContentLength > 0 && int64(len(body)) != resp.ContentLength {
+		return false
+	}
+	if rawJSONMayContainFoldedUnderscoreToken(body, "copilot_usage") {
+		var envelope struct {
+			Billing json.RawMessage `json:"copilot_usage"`
+		}
+		if json.Unmarshal(body, &envelope) != nil || !rawJSONIsNullOrEmpty(envelope.Billing) {
+			return false
+		}
+	}
+	route, _ := providerRouteFromRequest(req)
+	return providerCertifiesHTTPRejection(providerType(route.kind), taskUsageEndpoint(req), &capturedRouteResponse{
+		statusCode: resp.StatusCode, header: resp.Header, body: body,
+	})
 }
 
 func (h *ProxyHandler) sendRetryRequest(req *http.Request, inference bool) (result *http.Response, resultErr error) {
@@ -643,21 +684,23 @@ func (e *upstreamError) Error() string {
 }
 
 func readRetryableUpstreamErrorBody(body io.ReadCloser) []byte {
-	return captureAndDrainResponseBody(body, upstreamErrorDetailMaxBodyBytes, upstreamErrorDetailDrainBytes)
+	data, _ := captureAndDrainResponseBody(body, upstreamErrorDetailMaxBodyBytes, upstreamErrorDetailDrainBytes)
+	return data
 }
 
 type responseBodyReadProgress struct {
 	captured        []byte
 	captureComplete bool
+	eof             bool
 }
 
-func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes int) []byte {
+func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes int) ([]byte, bool) {
 	if body == nil {
-		return nil
+		return nil, false
 	}
 	if captureBytes <= 0 {
 		_ = body.Close()
-		return nil
+		return nil, false
 	}
 	if drainBytes < 0 {
 		drainBytes = 0
@@ -689,9 +732,9 @@ func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes in
 		buf := make([]byte, min(totalRemaining, 32*1024))
 		captureComplete := false
 
-		sendProgress := func(captured []byte, complete bool) {
+		sendProgress := func(captured []byte, complete, eof bool) {
 			select {
-			case progress <- responseBodyReadProgress{captured: captured, captureComplete: complete}:
+			case progress <- responseBodyReadProgress{captured: captured, captureComplete: complete, eof: eof}:
 			case <-callerDone:
 			}
 		}
@@ -716,7 +759,7 @@ func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes in
 					closeBody()
 				}
 				if captureCount > 0 || (complete && !captureComplete) {
-					sendProgress(captured, complete)
+					sendProgress(captured, complete, err == io.EOF)
 				}
 				captureComplete = complete
 			}
@@ -724,7 +767,7 @@ func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes in
 			if err != nil {
 				closeBody()
 				if !captureComplete {
-					sendProgress(nil, true)
+					sendProgress(nil, true, err == io.EOF)
 				}
 				return
 			}
@@ -732,7 +775,7 @@ func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes in
 
 		if !captureComplete {
 			closeBody()
-			sendProgress(nil, true)
+			sendProgress(nil, true, false)
 		}
 	}()
 
@@ -742,10 +785,10 @@ func captureAndDrainResponseBody(body io.ReadCloser, captureBytes, drainBytes in
 		case update := <-progress:
 			captured = append(captured, update.captured...)
 			if update.captureComplete {
-				return captured
+				return captured, update.eof
 			}
 		case <-timedOut:
-			return captured
+			return captured, false
 		}
 	}
 }

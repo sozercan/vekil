@@ -25,9 +25,14 @@ func TestTaskUsagePublicChatIncludesFailedRetry(t *testing.T) {
 			_, _ = io.WriteString(w, `{"data":[{"id":"usage-model","supported_endpoints":["/chat/completions"]}]}`)
 			return
 		}
-		if calls.Add(1) == 1 {
+		switch calls.Add(1) {
+		case 1:
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = io.WriteString(w, `{"error":{"code":"rate_limit_exceeded"},"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3},"copilot_usage":{"total_nano_aiu":3,"compute_units":1}}`)
+			return
+		case 2:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"code":"rate_limit_exceeded"}}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"id":"usage-response","model":"usage-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8},"copilot_usage":{"total_nano_aiu":9,"compute_units":2,"token_details":[{"model":"private-accounting-model"}]}}`)
@@ -40,13 +45,19 @@ func TestTaskUsagePublicChatIncludesFailedRetry(t *testing.T) {
 	t.Cleanup(h.BeginShutdown)
 	h.maxRetries, h.retryBaseDelay = 2, time.Nanosecond
 	w := httptest.NewRecorder()
-	h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"usage-model","messages":[{"role":"user","content":"hello"}]}`)))
+	const request = `{"model":"usage-model","messages":[{"role":"user","content":"hello"}]}`
+	h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(request)))
+	if w.Code != http.StatusTooManyRequests || calls.Load() != 1 {
+		t.Fatalf("throttle with usage: status=%d sends=%d, want 429 and no replay", w.Code, calls.Load())
+	}
+	w = httptest.NewRecorder()
+	h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(request)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	snapshot := h.stats.snapshot().TaskUsage
 	totals := snapshot.Totals
-	if calls.Load() != 2 || snapshot.Inflight != 0 || totals.Sends != 2 || totals.Completed != 2 || totals.Errors != 1 || totals.Throttled != 1 || totals.ReportedUsageSends != 2 {
+	if calls.Load() != 3 || snapshot.Inflight != 0 || totals.Sends != 3 || totals.Completed != 3 || totals.Errors != 2 || totals.Throttled != 2 || totals.ReportedUsageSends != 2 {
 		t.Fatalf("retry ledger = %+v, calls=%d", snapshot, calls.Load())
 	}
 	if totals.Usage.PromptTokens != 7 || totals.Usage.CompletionTokens != 4 || totals.CopilotUsage.TotalNanoAIU != 12 || totals.CopilotUsage.ComputeUnits != 3 {
@@ -58,7 +69,7 @@ func TestTaskUsagePublicChatIncludesFailedRetry(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	h.HandleOpenAIChatCompletions(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"not-allowed","messages":[{"role":"user","content":"hello"}]}`)))
-	if w.Code != http.StatusBadRequest || h.stats.snapshot().TaskUsage.Totals.Sends != 2 {
+	if w.Code != http.StatusBadRequest || h.stats.snapshot().TaskUsage.Totals.Sends != 3 {
 		t.Fatal("local validation added an upstream send")
 	}
 }
