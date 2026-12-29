@@ -1525,6 +1525,54 @@ func TestStreamResponsesPipeRecordsUsage(t *testing.T) {
 	}
 }
 
+func TestStreamResponsesPipeFragmentedTerminalAfterBurst(t *testing.T) {
+	const delta = "event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","delta":"a"}` + "\n\n"
+	burst := strings.Repeat(delta, 32) + "event: response.completed\r\n"
+	data := `data: {"type":"response.completed","response":{"usage":{"total_tokens":9}}}`
+	for _, tc := range []struct {
+		name       string
+		end        string
+		err        error
+		wantStatus int
+		wantUsage  int
+	}{
+		{"split delimiter before reset", "\r\n\r\n", io.ErrUnexpectedEOF, 0, 9},
+		{"clean EOF", "", io.EOF, 0, 9},
+		{"reset before delimiter", "\r\n\r", io.ErrUnexpectedEOF, http.StatusBadGateway, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, summary := WithRequestSummary(t.Context())
+			body := io.MultiReader(strings.NewReader(burst), iotest.OneByteReader(strings.NewReader(data+tc.end)), iotest.ErrReader(tc.err))
+			w := httptest.NewRecorder()
+			streamResponsesPipeWithFailureLog(ctx, nil, w, body, nil, nil, "")
+			if w.Body.String() != burst+data+tc.end || !w.Flushed {
+				t.Fatal("fragmented stream not forwarded intact and flushed")
+			}
+			if got := summary.FailureStatus(); got != tc.wantStatus {
+				t.Fatalf("FailureStatus = %d, want %d", got, tc.wantStatus)
+			}
+			if got := readSummaryForStats(summary).total; got != tc.wantUsage {
+				t.Fatalf("total usage = %d, want %d", got, tc.wantUsage)
+			}
+		})
+	}
+}
+
+func TestResponsesFailureTapUsageSpansOverflowTransition(t *testing.T) {
+	const prefix = "event: response.completed\ndata: " + `{"type":"response.completed","response":{"output":"`
+	const partial = `","usage":{"input_tokens":7,`
+	ctx, summary := WithRequestSummary(t.Context())
+	tap := newResponsesFailureTap(ctx, nil, nil, nil, "")
+	_, _ = tap.Write([]byte(prefix + strings.Repeat("x", responsesFailureTapMaxBuffer-len(prefix))))
+	_, _ = tap.Write([]byte(partial))
+	_, _ = tap.Write([]byte(`"output_tokens":2,"total_tokens":9}}}` + "\r\n\r"))
+	_, _ = tap.Write([]byte("\ndata: [DONE]\n\n"))
+	usage := readSummaryForStats(summary)
+	if !tap.completedCleanly() || usage.prompt != 7 || usage.completion != 2 || usage.total != 9 {
+		t.Fatalf("terminal = %t, usage = %d/%d/%d, want completed with 7/2/9", tap.completedCleanly(), usage.prompt, usage.completion, usage.total)
+	}
+}
+
 func TestStreamResponsesPipeClassifiesUncodedRateLimitFromHeaders(t *testing.T) {
 	sse := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp-late-uncoded-rate-limit\",\"error\":{\"message\":\"Your requests have exceeded rate limit.\"}}}\n\n"
 	headers := http.Header{
