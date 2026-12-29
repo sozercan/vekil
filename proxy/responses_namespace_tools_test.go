@@ -331,6 +331,7 @@ func TestCopilotNamespaceSSEFailsClosedOnOversizedEvents(t *testing.T) {
 	first := fmt.Sprintf("data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc-1\",\"call_id\":\"call-1\",\"name\":%q,\"arguments\":\"\"}}\n\n", alias)
 	call := fmt.Sprintf(`{"type":"function_call","id":"fc-1","call_id":"call-1","name":%q,"arguments":%q}`, alias, strings.Repeat("x", openAIStreamScannerMaxBuffer))
 	for name, oversized := range map[string]string{
+		"plain text": `data: {"type":"response.output_text.delta","delta":"` + strings.Repeat("x", openAIStreamScannerMaxBuffer) + `"}` + "\n\n",
 		"long line":  "data: {\"type\":\"response.output_item.done\",\"item\":" + call + "}\n\n",
 		"many lines": "data: {\"type\":\"response.output_item.done\",\n" + strings.Repeat("data: \n", openAIStreamScannerMaxBuffer/7+1) + "data: \"item\":" + fmt.Sprintf(`{"type":"function_call","name":%q}`, alias) + "}\n\n",
 	} {
@@ -362,6 +363,41 @@ func TestCopilotNamespaceSSEFailsClosedOnOversizedEvents(t *testing.T) {
 	restoreCopilotNamespaceResponse(req.WithContext(context.WithValue(req.Context(), responsesNamespaceContextKey{}, empty)), resp)
 	if resp.Body != body {
 		t.Fatal("response without aliases was wrapped")
+	}
+}
+
+func TestCopilotNamespaceSSEMatchesUnfilteredRestore(t *testing.T) {
+	tr, alias := newNamespaceTestTranslation(t)
+	req := httptest.NewRequest(http.MethodPost, "/responses", nil)
+	req = req.WithContext(context.WithValue(req.Context(), responsesNamespaceContextKey{}, tr))
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		changed bool
+	}{
+		{"text", `data:{"type":"response.output_text.delta","delta":"name and tools"}`, false},
+		{"false positive", `data: {"type":"response.output_text.delta","delta":"name"}`, false},
+		{"escaped name", `event:response.function_call_arguments.done` + "\r\n" + `data:{"na\u006De":"` + alias + `"}` + "\r\n\r\n", true},
+		{"choice", `data: {"tool_choice":{"type":"function","name" : "` + alias + `"}}` + "\n\n", true},
+		{"catalog", `data:{"tools":[]}`, true},
+		{"escaped catalog", ": comment\nid: 1\nevent: response.completed\ndata: {\n" + `data: "response":{"\u0074ools":null}}` + "\n\n", true},
+		{"duplicate", `data:{"tools":[],"to\u006fls":null}`, false},
+		{"malformed", `data:{"tools":[]`, false},
+		{"done", "data: [DONE]\n\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, changed := rewriteResponsesSSEEventData([]byte(tc.raw), tr.restore)
+			if changed != tc.changed {
+				t.Fatalf("unfiltered restore changed=%v, want %v", changed, tc.changed)
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.raw))}
+			restoreCopilotNamespaceResponse(req, resp)
+			got, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("got %q, err=%v; want %q", got, err, want)
+			}
+		})
 	}
 }
 

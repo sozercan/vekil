@@ -347,7 +347,12 @@ func restoreCopilotNamespaceResponse(req *http.Request, resp *http.Response) {
 		return
 	}
 	if isEventStreamContentType(resp.Header.Get("Content-Type")) {
-		wrapResponsesSSEBodyFailClosed(resp, func(raw []byte) ([]byte, bool) { return rewriteResponsesSSEEventData(raw, tr.restore) })
+		wrapResponsesSSEBodyFailClosed(resp, func(raw []byte) ([]byte, bool) {
+			if !bytes.Contains(raw, []byte(`"name"`)) && !bytes.Contains(raw, []byte(`"tools"`)) && !rawJSONEscapesASCIIWord(raw) {
+				return raw, false
+			}
+			return rewriteResponsesSSEEventData(raw, tr.restore)
+		})
 	} else {
 		resp.Body = &responsesNamespaceJSONBody{ReadCloser: resp.Body, tr: tr}
 		resp.Header.Del("Content-Length")
