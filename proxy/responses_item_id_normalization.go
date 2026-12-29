@@ -12,14 +12,14 @@ import (
 )
 
 type responsesItemIDNormalizer struct {
-	byOutputIndex map[int]string
+	byOutputIndex map[int]json.RawMessage
 }
 
 func normalizeCopilotResponsesItemIDs(resp *http.Response, endpoint string) {
 	if endpoint != providerEndpointResponses {
 		return
 	}
-	normalizer := responsesItemIDNormalizer{byOutputIndex: make(map[int]string)}
+	normalizer := responsesItemIDNormalizer{byOutputIndex: make(map[int]json.RawMessage)}
 	wrapResponsesSSEBody(resp, func(raw []byte) ([]byte, bool) {
 		return rewriteResponsesSSEEventData(raw, normalizer.rewrite)
 	})
@@ -237,8 +237,73 @@ func rewriteResponsesSSEEventData(raw []byte, rewrite func(data []byte, eventNam
 	return []byte(out.String()), true
 }
 
+type responsesTextDelta struct {
+	outputIndex, contentIndex int
+	itemID, text              []byte
+}
+
+func scanResponsesTextDelta(data []byte) (responsesTextDelta, bool) {
+	const deltaType = `"response.output_text.delta"`
+	if !bytes.Contains(data, []byte(deltaType)) || bytes.IndexByte(data, '\\') >= 0 {
+		return responsesTextDelta{}, false
+	}
+	object, ok := newStrictRawJSONObjectScanner(data)
+	var d responsesTextDelta
+	var hasType, hasOutput, hasContent, hasSequence, hasObfuscation bool
+	for ok {
+		key, start, end, done, valid := object.next()
+		if !valid {
+			break
+		}
+		if done {
+			return d, hasType && hasOutput && d.text != nil
+		}
+		raw := data[start:end]
+		switch string(key) {
+		case "type":
+			ok = !hasType && string(raw) == deltaType
+			hasType = true
+		case "delta":
+			if d.text != nil || raw[0] != '"' {
+				return responsesTextDelta{}, false
+			}
+			d.text = raw[1 : len(raw)-1]
+		case "item_id":
+			ok = d.itemID == nil && raw[0] == '"'
+			d.itemID = raw
+		case "obfuscation":
+			ok = !hasObfuscation && raw[0] == '"'
+			hasObfuscation = true
+		case "output_index":
+			d.outputIndex, ok = scanResponsesDeltaIndex(raw, hasOutput)
+			hasOutput = true
+		case "content_index":
+			d.contentIndex, ok = scanResponsesDeltaIndex(raw, hasContent)
+			hasContent = true
+		case "sequence_number":
+			_, ok = scanResponsesDeltaIndex(raw, hasSequence)
+			hasSequence = true
+		default:
+			return responsesTextDelta{}, false
+		}
+	}
+	return responsesTextDelta{}, false
+}
+
+func scanResponsesDeltaIndex(raw []byte, seen bool) (int, bool) {
+	if seen || raw[0] < '0' || raw[0] > '9' {
+		return 0, false
+	}
+	return rawJSONInt(raw)
+}
+
 func (n *responsesItemIDNormalizer) rewrite(data []byte, eventName string) ([]byte, bool) {
-	if validateUnambiguousResponsesJSON(data) != nil {
+	if delta, ok := scanResponsesTextDelta(data); ok {
+		stableID := n.byOutputIndex[delta.outputIndex]
+		if stableID == nil || delta.itemID == nil || bytes.Equal(delta.itemID, stableID) {
+			return data, false
+		}
+	} else if validateUnambiguousResponsesJSON(data) != nil {
 		return data, false
 	}
 	var event map[string]json.RawMessage
@@ -253,18 +318,15 @@ func (n *responsesItemIDNormalizer) rewrite(data []byte, eventName string) ([]by
 	outputIndex, hasOutputIndex := responsesEventOutputIndex(event)
 	if eventType == "response.output_item.added" && hasOutputIndex {
 		if id := responsesEventItemID(event["item"]); id != "" {
-			n.byOutputIndex[outputIndex] = id
+			n.byOutputIndex[outputIndex], _ = json.Marshal(id)
 		}
 	}
 
 	changed := false
-	if stableID := n.byOutputIndex[outputIndex]; hasOutputIndex && stableID != "" {
-		if _, present := event["item_id"]; present {
-			encodedID, _ := json.Marshal(stableID)
-			if !bytes.Equal(event["item_id"], encodedID) {
-				event["item_id"] = encodedID
-				changed = true
-			}
+	if stableID := n.byOutputIndex[outputIndex]; hasOutputIndex && stableID != nil {
+		if id, present := event["item_id"]; present && !bytes.Equal(id, stableID) {
+			event["item_id"] = stableID
+			changed = true
 		}
 		if item, itemChanged := rewriteResponsesItemID(event["item"], stableID); itemChanged {
 			event["item"] = item
@@ -305,19 +367,18 @@ func responsesEventItemID(raw json.RawMessage) string {
 	return rawJSONString(item["id"])
 }
 
-func rewriteResponsesItemID(raw json.RawMessage, stableID string) (json.RawMessage, bool) {
-	if len(raw) == 0 || stableID == "" {
+func rewriteResponsesItemID(raw, stableID json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 || stableID == nil {
 		return raw, false
 	}
 	var item map[string]json.RawMessage
 	if json.Unmarshal(raw, &item) != nil || item == nil {
 		return raw, false
 	}
-	encodedID, _ := json.Marshal(stableID)
-	if bytes.Equal(item["id"], encodedID) {
+	if bytes.Equal(item["id"], stableID) {
 		return raw, false
 	}
-	item["id"] = encodedID
+	item["id"] = stableID
 	rewritten, err := json.Marshal(item)
 	if err != nil {
 		return raw, false
@@ -340,7 +401,7 @@ func (n *responsesItemIDNormalizer) rewriteResponseOutput(raw json.RawMessage) (
 	changed := false
 	for outputIndex, item := range output {
 		stableID := n.byOutputIndex[outputIndex]
-		if stableID == "" {
+		if stableID == nil {
 			continue
 		}
 		if rewritten, itemChanged := rewriteResponsesItemID(item, stableID); itemChanged {
