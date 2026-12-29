@@ -16,6 +16,20 @@ SPARKLE_FEED_URL ?= https://github.com/sozercan/vekil/releases/latest/download/a
 SPARKLE_PUBLIC_ED_KEY ?=
 PYTHON ?= python3
 COMMENT_BASE ?=
+RUN :=
+COMMENT_LINT_VENV := .build/comment-lint
+COMMENT_LINT_REQUIREMENTS := scripts/comment-lint-requirements.txt
+ifeq ($(origin PYTHON),file)
+COMMENT_LINT_PYTHON := $(COMMENT_LINT_VENV)/bin/python
+COMMENT_LINT_DEPS := $(COMMENT_LINT_VENV)/.installed
+else
+COMMENT_LINT_PYTHON := $(PYTHON)
+COMMENT_LINT_DEPS :=
+endif
+
+ifndef CI
+export GOFLAGS := $(shell go env GOFLAGS 2>/dev/null) -trimpath
+endif
 
 .PHONY: build build-app build-tray-linux test-app test test-race compaction-lab vet lint lint-comments clean docker-build docker-build-rtk docker-rtk-e2e
 
@@ -99,10 +113,10 @@ build-tray-linux:
 		go build -ldflags="$(LDFLAGS) -X main.buildVersion=$(APP_VERSION)" -o $(TRAY_LINUX_BINARY) ./cmd/menubar/
 
 test:
-	"$(PYTHON)" scripts/test-sharded.py --ram-tmp
+	"$(PYTHON)" scripts/test-sharded.py --ram-tmp $(if $(value RUN),--run '$(value RUN)')
 
 test-race:
-	"$(PYTHON)" scripts/test-sharded.py --race
+	"$(PYTHON)" scripts/test-sharded.py --race $(if $(value RUN),--run '$(value RUN)')
 
 compaction-lab:
 	go run ./cmd/compaction-lab
@@ -112,8 +126,13 @@ vet:
 
 lint: vet lint-comments
 
-lint-comments:
-	"$(PYTHON)" scripts/comment-lint.py $(if $(COMMENT_BASE),--base "$(COMMENT_BASE)")
+$(COMMENT_LINT_VENV)/.installed: $(COMMENT_LINT_REQUIREMENTS)
+	"$(PYTHON)" -m venv --clear "$(COMMENT_LINT_VENV)"
+	"$(COMMENT_LINT_VENV)/bin/python" -m pip install --quiet --disable-pip-version-check -r "$<"
+	@touch "$@"
+
+lint-comments: $(COMMENT_LINT_DEPS)
+	"$(COMMENT_LINT_PYTHON)" scripts/comment-lint.py $(if $(COMMENT_BASE),--base "$(COMMENT_BASE)")
 
 clean:
 	rm -f $(BINARY) $(TRAY_LINUX_BINARY)

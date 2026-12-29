@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -1018,7 +1019,7 @@ func NewProxyHandler(a *auth.Authenticator, log *logger.Logger, opts ...Option) 
 		},
 		copilotURL:                      "https://api.githubcopilot.com",
 		copilotHeaders:                  CopilotHeaderConfig{},
-		azureIdentityTokenSourceFactory: newDefaultAzureIdentityTokenSource,
+		azureIdentityTokenSourceFactory: shareAzureIdentityTokenSources(newDefaultAzureIdentityTokenSource),
 		responsesWS:                     DefaultResponsesWebSocketConfig(),
 		streamingUpstreamTimeout:        streamingUpstreamTimeout,
 		chatRoutes:                      newChatRouteDiscoveryCache(),
@@ -1146,23 +1147,6 @@ func (h *ProxyHandler) effectiveCompactMaxAttempts() int {
 
 func (h *ProxyHandler) ServerWriteTimeout() time.Duration {
 	return h.effectiveStreamingUpstreamTimeout() + upstreamTimeout
-}
-
-func setCopilotHeaders(req *http.Request, token string) {
-	setCopilotHeadersWithConfig(req, token, CopilotHeaderConfig{})
-}
-
-func setCopilotHeadersWithConfig(req *http.Request, token string, cfg CopilotHeaderConfig) {
-	cfg = cfg.withDefaults()
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("editor-version", cfg.EditorVersion)
-	req.Header.Set("editor-plugin-version", cfg.EditorPluginVersion)
-	req.Header.Set("user-agent", cfg.UserAgent)
-	req.Header.Set("copilot-integration-id", cfg.IntegrationID)
-	req.Header.Set("x-github-api-version", cfg.GitHubAPIVersion)
-	req.Header.Set("x-request-id", uuid.New().String())
-	req.Header.Set("openai-intent", cfg.OpenAIIntent)
-	req.Header.Set("Content-Type", "application/json")
 }
 
 func clearCopilotHeaders(headers http.Header) {
@@ -1338,6 +1322,21 @@ func isCanonicalModelsQuery(rawQuery string) bool {
 	return strings.TrimSpace(rawQuery) == ""
 }
 
+func (h *ProxyHandler) modelsCacheKey(rawQuery string) string {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil || len(values) != 1 || !values.Has("client_version") {
+		return rawQuery
+	}
+	setup := h.providerSetup()
+	for _, providerID := range setup.providerOrder {
+		provider := setup.providerByID(providerID)
+		if providerUsesDynamicModels(provider) && provider.kind != providerTypeCopilot && h.providerWithinAllowedModelScope(provider) {
+			return rawQuery
+		}
+	}
+	return ""
+}
+
 func (h *ProxyHandler) replaceModelsCacheWithCanonical(entry cachedModelsResponse) {
 	if h == nil {
 		return
@@ -1452,13 +1451,11 @@ func (h *ProxyHandler) HandleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	setup := h.providerSetup()
-	for _, providerID := range setup.providerOrder {
-		provider := setup.providerByID(providerID)
-		if !h.providerWithinAllowedModelScope(provider) {
-			continue
-		}
-		if err := h.checkProviderReady(ctx, provider); err != nil {
+	probes := queryProviders(ctx, h.providersWithinAllowedModelScope(h.providerSetup()), func(ctx context.Context, provider *providerRuntime) (struct{}, error) {
+		return struct{}{}, h.checkProviderReady(ctx, provider)
+	})
+	for _, probe := range probes {
+		if err := probe.err; err != nil {
 			if shouldSuppressReadyzResponse(r.Context(), err) {
 				return
 			}
@@ -1594,7 +1591,7 @@ func writeReadyzStatus(w http.ResponseWriter, statusCode int, status string, err
 }
 
 func (h *ProxyHandler) HandleModels(w http.ResponseWriter, r *http.Request) {
-	cacheKey := r.URL.RawQuery
+	cacheKey := h.modelsCacheKey(r.URL.RawQuery)
 	canonicalQuery := isCanonicalModelsQuery(cacheKey)
 
 	ctx, cancel := h.newLifecycleUpstreamContext(modelsUpstreamTimeout)
@@ -1735,16 +1732,14 @@ func (h *ProxyHandler) buildMergedModelsEntry(ctx context.Context, rawQuery stri
 	sawDynamicProvider := false
 	allDynamicProvidersUnchanged := true
 
-	for _, providerID := range setup.providerOrder {
-		provider := setup.providerByID(providerID)
-		if !h.providerWithinAllowedModelScope(provider) {
-			continue
+	fetches := queryProviders(ctx, h.providersWithinAllowedModelScope(setup), func(ctx context.Context, provider *providerRuntime) (providerModelsFetchResult, error) {
+		return h.fetchProviderModels(ctx, provider, rawQuery, validators[provider.id])
+	})
+	for provider, fetched := range fetches {
+		if fetched.err != nil {
+			return cachedModelsResponse{}, false, fetched.err
 		}
-
-		result, err := h.fetchProviderModels(ctx, provider, rawQuery, validators[providerID])
-		if err != nil {
-			return cachedModelsResponse{}, false, err
-		}
+		providerID, result := provider.id, fetched.value
 
 		if result.notModified {
 			result.models = setup.modelsForProvider(providerID)
@@ -1860,10 +1855,6 @@ func reserveMergedModelOwner(owners map[string]mergedModelReservation, model pro
 		owners[alias] = reservation
 	}
 	return true, nil
-}
-
-func transformModelsResponse(body []byte) []byte {
-	return transformModelsResponseWithCompatibility(body, nil, nil)
 }
 
 func copilotAutoCompactTokenLimit(contextWindow, totalWindow *int64, maxOutputTokens json.RawMessage) *int64 {

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -869,21 +868,26 @@ func (h *ProxyHandler) ValidateDynamicProviderModels(ctx context.Context) error 
 	ctx, cancel := context.WithTimeout(ctx, modelsUpstreamTimeout)
 	defer cancel()
 
-	replacements := make(map[string][]providerModel)
+	providers := make([]*providerRuntime, 0, len(setup.providerOrder))
 	for _, providerID := range setup.providerOrder {
 		provider := setup.providerByID(providerID)
-		if !h.providerMayExposeAllowedModel(provider) || !providerUsesDynamicModels(provider) {
-			continue
+		if h.providerMayExposeAllowedModel(provider) && providerUsesDynamicModels(provider) {
+			providers = append(providers, provider)
 		}
+	}
+	fetches := queryProviders(ctx, providers, func(ctx context.Context, provider *providerRuntime) (providerModelsFetchResult, error) {
+		return h.fetchProviderModels(ctx, provider, "", "")
+	})
 
-		result, err := h.fetchProviderModels(ctx, provider, "", "")
-		if err != nil {
-			return fmt.Errorf("load models for provider %q: %w", provider.id, err)
+	replacements := make(map[string][]providerModel)
+	for provider, fetched := range fetches {
+		if fetched.err != nil {
+			return fmt.Errorf("load models for provider %q: %w", provider.id, fetched.err)
 		}
-		if err := h.validateDynamicExplicitRouteTargets(setup, provider, result.models); err != nil {
+		if err := h.validateDynamicExplicitRouteTargets(setup, provider, fetched.value.models); err != nil {
 			return err
 		}
-		replacements[providerID] = result.models
+		replacements[provider.id] = fetched.value.models
 	}
 	if err := h.replaceInstalledProviderModels(setup, replacements); err != nil {
 		return err
@@ -1188,6 +1192,16 @@ func (h *ProxyHandler) providerWithinAllowedModelScope(provider *providerRuntime
 		}
 	}
 	return false
+}
+
+func (h *ProxyHandler) providersWithinAllowedModelScope(setup *providerSetup) []*providerRuntime {
+	providers := make([]*providerRuntime, 0, len(setup.providerOrder))
+	for _, providerID := range setup.providerOrder {
+		if provider := setup.providerByID(providerID); h.providerWithinAllowedModelScope(provider) {
+			providers = append(providers, provider)
+		}
+	}
+	return providers
 }
 
 func providerCanExposeModel(provider *providerRuntime, model string) bool {
@@ -1686,16 +1700,6 @@ func filterProviderModels(provider *providerRuntime, models []providerModel) []p
 		}
 	}
 	return filtered
-}
-
-func needsDynamicProviderModelValidation(providers map[string]*providerRuntime) bool {
-	multipleProviders := len(providers) > 1
-	for _, provider := range providers {
-		if providerUsesDynamicModels(provider) && (multipleProviders || providerHasModelFilters(provider)) {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *ProxyHandler) providerSetupNeedsDynamicModelValidation(setup *providerSetup) bool {
@@ -2937,6 +2941,15 @@ func (h *ProxyHandler) fetchProviderModels(ctx context.Context, provider *provid
 	switch provider.kind {
 	case providerTypeAzureOpenAI:
 		models := orderedStaticProviderModels(provider)
+		if len(models) == 0 {
+			if provider.azureToken != nil && ctx.Err() == nil {
+				_, _ = provider.azureToken.AccessToken(ctx)
+			}
+			if ctxErr := ctx.Err(); errors.Is(ctxErr, context.Canceled) {
+				return providerModelsFetchResult{}, ctxErr
+			}
+			return providerModelsFetchResult{}, nil
+		}
 
 		resp, err := h.doWithRetry(func() (*http.Request, error) {
 			return h.newProviderJSONRequest(ctx, provider, http.MethodGet, "/models", nil, nil, "")
@@ -3481,9 +3494,10 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 		return filterProviderModels(provider, discovered)
 	}
 
+	configsByUpstream := staticConfigsByDiscoveredModel(provider, discovered)
 	merged := make([]providerModel, 0, len(discovered))
 	for _, model := range discovered {
-		configs := staticConfigsForDiscoveredProviderModel(provider, model, discovered)
+		configs := configsByUpstream[model.publicID]
 		if len(configs) == 0 {
 			if _, reserved := provider.staticConfigs[model.publicID]; reserved {
 				continue
@@ -3510,12 +3524,13 @@ func mergeDiscoveredProviderModelsWithStaticConfig(provider *providerRuntime, di
 	return filterProviderModels(provider, merged)
 }
 
-func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model providerModel, discovered []providerModel) []ProviderModelConfig {
-	if provider == nil || len(provider.staticOrder) == 0 {
-		return nil
+func staticConfigsByDiscoveredModel(provider *providerRuntime, discovered []providerModel) map[string][]ProviderModelConfig {
+	discoveredIDs := make(map[string]struct{}, len(discovered))
+	for i := range discovered {
+		discoveredIDs[discovered[i].publicID] = struct{}{}
 	}
 
-	configs := make([]ProviderModelConfig, 0, 1)
+	byUpstream := make(map[string][]ProviderModelConfig, len(provider.staticOrder))
 	for _, publicID := range provider.staticOrder {
 		cfg, ok := provider.staticConfigs[publicID]
 		if !ok {
@@ -3523,14 +3538,12 @@ func staticConfigsForDiscoveredProviderModel(provider *providerRuntime, model pr
 		}
 		upstreamID := publicID
 		deployment := strings.TrimSpace(cfg.Deployment)
-		if slices.ContainsFunc(discovered, func(other providerModel) bool { return deployment != "" && other.publicID == deployment }) {
+		if _, present := discoveredIDs[deployment]; deployment != "" && present {
 			upstreamID = deployment
 		}
-		if upstreamID == model.publicID {
-			configs = append(configs, cfg)
-		}
+		byUpstream[upstreamID] = append(byUpstream[upstreamID], cfg)
 	}
-	return configs
+	return byUpstream
 }
 
 func decodeOllamaModelsFromBody(provider *providerRuntime, body []byte) ([]providerModel, error) {

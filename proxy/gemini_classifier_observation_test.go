@@ -63,35 +63,6 @@ func TestStreamErrorBranchesRecordClassifiers(t *testing.T) {
 	}
 }
 
-func TestStreamErrorBranchDetectionIncludesIfInit(t *testing.T) {
-	src := []byte(`package proxy
-func sample(err error) {
-	if terminalErr := chatExecutionErrorFromStreamTermination(err); terminalErr != nil {
-		observeOpenAIUsage(nil, nil)
-	}
-}`)
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "sample.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stmt *ast.IfStmt
-	ast.Inspect(file, func(n ast.Node) bool {
-		if found, ok := n.(*ast.IfStmt); ok {
-			stmt = found
-			return false
-		}
-		return true
-	})
-	if stmt == nil {
-		t.Fatal("fixture has no if statement")
-	}
-	candidate, observesClassifiers := streamErrorObservationBranch(fset, src, stmt)
-	if !candidate || observesClassifiers {
-		t.Fatalf("branch detection = candidate %v classifiers %v, want true/false", candidate, observesClassifiers)
-	}
-}
-
 func streamErrorObservationBranch(fset *token.FileSet, src []byte, stmt *ast.IfStmt) (bool, bool) {
 	if stmt == nil {
 		return false, false

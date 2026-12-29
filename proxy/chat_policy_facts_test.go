@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -262,6 +263,67 @@ func TestBuildPolicyClassifierFactsSerializedCap(t *testing.T) {
 	}
 	if !facts.taskTruncated() {
 		t.Fatalf("task/context truncation not reported after fitting: %#v", facts.Truncation)
+	}
+}
+
+func TestFitPolicyFactsToSerializedBudgetExactPrefixes(t *testing.T) {
+	const size = 101
+	full := policyClassifierFacts{
+		SchemaVersion: policyFactSchemaVersion,
+		Counts: policyFactCounts{
+			FunctionTools: size, IncludedFunctionTools: size,
+			AnchorMessages: size, IncludedAnchorMessages: size,
+			RecentMessages: 2, IncludedRecentMessages: 2,
+		},
+		RecentMessages: []policyFactMessage{{Text: "old"}, {Text: "new"}},
+	}
+	for i := range size {
+		text := fmt.Sprintf("%d界🙂\"\\\n<>&\u2028", i)
+		full.FunctionTools = append(full.FunctionTools, policyFactTool{Name: text, OriginalBytes: len(text)})
+		full.Anchors = append(full.Anchors, policyFactMessage{Role: policyFactRoleDeveloper, Text: text, OriginalBytes: len(text)})
+	}
+	for _, tc := range []struct{ tools, anchors, recent int }{
+		{size, size, 2}, {100, size, 2}, {99, size, 2}, {10, size, 2}, {9, size, 2}, {1, size, 2}, {0, size, 2},
+		{0, 100, 2}, {0, 99, 2}, {0, 10, 2}, {0, 9, 2}, {0, 1, 2}, {0, 0, 2}, {0, 0, 1}, {0, 0, 0},
+	} {
+		want := full
+		want.FunctionTools = full.FunctionTools[:tc.tools]
+		want.Anchors = full.Anchors[:tc.anchors]
+		want.RecentMessages = full.RecentMessages[2-tc.recent:]
+		want.Counts.IncludedFunctionTools = tc.tools
+		want.Counts.IncludedAnchorMessages = tc.anchors
+		want.Counts.IncludedRecentMessages = tc.recent
+		want.Truncation = policyFactTruncation{
+			SerializedBudget: tc.tools < size, FunctionTools: tc.tools < size,
+			Anchors: tc.anchors < size, RecentMessages: tc.recent < 2,
+		}
+		encoded := marshalPolicyFactTestBody(t, want)
+		got := full
+		tools, anchors := slices.Clone(full.FunctionTools), slices.Clone(full.Anchors)
+		got.FunctionTools, got.Anchors = tools, anchors
+		got.RecentMessages = slices.Clone(full.RecentMessages)
+		if err := fitPolicyFactsToSerializedBudget(&got, len(encoded)); err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if !slices.Equal(marshalPolicyFactTestBody(t, got), encoded) {
+			t.Fatalf("want %+v, got counts %+v, truncation %+v", tc, got.Counts, got.Truncation)
+		}
+		if !slices.Equal(tools[tc.tools:], make([]policyFactTool, size-tc.tools)) ||
+			!slices.Equal(anchors[tc.anchors:], make([]policyFactMessage, size-tc.anchors)) {
+			t.Fatalf("%+v: discarded suffix not cleared", tc)
+		}
+	}
+}
+
+func TestFitPolicyFactsToSerializedBudgetMetadataTooLarge(t *testing.T) {
+	facts := policyClassifierFacts{
+		FunctionTools: []policyFactTool{{Name: "tool"}},
+		Anchors:       []policyFactMessage{{Text: "anchor"}},
+		Counts:        policyFactCounts{IncludedFunctionTools: 1, IncludedAnchorMessages: 1},
+	}
+	err := fitPolicyFactsToSerializedBudget(&facts, 1)
+	if err == nil || err.Error() != "policy facts metadata exceeds max_request_bytes" {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -1022,6 +1023,101 @@ func TestRequestLogWarnsOnInboundAuthRejection(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "secret-token") {
 		t.Fatalf("auth token leaked into the log: %s", logs.String())
+	}
+}
+
+func TestRequestLogLevelByOutcome(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		status int
+		delay  time.Duration
+		want   string
+	}{
+		{name: "fast healthz", method: http.MethodGet, path: "/healthz", status: http.StatusOK, want: "debug"},
+		{name: "fast readyz", method: http.MethodGet, path: "/readyz", status: http.StatusOK, want: "debug"},
+		{name: "fast stats", method: http.MethodGet, path: "/stats.json", status: http.StatusOK, delay: 999 * time.Millisecond, want: "debug"},
+		{name: "slow readyz", method: http.MethodGet, path: "/readyz", status: http.StatusOK, delay: time.Second, want: "info"},
+		{name: "unready readyz", method: http.MethodGet, path: "/readyz", status: http.StatusServiceUnavailable, want: "warn"},
+		{name: "unauthorized stats", method: http.MethodGet, path: "/stats.json", status: http.StatusUnauthorized, want: "warn"},
+		{name: "MCP GET without SSE", method: http.MethodGet, path: "/mcp/web-search", status: http.StatusMethodNotAllowed, want: "debug"},
+		{name: "MCP PUT", method: http.MethodPut, path: "/mcp/web-search", status: http.StatusMethodNotAllowed, want: "warn"},
+		{name: "unauthorized MCP GET", method: http.MethodGet, path: "/mcp/web-search", status: http.StatusUnauthorized, want: "warn"},
+		{name: "MCP POST", method: http.MethodPost, path: "/mcp/web-search", status: http.StatusOK, want: "info"},
+		{name: "GET on another POST route", method: http.MethodGet, path: "/v1/messages", status: http.StatusMethodNotAllowed, want: "warn"},
+		{name: "polled path prefix", method: http.MethodGet, path: "/healthz/", status: http.StatusNotFound, want: "warn"},
+		{name: "models", method: http.MethodGet, path: "/v1/models", status: http.StatusOK, want: "info"},
+		{name: "dashboard", method: http.MethodGet, path: "/dashboard", status: http.StatusOK, want: "info"},
+		{name: "dashboard insight", method: http.MethodPost, path: "/dashboard/insight", status: http.StatusOK, want: "info"},
+	}
+
+	for _, tc := range tests {
+		for _, level := range []string{"info", "debug"} {
+			t.Run(tc.name+" at "+level, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var logs bytes.Buffer
+					next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						time.Sleep(tc.delay)
+						w.WriteHeader(tc.status)
+					})
+					handler := withRequestLog(next, logger.NewWithWriter(logger.ParseLevel(level), &logs), nil, "")
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tc.method, tc.path, nil))
+
+					if tc.want == "debug" && level == "info" {
+						if logs.Len() != 0 {
+							t.Fatalf("logs = %q, want none", logs.String())
+						}
+						return
+					}
+					entry := requestLogEntryForPath(t, logs.String(), "request completed", tc.path)
+					if entry["level"] != tc.want {
+						t.Fatalf("level = %v, want %s", entry["level"], tc.want)
+					}
+					if got := entry["status"]; got != float64(tc.status) {
+						t.Fatalf("status = %v, want %d", got, tc.status)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestRequestLogLevelWarnsWhenRecordedStatusDiffers(t *testing.T) {
+	if got := requestLogLevel(http.MethodGet, "/healthz", http.StatusOK, http.StatusBadGateway, 0); got != logger.LevelWarn {
+		t.Fatalf("level = %v, want warn", got)
+	}
+}
+
+func TestRequestLogOmitsRoutinePollsAtInfoLevel(t *testing.T) {
+	var logs bytes.Buffer
+	srv, err := New(
+		auth.NewTestAuthenticator("test-token"),
+		logger.NewWithWriter(logger.LevelInfo, &logs),
+		"127.0.0.1",
+		"0",
+	)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	logs.Reset()
+
+	send := func(path string, wantStatus int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != wantStatus {
+			t.Fatalf("GET %s = %d, want %d", path, w.Code, wantStatus)
+		}
+	}
+	for range 50 {
+		send("/healthz", http.StatusOK)
+		send("/stats.json", http.StatusOK)
+	}
+	send("/mcp/web-search", http.StatusMethodNotAllowed)
+
+	if got := strings.Count(logs.String(), "\n"); got != 0 {
+		t.Fatalf("log lines = %d, want 0", got)
 	}
 }
 

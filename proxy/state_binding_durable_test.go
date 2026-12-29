@@ -172,6 +172,7 @@ func TestDurableStateStoreFailureBarriers(t *testing.T) {
 }
 
 func TestDurableStateStoreCorruptionNeverReinitializes(t *testing.T) {
+	t.Parallel()
 	for _, corruption := range []string{"key", "record", "format", "count"} {
 		t.Run(corruption, func(t *testing.T) {
 			s, config := newDurableStoreFixture(t, 4)
@@ -261,6 +262,7 @@ func TestDurableStateStoreLockAndUnsafeFiles(t *testing.T) {
 }
 
 func TestDurableStateStoreExplicitPruning(t *testing.T) {
+	t.Parallel()
 	s, config := newDurableStoreFixture(t, 4)
 	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	s.durable.now = func() time.Time { return old }
@@ -303,6 +305,7 @@ func TestDurableStateStoreExplicitPruning(t *testing.T) {
 }
 
 func TestDurableStateStorePruningWholeSecondBoundary(t *testing.T) {
+	t.Parallel()
 	s, config := newDurableStoreFixture(t, 4)
 	boundary := time.Date(2020, 1, 1, 0, 0, 1, 0, time.UTC)
 	owner := durableFixtureOwner()
@@ -365,6 +368,7 @@ func TestDurableStateStorePruningWholeSecondBoundary(t *testing.T) {
 }
 
 func TestDurableStateStorePruningPreservesFirstConflictTime(t *testing.T) {
+	t.Parallel()
 	s, config := newDurableStoreFixture(t, 3)
 	issued := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	firstConflict := issued.Add(time.Hour)
@@ -435,6 +439,7 @@ func TestDurableStateStorePruningPreservesFirstConflictTime(t *testing.T) {
 }
 
 func TestDurableStateStoreInvalidFilesPreserved(t *testing.T) {
+	t.Parallel()
 	for _, damage := range []string{"empty", "truncated", "random", "foreign"} {
 		t.Run(damage, func(t *testing.T) {
 			s, config := newDurableStoreFixture(t, 4)

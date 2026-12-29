@@ -130,18 +130,7 @@ func TestDurableStateProcessCrashReopen(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("durable runtime support requires Linux or macOS")
 	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	binary := filepath.Join(dir, "vekil")
-	buildCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	build := exec.CommandContext(buildCtx, "go", "build", "-o", binary, ".")
-	build.Env = append(os.Environ(), "GOMAXPROCS=2")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build fixture: %v\n%s", err, out)
-	}
+	binary := vekilTestBinary(t)
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			fixtureDir := t.TempDir()

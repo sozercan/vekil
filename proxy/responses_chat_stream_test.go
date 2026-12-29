@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sozercan/vekil/logger"
@@ -1085,29 +1086,31 @@ func TestResponsesChatStream_EOFBeforeTerminalIsTruncation(t *testing.T) {
 }
 
 func TestResponsesChatStream_PrecommitTimeoutEmitsRoleAndCloseCleansUp(t *testing.T) {
-	prefix := []byte("event: response.created\n" +
-		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n" +
-		"event: response.in_progress\n" +
-		`data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n")
-	body := newResponsesChatBlockingBody(prefix)
-	start := time.Now()
-	stream, err := prepareResponsesChatStream(context.Background(), body, responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: 20 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
-		t.Fatalf("precommit elapsed = %v", elapsed)
-	}
-	event, err := stream.next()
-	if err != nil || event.control != nil || event.chunk.Choices[0].Delta.Role != "assistant" {
-		t.Fatalf("first event = %#v, err = %v", event, err)
-	}
-	stream.stop(context.Canceled)
-	select {
-	case <-body.closed:
-	case <-time.After(time.Second):
-		t.Fatal("upstream body was not closed")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		prefix := []byte("event: response.created\n" +
+			`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n" +
+			"event: response.in_progress\n" +
+			`data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_hidden","created_at":1700000004,"status":"in_progress"}}` + "\n\n")
+		body := newResponsesChatBlockingBody(prefix)
+		start := time.Now()
+		stream, err := prepareResponsesChatStream(context.Background(), body, responsesChatStreamConfig{PublicModel: "gpt-public", PrecommitTimeout: 20 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+			t.Fatalf("precommit elapsed = %v", elapsed)
+		}
+		event, err := stream.next()
+		if err != nil || event.control != nil || event.chunk.Choices[0].Delta.Role != "assistant" {
+			t.Fatalf("first event = %#v, err = %v", event, err)
+		}
+		stream.stop(context.Canceled)
+		select {
+		case <-body.closed:
+		case <-time.After(time.Second):
+			t.Fatal("upstream body was not closed")
+		}
+	})
 }
 
 func TestResponsesChatStream_PrecommitByteLimitCommitsAtExactBoundary(t *testing.T) {

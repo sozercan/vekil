@@ -226,7 +226,7 @@ func openAIChatStreamUsageCallback(ctx context.Context) func(*models.OpenAIUsage
 
 func (h *ProxyHandler) rewriteOpenAIChatRequestBodyWithToolOptimizers(ctx context.Context, bodyBytes []byte, store *ToolExecutionContextStore, scope string) []byte {
 	manager := h.toolOptimizers
-	if manager == nil || !manager.OutputReduceEnabled() {
+	if manager == nil || !manager.OutputReduceEnabled() || !rawJSONMayContainFoldedUnderscoreToken(bodyBytes, `"tool_call`) {
 		return bodyBytes
 	}
 

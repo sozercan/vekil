@@ -47,6 +47,7 @@ func conversationWebSocketTurn(t *testing.T, conn *websocket.Conn, fields map[st
 }
 
 func TestConversationMigrationWebSocketContinuationsAndReconnect(t *testing.T) {
+	t.Parallel()
 	var outage atomic.Bool
 	var eastSends, westSends atomic.Int32
 	var mu sync.Mutex
@@ -464,6 +465,7 @@ func TestResponsesWebSocketCompactionKeepsToolsAndRequestMetadata(t *testing.T) 
 }
 
 func TestConversationMigrationWebSocketCompaction(t *testing.T) {
+	t.Parallel()
 	type step struct {
 		in         string
 		want, omit string

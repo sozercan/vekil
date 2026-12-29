@@ -82,6 +82,7 @@ func durableNestedResponseFixture(depth int, leaf string) string {
 }
 
 func TestDurableResponsesNestedJSON(t *testing.T) {
+	t.Parallel()
 	for _, depth := range []int{1000, 2000, 4000} {
 		for _, stream := range []bool{false, true} {
 			for _, kind := range []string{"valid", "duplicate", "trailing"} {
@@ -127,6 +128,7 @@ func TestDurableResponsesNestedJSON(t *testing.T) {
 }
 
 func TestDurableResponsesRejectAmbiguousJSON(t *testing.T) {
+	t.Parallel()
 	for _, durable := range []bool{false, true} {
 		for _, surface := range []string{"responses", "compact", "memory"} {
 			for _, status := range []int{http.StatusCreated, http.StatusBadRequest} {
@@ -189,6 +191,7 @@ func TestDurableResponsesRejectAmbiguousJSON(t *testing.T) {
 }
 
 func TestDurableResponsesRejectAmbiguousStream(t *testing.T) {
+	t.Parallel()
 	fixtures := ambiguousDurableOutputFixtures()
 	fixtures = append(fixtures, struct{ name, body string }{"lifecycle", `{"type":"response.completed","response":{"id":"ambiguous-first-fixture","id":"ambiguous-last-fixture","status":"completed","output":[]}}`})
 	for _, durable := range []bool{false, true} {

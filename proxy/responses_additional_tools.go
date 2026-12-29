@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -13,7 +12,7 @@ const (
 )
 
 func normalizeResponsesAdditionalToolsNamespaceDescriptions(bodyBytes []byte) ([]byte, int) {
-	if !bytes.Contains(bodyBytes, []byte(responsesAdditionalToolsType)) && !bytes.Contains(bodyBytes, []byte(`\u`)) {
+	if !rawJSONMayContain(bodyBytes, responsesAdditionalToolsType) {
 		return bodyBytes, 0
 	}
 

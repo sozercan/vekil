@@ -59,9 +59,11 @@ state to force a switch.
 ## `429`: upstream rate limit
 
 Keep the `Retry-After` response header. Vekil preserves long resets and returns
-the upstream response immediately when another attempt cannot fit within the
-request timeout. It also honors `retry-after-ms` and exhausted quota reset
-headers. Increasing the timeout does not increase the upstream quota.
+the upstream response immediately when the reset is more than five minutes away
+or another attempt cannot fit within the request timeout. A client that
+disconnects ends the wait, and Vekil sends no further attempt for it. Vekil also
+honors `retry-after-ms` and exhausted quota reset headers. Increasing the timeout
+does not increase the upstream quota.
 
 For schema-v2 explicit Azure routes, an authoritative `429` with a valid reset
 starts a cooldown shared by the Azure resource origin and physical deployment.

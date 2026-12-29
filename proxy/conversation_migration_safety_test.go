@@ -115,6 +115,7 @@ func TestConversationMigrationRetainsNewOwnerReasoning(t *testing.T) {
 }
 
 func TestConversationMigrationAzureRejectionAndCooldown(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"429", "cooldown", "identity changed during cooldown"} {
 		t.Run(scenario, func(t *testing.T) {
 			var east, west atomic.Int32
@@ -221,6 +222,7 @@ func TestConversationMigrationCancellationClosesAdmission(t *testing.T) {
 }
 
 func TestConversationMigrationRejectsRedirects(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{300, 301, 302, 303, 304, 307, 308} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("status=%d/stream=%t", status, stream), func(t *testing.T) {
@@ -330,6 +332,7 @@ func TestConversationMigrationUsesEachTargetOnceWithSharedBudget(t *testing.T) {
 }
 
 func TestConversationMigrationStorageFailureWithholdsCompletion(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		for _, boundary := range []string{"intent", "completion", "capacity"} {
 			t.Run(fmt.Sprintf("stream=%t/%s", stream, boundary), func(t *testing.T) {
@@ -371,6 +374,7 @@ func TestConversationMigrationStorageFailureWithholdsCompletion(t *testing.T) {
 }
 
 func TestConversationMigrationDuplicateResponseIDIsContained(t *testing.T) {
+	t.Parallel()
 	for _, duplicateID := range []string{"affected-seed", "healthy-seed"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", duplicateID, stream), func(t *testing.T) {
@@ -440,6 +444,7 @@ func TestConversationMigrationDuplicateResponseIDIsContained(t *testing.T) {
 }
 
 func TestConversationMigrationSaveFailureAccounting(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		for _, boundary := range []string{"storage", "capacity"} {
 			t.Run(fmt.Sprintf("stream=%t/%s", stream, boundary), func(t *testing.T) {
@@ -490,6 +495,7 @@ func TestConversationMigrationSaveFailureAccounting(t *testing.T) {
 }
 
 func TestConversationMigrationRequiresOriginalOwnershipProof(t *testing.T) {
+	t.Parallel()
 	for _, stored := range []bool{false, true} {
 		for _, change := range []string{"pruned", "conflicting"} {
 			t.Run(fmt.Sprintf("stored=%t/%s", stored, change), func(t *testing.T) {

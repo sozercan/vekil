@@ -64,7 +64,7 @@ This endpoint is a compatibility probe rather than a local tokenizer. It can mak
 
 The proxy builds a merged logical catalog across legacy provider models and explicit routes. It preserves OpenAI-style `data` and also adds a Codex-compatible top-level `models` array.
 
-Vekil revalidates the default catalog with each dynamic provider's own ETag. When a multi-provider catalog includes upstream ETags, the response ETag identifies the merged representation. Query variants refresh independently of those validators.
+Vekil revalidates the default catalog with each dynamic provider's own ETag. When a multi-provider catalog includes upstream ETags, the response ETag identifies the merged representation. A query containing only `client_version`, as Codex sends, returns that same shared catalog unless a dynamic provider other than Copilot is in scope, including the last good catalog if a refresh fails. Other query variants refresh independently of those validators.
 
 ```bash
 curl http://localhost:1337/v1/models

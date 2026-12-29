@@ -287,6 +287,7 @@ func TestConversationHistoryStorageDeliveredSnapshotAdmitsOnlyItsContinuation(t 
 }
 
 func TestConversationHistoryStorageCapacityNeverEvicts(t *testing.T) {
+	t.Parallel()
 	for _, bound := range []string{"snapshots", "total bytes", "history bytes"} {
 		t.Run(bound, func(t *testing.T) {
 			bindings, history, file := newConversationHistoryStorageFixture(t, ConversationMigrationConfig{MaxSnapshots: 2})
@@ -347,6 +348,7 @@ func TestConversationHistoryStorageCapacityNeverEvicts(t *testing.T) {
 }
 
 func TestConversationHistoryStorageFailureBarriers(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"begin", "save", "clear"} {
 		for _, after := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/after=%t", operation, after), func(t *testing.T) {
@@ -409,6 +411,7 @@ func TestConversationHistoryStorageFailureBarriers(t *testing.T) {
 }
 
 func TestConversationHistoryStorageCountsFollowCommittedRecords(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"begin", "save", "clear"} {
 		t.Run(operation, func(t *testing.T) {
 			bindings, history, file := newConversationHistoryStorageFixture(t, ConversationMigrationConfig{MaxSnapshots: 2})
@@ -478,6 +481,7 @@ func TestConversationHistoryStorageCountsFollowCommittedRecords(t *testing.T) {
 }
 
 func TestConversationHistoryStorageCorruptionIsPreserved(t *testing.T) {
+	t.Parallel()
 	for _, corruption := range []string{"MAC", "payload", "count", "index", "missing index", "pending", "pending timestamp", "pending key", "missing index bucket", "missing pending bucket", "blob", "missing blob"} {
 		t.Run(corruption, func(t *testing.T) {
 			bindings, history, file := newConversationHistoryStorageFixture(t, ConversationMigrationConfig{})
@@ -667,6 +671,7 @@ func TestConversationHistoryStorageBranchesAnotherClientThread(t *testing.T) {
 }
 
 func TestConversationHistoryStoragePrunePreservesOwnership(t *testing.T) {
+	t.Parallel()
 	bindings, history, file := newConversationHistoryStorageFixture(t, ConversationMigrationConfig{})
 	cutoff := time.Date(2020, 1, 1, 0, 0, 1, 0, time.UTC)
 	old := conversationHistoryStorageSnapshot(history, "prune-old", "old-root", cutoff.Add(-time.Second))
