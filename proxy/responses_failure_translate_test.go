@@ -1525,6 +1525,50 @@ func TestStreamResponsesPipeRecordsUsage(t *testing.T) {
 	}
 }
 
+func TestStreamResponsesPipeCancellationAccounting(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	delta := responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","delta":"hello"}`)
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		readErr    error
+		writer     http.ResponseWriter
+		wantStatus int
+	}{
+		{"disconnect with transport reset", canceled, io.ErrUnexpectedEOF, httptest.NewRecorder(), 499},
+		{"deadline with canceled read", expired, context.Canceled, httptest.NewRecorder(), 0},
+		{"client write failure", canceled, io.EOF, &chatStreamFailingResponseWriter{writeErr: context.Canceled}, 0},
+		{"independent reset", t.Context(), io.ErrUnexpectedEOF, httptest.NewRecorder(), http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, summary := WithRequestSummary(tc.ctx)
+			body := io.MultiReader(strings.NewReader(delta), iotest.ErrReader(tc.readErr))
+			streamResponsesPipeWithFailureLog(ctx, nil, tc.writer, body, nil, nil, "")
+			if got := summary.FailureStatus(); got != tc.wantStatus {
+				t.Fatalf("FailureStatus = %d, want %d", got, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestStreamResponsesPipeTerminalSurvivesWriteFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ctx, summary := WithRequestSummary(ctx)
+	completed := responsesRouteSSE("response.completed", `{"type":"response.completed","response":{"usage":{"total_tokens":9}}}`)
+	lifecycle := streamLifecycleHooks{
+		transportCanceled: func() bool { return true },
+		suppressStats:     func() { t.Fatal("suppressed a completed stream") },
+	}
+	streamResponsesPipeWithFailureLog(ctx, nil, &failingResponseWriter{header: make(http.Header)}, strings.NewReader(completed), nil, nil, "", lifecycle)
+	if got := readSummaryForStats(summary); got.total != 9 || summary.FailureStatus() != 0 {
+		t.Fatalf("usage=%d failure=%d, want 9 and 0", got.total, summary.FailureStatus())
+	}
+}
+
 func TestStreamResponsesPipeFragmentedTerminalAfterBurst(t *testing.T) {
 	const delta = "event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","delta":"a"}` + "\n\n"
 	burst := strings.Repeat(delta, 32) + "event: response.completed\r\n"

@@ -1823,12 +1823,14 @@ func streamResponsesPipeWithFailureLog(ctx context.Context, h *ProxyHandler, w h
 		if lifecycle.suppressTransportCancellation(true) {
 			return
 		}
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			observeResponseFailureStatus(ctx, 499)
-			return
-		}
-		if ctx.Err() == nil && !isClientWriteError(fw, err) {
-			observeResponseFailureStatus(ctx, http.StatusBadGateway)
+		if !isClientWriteError(fw, err) {
+			switch ctx.Err() {
+			case context.Canceled:
+				observeResponseFailureStatus(ctx, 499)
+				return
+			case nil:
+				observeResponseFailureStatus(ctx, http.StatusBadGateway)
+			}
 		}
 		if h != nil && h.log != nil {
 			h.log.Debug("responses stream copy failed after commit", logger.Err(err))
