@@ -20,7 +20,7 @@ func TestTranslateResponsesJSONToChatValidatesMessageStatusAgainstEnvelope(t *te
 		{name: "missing message status in incomplete response", envelopeStatus: "incomplete", messageStatus: "", wantError: true},
 		{name: "in progress message in completed response", envelopeStatus: "completed", messageStatus: "in_progress", wantError: true},
 		{name: "incomplete message in completed response", envelopeStatus: "completed", messageStatus: "incomplete", wantError: true},
-		{name: "completed message in incomplete response", envelopeStatus: "incomplete", messageStatus: "completed", wantError: true},
+		{name: "completed message in incomplete response", envelopeStatus: "incomplete", messageStatus: "completed", wantFinish: "length"},
 		{name: "in progress message in incomplete response", envelopeStatus: "incomplete", messageStatus: "in_progress", wantError: true},
 	}
 
@@ -263,5 +263,21 @@ func TestTranslateResponsesJSONToChatValidatesFunctionCallStatus(t *testing.T) {
 				t.Fatalf("replay stats = %#v", stats)
 			}
 		})
+	}
+}
+
+const truncatedCallTerminal = `{"id":"resp-1","created_at":1700000000,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[` + truncatedCallPrecedingMessage + `,` + truncatedCallItem + `],"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}`
+
+const truncatedCallPrecedingMessage = `{"type":"message","id":"msg-1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Checking."}]}`
+
+const truncatedCallItem = `{"type":"function_call","id":"fc-1","call_id":"call-1","name":"lookup","arguments":"{\"q\":","status":"incomplete"}`
+
+func TestTranslateResponsesJSONToChatFinishesTruncatedCallAfterCompletedMessage(t *testing.T) {
+	result, err := translateResponsesJSONToChat([]byte(truncatedCallTerminal), responsesChatResponseOptions{PublicModel: "gpt-public"})
+	if err != nil {
+		t.Fatalf("truncated call after a completed message failed: %v", err)
+	}
+	if result.Response == nil || len(result.Response.Choices) != 1 || result.Response.Choices[0].FinishReason == nil || *result.Response.Choices[0].FinishReason != "length" {
+		t.Fatalf("response = %#v, want finish_reason length", result.Response)
 	}
 }

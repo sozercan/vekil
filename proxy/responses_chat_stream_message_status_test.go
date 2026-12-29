@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -59,11 +60,11 @@ func TestResponsesChatStreamValidatesTerminalMessageStatus(t *testing.T) {
 			wantError:             true,
 		},
 		{
-			name:                  "incomplete response rejects completed message",
+			name:                  "incomplete response with completed message",
 			responseStatus:        "incomplete",
 			outputItemDoneStatus:  "completed",
 			terminalMessageStatus: "completed",
-			wantError:             true,
+			wantFinish:            "length",
 		},
 		{
 			name:                  "incomplete response rejects in progress message",
@@ -642,5 +643,40 @@ func TestResponsesChatStreamValidatesTerminalResponseID(t *testing.T) {
 				t.Fatalf("transition = %#v", transition)
 			}
 		})
+	}
+}
+
+func TestResponsesChatStreamFinishesTruncatedCallAfterCompletedMessage(t *testing.T) {
+	events := []struct{ name, fields string }{
+		{"response.created", `"response":{"id":"resp-1","created_at":1700000000,"status":"in_progress"}`},
+		{"response.output_item.added", `"output_index":0,"item":{"type":"message","id":"msg-1","status":"in_progress","role":"assistant","content":[]}`},
+		{"response.content_part.added", `"item_id":"msg-1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}`},
+		{"response.output_text.delta", `"item_id":"msg-1","output_index":0,"content_index":0,"delta":"Checking."`},
+		{"response.output_text.done", `"item_id":"msg-1","output_index":0,"content_index":0,"text":"Checking."`},
+		{"response.content_part.done", `"item_id":"msg-1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Checking."}`},
+		{"response.output_item.done", `"output_index":0,"item":` + truncatedCallPrecedingMessage},
+		{"response.output_item.added", `"output_index":1,"item":{"type":"function_call","id":"fc-1","call_id":"call-1","name":"lookup","arguments":"","status":"in_progress"}`},
+		{"response.function_call_arguments.delta", `"item_id":"fc-1","output_index":1,"delta":"{\"q\":"`},
+		{"response.output_item.done", `"output_index":1,"item":` + truncatedCallItem},
+		{"response.incomplete", `"response":` + truncatedCallTerminal},
+	}
+	state := newResponsesChatStreamState(responsesChatStreamConfig{PublicModel: "gpt-public", Now: time.Now})
+	finish := ""
+	for index, event := range events {
+		data := fmt.Sprintf(`{"type":%q,"sequence_number":%d,%s}`, event.name, index, event.fields)
+		transition, err := state.handleMessage(responsesSSEMessage{event: event.name, data: data, semantic: true})
+		if err != nil {
+			t.Fatalf("event %d %s: %v", index, event.name, err)
+		}
+		for _, chunk := range transition.chunks {
+			for _, choice := range chunk.Choices {
+				if choice.FinishReason != nil {
+					finish = *choice.FinishReason
+				}
+			}
+		}
+	}
+	if finish != "length" {
+		t.Fatalf("finish reason = %q, want length", finish)
 	}
 }
