@@ -187,7 +187,10 @@ func rawJSONMayContain(raw []byte, token string) bool {
 }
 
 func rawJSONMayContainCacheControl(raw []byte) bool {
-	const token = "cache_control"
+	return rawJSONMayContainFoldedUnderscoreToken(raw, "cache_control")
+}
+
+func rawJSONMayContainFoldedUnderscoreToken(raw []byte, token string) bool {
 	anchor := strings.IndexByte(token, '_')
 	for pos := 0; pos < len(raw); pos++ {
 		next := bytes.IndexByte(raw[pos:], '_')
