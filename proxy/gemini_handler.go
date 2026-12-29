@@ -482,7 +482,7 @@ func (h *ProxyHandler) handleGeminiCountTokens(w http.ResponseWriter, r *http.Re
 		w.Header().Set("X-Vekil-Request-ID", routeOperation.operationID())
 	}
 
-	requestCacheKey, err := hashOpenAIRequest(oaiReq)
+	requestCacheKey, err := hashOpenAIRequest(chatBody)
 	if err != nil {
 		writeGeminiError(w, http.StatusInternalServerError, "INTERNAL", "failed to hash countTokens request")
 		return

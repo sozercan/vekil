@@ -303,7 +303,7 @@ var geminiRequestNode = geminiJSONNode{
 }
 
 func decodeGeminiGenerateContentRequest(body []byte) (*models.GeminiGenerateContentRequest, error) {
-	normalized, err := normalizeGeminiJSON(body, geminiRequestNode, "request", false)
+	normalized, err := normalizeGeminiRequest(body)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +318,83 @@ func decodeGeminiGenerateContentRequest(body []byte) (*models.GeminiGenerateCont
 
 func decodeGeminiCountTokensRequest(body []byte) (*models.GeminiCountTokensRequest, error) {
 	return decodeGeminiGenerateContentRequest(body)
+}
+
+func (node geminiJSONNode) canonicalKey(key string) (string, bool) {
+	if alias, ok := node.aliases[key]; ok {
+		key = alias
+	}
+	_, allowed := node.allowed[key]
+	return key, allowed
+}
+
+const maxFastGeminiObjects = 16 << 10
+
+type geminiRequestScanner struct {
+	body             []byte
+	remainingObjects int
+}
+
+func normalizeGeminiRequest(body []byte) ([]byte, error) {
+	s := geminiRequestScanner{body: body, remainingObjects: maxFastGeminiObjects}
+	tree, end, ok := s.object(0, geminiRequestNode)
+	if ok && skipRawJSONSpace(body, end) == len(body) {
+		if data, err := json.Marshal(tree); err == nil {
+			return data, nil
+		}
+	}
+	return normalizeGeminiJSON(body, geminiRequestNode, "request", false)
+}
+
+func (s *geminiRequestScanner) object(pos int, node geminiJSONNode) (map[string]any, int, bool) {
+	cursor, ok := rawJSONObjectAt(s.body, pos, 1)
+	if !ok || s.remainingObjects == 0 {
+		return nil, 0, false
+	}
+	s.remainingObjects--
+	fields := make(map[string]any)
+	for {
+		key, start, done, ok := cursor.nextKey()
+		if !ok || done {
+			return fields, cursor.pos, ok
+		}
+		name, allowed := node.canonicalKey(string(key))
+		if _, duplicate := fields[name]; !allowed || duplicate || start >= len(s.body) {
+			return nil, 0, false
+		}
+		if child, found := node.objectChildren[name]; found && s.body[start] != 'n' {
+			fields[name], cursor.pos, ok = s.object(start, child)
+		} else if child, found := node.arrayChildren[name]; found && s.body[start] != 'n' {
+			fields[name], cursor.pos, ok = s.array(start, child)
+		} else {
+			var raw []byte
+			raw, ok = cursor.value(start)
+			fields[name] = json.RawMessage(raw)
+		}
+		if !ok {
+			return nil, 0, false
+		}
+	}
+}
+
+func (s *geminiRequestScanner) array(pos int, node geminiJSONNode) ([]map[string]any, int, bool) {
+	cursor, ok := newRawJSONCursor(s.body, pos, '[')
+	if !ok {
+		return nil, 0, false
+	}
+	items := make([]map[string]any, 0)
+	for {
+		start, done, ok := cursor.nextStart(']')
+		if !ok || done {
+			return items, cursor.pos, ok
+		}
+		item, end, ok := s.object(start, node)
+		if !ok {
+			return nil, 0, false
+		}
+		items = append(items, item)
+		cursor.pos = end
+	}
 }
 
 func normalizeGeminiJSON(data []byte, node geminiJSONNode, path string, allowNull bool) ([]byte, error) {
@@ -335,12 +412,8 @@ func normalizeGeminiJSON(data []byte, node geminiJSONNode, path string, allowNul
 
 	normalized := make(map[string]json.RawMessage, len(raw))
 	for key, value := range raw {
-		canonicalKey := key
-		if alias, ok := node.aliases[key]; ok {
-			canonicalKey = alias
-		}
-
-		if _, ok := node.allowed[canonicalKey]; !ok {
+		canonicalKey, allowed := node.canonicalKey(key)
+		if !allowed {
 			return nil, invalidGeminiArgument("%s.%s is not supported or unknown", path, key)
 		}
 		if _, exists := normalized[canonicalKey]; exists {
