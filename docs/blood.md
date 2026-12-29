@@ -28,7 +28,8 @@ blood build -o vekil-blood
 
 - Malformed Chat JSON is rejected with a local 400 instead of being forwarded.
 - `/v1/models` returns the Copilot catalog without the synthesized Fusion model or the Codex `models` list. Results are not cached.
-- Each open connection holds a thread, including idle keep-alive connections. Past the runtime thread limit (about 254 on a small host), new connections wait.
+- Each upstream request opens a new HTTP/1.1 connection with a full TLS handshake. Go reuses connections, so the port adds about two network round trips per request.
+- Each open connection holds a thread, including idle keep-alive connections. When there are more busy connections than the runtime will schedule, some clients can wait indefinitely while others are served repeatedly.
 - A runtime trap in any request ends the whole process; Go recovers per request.
 - Requests with a chunked body are rejected with 501.
 - Models that Copilot serves only through `/responses` or native `/messages` do not work.
