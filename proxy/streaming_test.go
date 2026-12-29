@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -867,6 +868,69 @@ func TestParseOpenAIStreamErrorSemantics(t *testing.T) {
 	}
 	if streamErr, ok := parseOpenAIStreamError("error", "upstream disconnected"); !ok || streamErr.Error() != "upstream disconnected" {
 		t.Fatalf("plain event error = (%#v, %v), want sanitized message", streamErr, ok)
+	}
+	for _, tt := range []struct {
+		name, eventType, data string
+		want                  *openAIStreamError
+		wantStatus            int
+	}{
+		{"numeric code", "", `{"error":{"type":"InternalServerError","code":400,"message":"boom"}}`, &openAIStreamError{Type: "InternalServerError", Code: "400", Message: "boom"}, 502},
+		{"numeric rate limit code", "", `{"error":{"type":"RateLimitError","code":429,"message":"slow down"}}`, &openAIStreamError{Type: "RateLimitError", Code: "429", Message: "slow down"}, 429},
+		{"null code", "", `{"error":{"code":null,"message":"boom"}}`, &openAIStreamError{Message: "boom"}, 502},
+		{"structured message", "", `{"error":{"code":"bad","message":{"detail":"boom"}}}`, &openAIStreamError{Code: "bad"}, 502},
+		{"string error", "", `{"error":"boom"}`, &openAIStreamError{Message: "boom"}, 502},
+		{"error event with top-level numeric code", "error", `{"code":503,"message":"busy"}`, &openAIStreamError{Code: "503", Message: "busy"}, 503},
+		{"null error", "", `{"error":null,"choices":[]}`, nil, 0},
+		{"blank error", "", `{"error":"","choices":[]}`, nil, 0},
+		{"false error", "", `{"error":false,"choices":[]}`, nil, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseOpenAIStreamError(tt.eventType, tt.data)
+			if ok != (tt.want != nil) || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("parseOpenAIStreamError() = (%#v, %v), want %#v", got, ok, tt.want)
+			}
+			if ok && got.httpStatus() != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", got.httpStatus(), tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestHandleAnthropicMessagesReportsMidStreamErrorEnvelopes(t *testing.T) {
+	envelopes := []struct {
+		name string
+		data string
+	}{
+		{"string_code", `{"error":{"object":"error","message":"boom","type":"InternalServerError","param":null,"code":"400"}}`},
+		{"numeric_code", `{"error":{"object":"error","message":"boom","type":"InternalServerError","param":null,"code":400}}`},
+		{"string_error", `{"error":"boom"}`},
+	}
+	for _, envelope := range envelopes {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", envelope.name, stream), func(t *testing.T) {
+				handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`data: {"id":"c","model":"claude-sonnet-4","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]}` + "\n\n" +
+						"data: " + envelope.data + "\n\ndata: [DONE]\n\n"))
+				})
+				body := fmt.Sprintf(`{"model":"claude-sonnet-4","max_tokens":64,"stream":%t,"messages":[{"role":"user","content":"Hello"}]}`, stream)
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				recorder := httptest.NewRecorder()
+				handler.HandleAnthropicMessages(recorder, req)
+				got := recorder.Body.String()
+				if !stream {
+					if recorder.Code < http.StatusBadRequest {
+						t.Fatalf("status = %d, want an error status; body = %s", recorder.Code, got)
+					}
+					return
+				}
+				if !strings.Contains(got, "event: error") || strings.Contains(got, "event: message_stop") {
+					t.Fatalf("stream = %s, want an error event and no message_stop", got)
+				}
+			})
+		}
 	}
 }
 
