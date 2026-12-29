@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"github.com/sozercan/vekil/auth"
@@ -93,5 +94,42 @@ func TestNativeStreamDisconnectDuringIdleRead(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestNativeStreamReadFailureAccounting(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		readErr error
+		want    int
+	}{
+		{"disconnect with transport reset", canceled, io.ErrUnexpectedEOF, 499},
+		{"deadline with canceled read", expired, context.Canceled, 0},
+		{"independent reset", t.Context(), io.ErrUnexpectedEOF, http.StatusBadGateway},
+	} {
+		for _, mode := range []string{"chat", "messages", "messages alias"} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				ctx, summary := WithRequestSummary(tc.ctx)
+				w := httptest.NewRecorder()
+				body := iotest.ErrReader(tc.readErr)
+				switch mode {
+				case "chat":
+					onError := func(status int) { observeResponseFailureStatus(ctx, status) }
+					streamOpenAIChatPassthroughWithLifecycle(w, io.NopCloser(body), "gpt-5", false, onError, nil, streamLifecycleHooks{clientCtx: ctx})
+				case "messages":
+					streamAnthropicPassthroughBody(ctx, w, body, "claude", "claude")
+				case "messages alias":
+					streamAnthropicPassthroughBody(ctx, w, body, "claude", "alias")
+				}
+				if got := summary.FailureStatus(); got != tc.want {
+					t.Fatalf("failure = %d, want %d", got, tc.want)
+				}
+			})
+		}
 	}
 }

@@ -56,11 +56,13 @@ type streamLifecycleHooks struct {
 	geminiURLContext       *models.GeminiURLContextMetadata
 }
 
-func observeStreamClientCancellation(ctx context.Context, err error) bool {
-	if ctx == nil || ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+func observeStreamClientTermination(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() == nil {
 		return false
 	}
-	observeResponseFailureStatus(ctx, 499)
+	if ctx.Err() == context.Canceled {
+		observeResponseFailureStatus(ctx, 499)
+	}
 	return true
 }
 
@@ -1296,7 +1298,7 @@ streamLoop:
 			if err == io.EOF {
 				break
 			}
-			if lifecycle.suppressTransportCancellation(trackedWriter.committed) || observeStreamClientCancellation(lifecycle.clientCtx, err) {
+			if lifecycle.suppressTransportCancellation(trackedWriter.committed) || observeStreamClientTermination(lifecycle.clientCtx) {
 				return
 			}
 			if onError != nil && !errorReported {
@@ -1426,10 +1428,7 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 			if sniffer.sawTerminalEvent {
 				return
 			}
-			if fw.writeErr == nil && (handleLifecycleCancellation() || observeStreamClientCancellation(ctx, err)) {
-				return
-			}
-			if ctx.Err() == nil && fw.writeErr == nil {
+			if fw.writeErr == nil && !handleLifecycleCancellation() && !observeStreamClientTermination(ctx) {
 				observeResponseFailureStatus(ctx, http.StatusBadGateway)
 			}
 		} else if ctx.Err() == nil && !sniffer.sawTerminalEvent {
@@ -1495,15 +1494,14 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 				return
 			}
 			emit()
-			if sawTerminalEvent || observeStreamClientCancellation(ctx, err) {
+			if sawTerminalEvent || clientWriteFailed {
 				return
 			}
-			if ctx.Err() == nil && !clientWriteFailed {
-				if err != io.EOF {
-					observeResponseFailureStatus(ctx, http.StatusBadGateway)
-				} else if !sawTerminalEvent {
-					observeResponseFailureStatus(ctx, http.StatusBadGateway)
-				}
+			if err != io.EOF && observeStreamClientTermination(ctx) {
+				return
+			}
+			if ctx.Err() == nil {
+				observeResponseFailureStatus(ctx, http.StatusBadGateway)
 			}
 			return
 		}
