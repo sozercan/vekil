@@ -130,6 +130,56 @@ func TestParseResponsesRequestMetadata(t *testing.T) {
 	}
 }
 
+func TestResponsesRewriteIgnoresUnrelatedEscapes(t *testing.T) {
+	t.Parallel()
+
+	body := []byte(`{"input":[{"type":"message","content":"\u003c\u0026\u003E \u2603 \ud83d\ude80 \u0022temperature\u0022 \"top_p\""},{"type":"COMPACTION_TRIGGER"}],"tools":[{"type":"IMAGE_GENERATION"}],"TOP_P":1}`)
+	if !json.Valid(body) {
+		t.Fatal("invalid fixture")
+	}
+	if responsesBodyMayContainCompactionToken(body) || responsesRequestNeedsUnsupportedFieldRewrite(body, imageGenerationUnsupportedResponsesToolTypes, openAICodexUnsupportedResponsesSamplingFields, false) {
+		t.Fatal("unrelated escapes triggered a rewrite scan")
+	}
+	h := newTestProxyHandler(t, nil)
+	for _, raw := range [][]byte{body, []byte(`{"input":[{"type":"compaction_trigger"}],"tools":[{"type":"image_generation"}],"x":"\u00zz"}`)} {
+		if got := h.rewriteResponsesRequestBodyForModel(raw, "gpt-5.4", "responses", true); !bytes.Equal(got, raw) {
+			t.Fatalf("unexpected rewrite: %s", got)
+		}
+		if _, trigger, err := compactTriggerRequestFields(raw); trigger || err != nil {
+			t.Fatalf("trigger=%v err=%v", trigger, err)
+		}
+	}
+}
+
+func TestResponsesRewriteEscapedTokens(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		token   string
+		rewrite func([]byte) ([]byte, int)
+	}{
+		{`co\u006Dpaction`, rewriteSyntheticCompactionRequest},
+		{`context_co\u006dpaction`, sanitizeContextCompactionRequest},
+	} {
+		body := []byte(`{"input":[{"type":"` + tc.token + `","encrypted_content":"saved summary"}]}`)
+		if got, n := tc.rewrite(body); n != 1 || !bytes.Contains(got, []byte(proxyCompactionContextIntro)) {
+			t.Fatalf("rewrote %d items: %s", n, got)
+		}
+	}
+	body := []byte(`{"input":[{"type":"message"},{"type":"\u2003co\u006Dpaction_trigger\u2003"}]}`)
+	if fields, trigger, err := compactTriggerRequestFields(body); err != nil || !trigger || string(fields["input"]) != `[{"type":"message"}]` {
+		t.Fatalf("trigger=%v err=%v fields=%s", trigger, err, fields)
+	}
+	input := json.RawMessage(`[{"type":"additional\u005Ftools","tools":[{"TYPE":"\u2003image_generation\u2003"}]}]`)
+	if got, n := stripCompactionAdditionalToolsInputItems(input); n != 1 || string(got) != `[]` {
+		t.Fatalf("removed %d items: %s", n, got)
+	}
+	body = []byte(`{"input":` + string(input) + `}`)
+	if got, fields := stripUnsupportedResponsesRequestFields(body, &providerRuntime{kind: providerTypeCopilot}); len(fields) != 1 || string(got) != `{"input":[]}` {
+		t.Fatalf("stripped %v: %s", fields, got)
+	}
+}
+
 func TestStripUnsupportedResponsesRequestFieldsHandlesEscapedPolicyValues(t *testing.T) {
 	t.Parallel()
 

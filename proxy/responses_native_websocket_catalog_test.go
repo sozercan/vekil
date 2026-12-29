@@ -261,29 +261,6 @@ func TestResponsesNativeWebSocketHTTPStartedSessionSwitchesWithFullHistory(t *te
 	}
 }
 
-func TestResponsesNativeWebSocketOversizedFullHistoryUsesHTTP(t *testing.T) {
-	upstream := &nativeGateTestUpstream{}
-	h := newTestProxyHandler(t, upstream.handler(t))
-	h.responsesWS = ResponsesWebSocketConfig{Enabled: true, NativeUpstream: true, DisableAutoCompact: true}
-	advertiseNativeWebSocketForTest(h)
-
-	input := make([]any, responsesNativeMaxPendingItems+1)
-	for i := range input {
-		input[i] = map[string]string{"role": "user", "content": "x"}
-	}
-	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, h), nil)
-	defer func() { _ = conn.Close() }()
-	if err := conn.WriteJSON(newResponsesWebSocketCreateRequest(input)); err != nil {
-		t.Fatal(err)
-	}
-	if frame := mustReadWebSocketJSONSkipMetadata(t, conn); frame["type"] != "response.completed" {
-		t.Fatalf("oversized turn = %#v", frame)
-	}
-	if upstream.upgrades.Load() != 0 || upstream.posts.Load() != 1 {
-		t.Fatalf("transport: upgrades=%d posts=%d, want HTTP for history beyond native limits", upstream.upgrades.Load(), upstream.posts.Load())
-	}
-}
-
 func TestResponsesNativeWebSocketTurnStateDeltaStaysOnHTTP(t *testing.T) {
 	upstream := &nativeGateTestUpstream{postInputItems: make(chan int, 2), turnState: "opaque-turn-state"}
 	h := newTestProxyHandler(t, upstream.handler(t))

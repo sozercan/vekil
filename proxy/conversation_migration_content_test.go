@@ -11,6 +11,7 @@ import (
 )
 
 func TestConversationMigrationContentContract(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		content string

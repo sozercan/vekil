@@ -129,6 +129,7 @@ func (u *policyTurnsUpstream) snapshot() ([]policyClassifierFacts, []string) {
 }
 
 func TestPolicyResponsesIngressReclassifiesCompletedToolTurns(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			upstream := newPolicyTurnsUpstream(t)

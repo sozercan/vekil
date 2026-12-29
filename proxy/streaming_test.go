@@ -260,6 +260,18 @@ func TestStreamOpenAIPassthroughConsumesEOFBeforeCloseForConnectionReuse(t *test
 	}
 }
 
+func TestStreamOpenAIPassthrough_PreservesOversizedSSELine(t *testing.T) {
+	input := "data: " + oversizedSSEPayload() + "\n\ndata: [DONE]\n\n"
+	body := io.NopCloser(strings.NewReader(input))
+
+	w := httptest.NewRecorder()
+	StreamOpenAIPassthrough(w, body)
+
+	if got := w.Body.String(); got != input {
+		t.Fatalf("passthrough body changed: got %d bytes, want %d bytes", len(got), len(input))
+	}
+}
+
 type eofTrackingSSEReadCloser struct {
 	reader          *strings.Reader
 	eofObserved     bool
@@ -333,18 +345,6 @@ func waitForBlockingSSEBodyClose(t *testing.T, closed <-chan struct{}) {
 	case <-closed:
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for upstream stream body to close")
-	}
-}
-
-func TestStreamOpenAIPassthrough_PreservesOversizedSSELine(t *testing.T) {
-	input := "data: " + oversizedSSEPayload() + "\n\ndata: [DONE]\n\n"
-	body := io.NopCloser(strings.NewReader(input))
-
-	w := httptest.NewRecorder()
-	StreamOpenAIPassthrough(w, body)
-
-	if got := w.Body.String(); got != input {
-		t.Fatalf("passthrough body changed: got %d bytes, want %d bytes", len(got), len(input))
 	}
 }
 

@@ -9,13 +9,17 @@ Go reverse proxy that exposes Anthropic, Gemini, and OpenAI-compatible APIs behi
 ```bash
 make build   # build binary
 make test    # full suite, with ./proxy split across processes
+make test RUN='Conversation|WebSocket'       # matching tests only, still split
+make test-race RUN='Conversation|WebSocket'  # same, with the race detector
 make vet     # go vet ./...
 make lint    # vet + prose-comment ban (see docs/development.md)
 ```
 
-Other targets are in the `Makefile`. Scoped suites, race matrices, and benchmark baselines are in [`docs/development.md`](docs/development.md) — load it before running anything narrower than `make test`, because the suite-name regexes are not guessable.
+Run bare `go` commands with `GOFLAGS=-trimpath`, as `make` does, so worktrees share one build cache.
 
-`make lint` installs its pinned Python dependencies into `.build/` on first use.
+`go test ./proxy` runs its tests one after another, so use `make test` or `make test-race` with `RUN` for anything wider than a few tests.
+
+Other targets are in the `Makefile`. Scoped suites, race matrices, and benchmark baselines are in [`docs/development.md`](docs/development.md) — load it before running anything narrower than `make test`, because the suite-name regexes are not guessable.
 
 Do not add prose comments to first-party source. Use clear code, tests, or an [ADR](docs/adr/README.md). Lint permits required directives and exact release labels on SHA-pinned GitHub Actions. Use the `delete-comment` skill to audit branches that still contain prose comments.
 

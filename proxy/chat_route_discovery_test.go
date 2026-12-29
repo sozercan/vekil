@@ -215,6 +215,7 @@ func TestColdChatRouteFailureBackoffNegativeCachesRandomUnknownModels(t *testing
 }
 
 func TestColdChatRouteCoalescesConcurrentProviderRefresh(t *testing.T) {
+	t.Parallel()
 	const callers = 12
 
 	var modelHits atomic.Int32

@@ -196,7 +196,7 @@ def bwrap_args(run_dir, warm=None, layer=None, slots=None, extra_env=None, gradi
     path = ["/opt/bin", "/home/linuxbrew/.linuxbrew/bin", f"{go_root}/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     env = {
         "HOME": SANDBOX_HOME, "USER": "dev", "LOGNAME": "dev", "SHELL": shutil.which("zsh"), "LANG": "C.UTF-8", "TERM": "dumb",
-        "PATH": ":".join(path), "GOCACHE": "/gocache", "GOMODCACHE": "/gomod", "GOPROXY": "off", "GOFLAGS": "-mod=mod -p=4",
+        "PATH": ":".join(path), "GOCACHE": "/gocache", "GOMODCACHE": "/gomod", "GOPROXY": "off", "GOFLAGS": "-mod=mod -p=4 -trimpath",
         "GOTOOLCHAIN": "local", "GOMAXPROCS": "4", "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": "/opt/wheels",
         "PIP_DISABLE_PIP_VERSION_CHECK": "1", "UV_NO_INDEX": "1", "UV_FIND_LINKS": "/opt/wheels",
         "HTTPS_PROXY": f"http://127.0.0.1:{PORT}", "NO_PROXY": "localhost,127.0.0.1,::1",

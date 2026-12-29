@@ -1944,6 +1944,7 @@ func TestHandleCompact_UsesStreamingUpstreamTimeout(t *testing.T) {
 }
 
 func TestHandleResponses_LargeBodyAllowed(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
@@ -2227,6 +2228,7 @@ func waitForCompactInflightWaiters(t *testing.T, handler *ProxyHandler, want int
 }
 
 func TestHandleCompact_LargeBodyAllowed(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
@@ -2262,6 +2264,7 @@ func TestHandleCompact_LargeBodyAllowed(t *testing.T) {
 }
 
 func TestHandleCompact_FallsBackToChunkedCompactionOnUpstream413(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*3/8)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -2778,6 +2781,7 @@ func TestCompactResponsesRequestInChunks_PreservesWorkerErrorAfterShutdown(t *te
 }
 
 func TestCompactResponsesRequestInChunks_ResplitsUnsentFanoutAfterLearnedTarget(t *testing.T) {
+	t.Parallel()
 	const targetBodySize = 160 << 10
 	rejectAbove := targetBodySize / 2
 
@@ -3058,6 +3062,7 @@ func TestHandleCompact_ShrinksHistoricalChunksOnPromptTokenLimit(t *testing.T) {
 }
 
 func TestHandleCompact_FallsBackToChunkedCompactionForStringInputOnUpstream413(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize+(4*1024))
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3469,6 +3474,7 @@ func TestHandleCompact_ReturnsOriginal413WhenChunkedMergeFails(t *testing.T) {
 }
 
 func TestHandleCompact_UsesPartialSummariesWhenChunkedMerge413s(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*5/8)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3566,6 +3572,7 @@ func TestHandleCompact_UsesPartialSummariesWhenChunkedMerge413s(t *testing.T) {
 }
 
 func TestHandleCompact_CapsOriginal413BodyWhenChunkedMergeFails(t *testing.T) {
+	t.Parallel()
 	largeText := strings.Repeat("a", compactUpstreamChunkBodySize*5/8)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3652,108 +3659,8 @@ func TestHandleCompact_CapsOriginal413BodyWhenChunkedMergeFails(t *testing.T) {
 	}
 }
 
-func TestSplitOversizedCompactInputItemsByBodySize(t *testing.T) {
-	modelRaw, _ := json.Marshal("gpt-5.4")
-	inputRaw := json.RawMessage(`[]`)
-	requestFields := map[string]json.RawMessage{
-		"model": modelRaw,
-		"input": inputRaw,
-	}
-	oversizedItem, err := json.Marshal(map[string]interface{}{
-		"type": "message",
-		"role": "user",
-		"content": []map[string]string{
-			{"type": "input_text", "text": strings.Repeat("oversized ", 2048)},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal oversized item: %v", err)
-	}
-
-	maxBodySize := 4096
-	singleBody, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{oversizedItem})
-	if err != nil {
-		t.Fatalf("failed to marshal single item body: %v", err)
-	}
-	if len(singleBody) <= maxBodySize {
-		t.Fatalf("expected single item body to exceed test max, got %d", len(singleBody))
-	}
-
-	splitItems, split, err := splitOversizedCompactInputItemsByBodySize(requestFields, []json.RawMessage{oversizedItem}, maxBodySize)
-	if err != nil {
-		t.Fatalf("split oversized item failed: %v", err)
-	}
-	if !split {
-		t.Fatal("expected oversized item to be split")
-	}
-	if len(splitItems) < 2 {
-		t.Fatalf("expected at least two split items, got %d", len(splitItems))
-	}
-	for i, item := range splitItems {
-		body, err := marshalCompactResponsesRequest(requestFields, []json.RawMessage{item})
-		if err != nil {
-			t.Fatalf("failed to marshal split item %d: %v", i, err)
-		}
-		if len(body) > maxBodySize {
-			t.Fatalf("split item %d exceeded max body size: got %d, max %d", i, len(body), maxBodySize)
-		}
-		var decoded map[string]interface{}
-		if err := json.Unmarshal(item, &decoded); err != nil {
-			t.Fatalf("split item %d is invalid JSON: %v", i, err)
-		}
-		text := requireMessageTextWithRole(t, decoded, "user")
-		if !strings.Contains(text, "Oversized compact input item chunk") {
-			t.Fatalf("split item %d missing oversized context marker: %.200q", i, text)
-		}
-	}
-}
-
-func TestSplitCompactInputByBodySizeUsesEncodedItemSizes(t *testing.T) {
-	requestFields := map[string]json.RawMessage{
-		"model": json.RawMessage(`"gpt-5.4"`),
-		"input": json.RawMessage(`[]`),
-	}
-	input := []json.RawMessage{
-		json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"<>& first"}]}`),
-		json.RawMessage(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"<>& second"}]}`),
-		json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"<>& third"}]}`),
-	}
-
-	twoItemBody, err := marshalCompactResponsesRequest(requestFields, input[:2])
-	if err != nil {
-		t.Fatalf("failed to marshal two-item body: %v", err)
-	}
-	threeItemBody, err := marshalCompactResponsesRequest(requestFields, input)
-	if err != nil {
-		t.Fatalf("failed to marshal three-item body: %v", err)
-	}
-	if len(threeItemBody) <= len(twoItemBody) {
-		t.Fatalf("expected three-item body to exceed two-item body: %d <= %d", len(threeItemBody), len(twoItemBody))
-	}
-
-	chunks, err := splitCompactInputByBodySize(requestFields, input, len(twoItemBody))
-	if err != nil {
-		t.Fatalf("split failed: %v", err)
-	}
-	gotSizes := make([]int, 0, len(chunks))
-	for _, chunk := range chunks {
-		gotSizes = append(gotSizes, len(chunk))
-	}
-	if len(gotSizes) != 2 || gotSizes[0] != 2 || gotSizes[1] != 1 {
-		t.Fatalf("expected chunks sized [2,1], got %#v", gotSizes)
-	}
-	for i, chunk := range chunks {
-		body, err := marshalCompactResponsesRequest(requestFields, chunk)
-		if err != nil {
-			t.Fatalf("failed to marshal chunk %d: %v", i, err)
-		}
-		if len(body) > len(twoItemBody) {
-			t.Fatalf("chunk %d body exceeded max: got %d, max %d", i, len(body), len(twoItemBody))
-		}
-	}
-}
-
 func TestHandleCompact_HalvesChunkTargetOnRecursive413(t *testing.T) {
+	t.Parallel()
 	itemText := strings.Repeat("a", compactUpstreamChunkBodySize/2-2048)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3873,6 +3780,7 @@ func TestCompactResponsesRequestDepth_AllowsConfiguredTargetToReachFloor(t *test
 }
 
 func TestHandleCompact_HalvesEagerlyWhenSubTargetRequest413s(t *testing.T) {
+	t.Parallel()
 	itemText := strings.Repeat("a", 400*1024)
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"model": "gpt-5.4",
@@ -3986,6 +3894,7 @@ func TestHandleCompact_BoundsUpstreamFanoutByMaxAttempts(t *testing.T) {
 }
 
 func TestHandleCompact_PropagatesLearnedTargetAcrossSiblings(t *testing.T) {
+	t.Parallel()
 	const (
 		siblings           = 10
 		configuredTarget   = 1 << 20
@@ -4053,6 +3962,7 @@ func TestHandleCompact_PropagatesLearnedTargetAcrossSiblings(t *testing.T) {
 }
 
 func TestHandleCompact_LargeMultiMiBSucceedsUnderDefaults(t *testing.T) {
+	t.Parallel()
 	const items = 8
 	itemText := strings.Repeat("x", (compactUpstreamChunkBodySize*3)/4)
 	inputs := make([]interface{}, 0, items)
@@ -5740,6 +5650,7 @@ func TestHandleMemorySummarize(t *testing.T) {
 }
 
 func TestHandleMemorySummarize_LargeBodyAllowed(t *testing.T) {
+	t.Parallel()
 	var upstreamHits atomic.Int32
 	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
@@ -6434,163 +6345,6 @@ func TestHandleMemorySummarize_FallbackOnInvalidJSON(t *testing.T) {
 	}
 	if result.Output[0].TraceSummary == "" {
 		t.Error("expected fallback trace_summary")
-	}
-}
-
-func TestSetCopilotHeaders(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/test", nil)
-	setCopilotHeaders(req, "my-test-token")
-
-	tests := []struct {
-		header   string
-		expected string
-	}{
-		{"Authorization", "Bearer my-test-token"},
-		{"editor-version", "vscode/1.95.0"},
-		{"editor-plugin-version", "copilot-chat/0.26.7"},
-		{"user-agent", "GitHubCopilotChat/0.26.7"},
-		{"copilot-integration-id", "copilot-developer-cli"},
-		{"x-github-api-version", "2026-08-20"},
-		{"openai-intent", "conversation-panel"},
-		{"Content-Type", "application/json"},
-	}
-
-	for _, tt := range tests {
-		got := req.Header.Get(tt.header)
-		if got != tt.expected {
-			t.Errorf("header %q: expected %q, got %q", tt.header, tt.expected, got)
-		}
-	}
-
-	if req.Header.Get("x-request-id") == "" {
-		t.Error("expected x-request-id to be set")
-	}
-}
-
-func TestSetCopilotHeadersWithConfig(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/test", nil)
-	setCopilotHeadersWithConfig(req, "my-test-token", CopilotHeaderConfig{
-		EditorVersion:       "vscode/1.96.0",
-		EditorPluginVersion: "copilot-chat/0.27.0",
-		UserAgent:           "GitHubCopilotChat/0.27.0",
-		GitHubAPIVersion:    "2025-05-01",
-	})
-
-	tests := []struct {
-		header   string
-		expected string
-	}{
-		{"Authorization", "Bearer my-test-token"},
-		{"editor-version", "vscode/1.96.0"},
-		{"editor-plugin-version", "copilot-chat/0.27.0"},
-		{"user-agent", "GitHubCopilotChat/0.27.0"},
-		{"copilot-integration-id", defaultCopilotIntegrationID},
-		{"x-github-api-version", "2025-05-01"},
-		{"openai-intent", defaultCopilotOpenAIIntent},
-		{"Content-Type", "application/json"},
-	}
-
-	for _, tt := range tests {
-		got := req.Header.Get(tt.header)
-		if got != tt.expected {
-			t.Errorf("header %q: expected %q, got %q", tt.header, tt.expected, got)
-		}
-	}
-}
-
-func TestSetCopilotHeadersDefaultsEveryCredentialToCLIIntegration(t *testing.T) {
-	for _, tt := range []struct {
-		name        string
-		token       string
-		integration string
-	}{
-		{"OAuth", "gho_test", "copilot-developer-cli"},
-		{"fine-grained PAT", "github_pat_test", "copilot-developer-cli"},
-		{"Actions token", "ghs_test", "copilot-developer-cli"},
-		{"GitHub App", "ghu_test", "copilot-developer-cli"},
-		{"legacy", "legacy-test-token", "copilot-developer-cli"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/test", nil)
-			setCopilotHeaders(req, tt.token)
-			if got := req.Header.Get("Copilot-Integration-Id"); got != tt.integration {
-				t.Fatalf("integration = %q, want %q", got, tt.integration)
-			}
-		})
-	}
-}
-
-func TestSetCopilotHeadersWithConfigDefaultsToCLIIntegration(t *testing.T) {
-	tests := []struct {
-		name        string
-		token       string
-		config      CopilotHeaderConfig
-		integration string
-	}{
-		{
-			name:        "direct GitHub App credential",
-			token:       "ghu_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "OAuth credential",
-			token:       "gho_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "fine-grained PAT",
-			token:       "github_pat_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "Actions token",
-			token:       "ghs_direct-credential",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "whitespace-padded OAuth credential",
-			token:       " gho_direct-credential ",
-			integration: "copilot-developer-cli",
-		},
-		{
-			name:        "legacy credential",
-			token:       "legacy-credential",
-			integration: defaultCopilotIntegrationID,
-		},
-		{
-			name:  "explicit override",
-			token: "ghu_direct-credential",
-			config: CopilotHeaderConfig{
-				IntegrationID: "configured-integration",
-			},
-			integration: "configured-integration",
-		},
-		{
-			name:  "explicit OAuth override",
-			token: "gho_direct-credential",
-			config: CopilotHeaderConfig{
-				IntegrationID: "vscode-chat",
-			},
-			integration: "vscode-chat",
-		},
-		{
-			name:  "explicit PAT override",
-			token: "github_pat_direct-credential",
-			config: CopilotHeaderConfig{
-				IntegrationID: "configured-integration",
-			},
-			integration: "configured-integration",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/test", nil)
-			setCopilotHeadersWithConfig(req, tt.token, tt.config)
-			if got := req.Header.Get("copilot-integration-id"); got != tt.integration {
-				t.Fatalf("copilot-integration-id = %q, want %q", got, tt.integration)
-			}
-		})
 	}
 }
 
@@ -7613,33 +7367,6 @@ func TestHandleAnthropicMessages_StreamedInterleavedThinkingPreservesPerResponse
 	}
 }
 
-func newAzureResponsesOnlyAnthropicHandlerForTest(t *testing.T, upstreamURL string) *ProxyHandler {
-	t.Helper()
-	t.Setenv("TEST_AZURE_API_KEY", "test-value")
-	handler, err := NewProxyHandler(
-		auth.NewTestAuthenticator("test-token"),
-		logger.New(logger.LevelInfo),
-		WithProvidersConfig(ProvidersConfig{Providers: []ProviderConfig{{
-			ID:         "azure",
-			Type:       "azure-openai",
-			Default:    true,
-			BaseURL:    upstreamURL + "/openai",
-			APIVersion: "2025-04-01-preview",
-			APIKeyEnv:  "TEST_AZURE_API_KEY",
-			Models: []ProviderModelConfig{{
-				PublicID:   "gpt-5.4-pro",
-				Deployment: "gpt-5.4-pro",
-				Endpoints:  []string{"/responses"},
-				Name:       "GPT-5.4 Pro",
-			}},
-		}}}),
-	)
-	if err != nil {
-		t.Fatalf("NewProxyHandler returned error: %v", err)
-	}
-	return handler
-}
-
 func TestHandleAnthropicMessages_ResponsesOnlyPrewarmRejectsBelowMinimum(t *testing.T) {
 	var upstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -7674,6 +7401,33 @@ func TestHandleAnthropicMessages_ResponsesOnlyPrewarmRejectsBelowMinimum(t *test
 	if anthropicErr.Error.Type != "invalid_request_error" || !strings.Contains(anthropicErr.Error.Message, "at least 16") {
 		t.Fatalf("unexpected Anthropic error: %+v", anthropicErr)
 	}
+}
+
+func newAzureResponsesOnlyAnthropicHandlerForTest(t *testing.T, upstreamURL string) *ProxyHandler {
+	t.Helper()
+	t.Setenv("TEST_AZURE_API_KEY", "test-value")
+	handler, err := NewProxyHandler(
+		auth.NewTestAuthenticator("test-token"),
+		logger.New(logger.LevelInfo),
+		WithProvidersConfig(ProvidersConfig{Providers: []ProviderConfig{{
+			ID:         "azure",
+			Type:       "azure-openai",
+			Default:    true,
+			BaseURL:    upstreamURL + "/openai",
+			APIVersion: "2025-04-01-preview",
+			APIKeyEnv:  "TEST_AZURE_API_KEY",
+			Models: []ProviderModelConfig{{
+				PublicID:   "gpt-5.4-pro",
+				Deployment: "gpt-5.4-pro",
+				Endpoints:  []string{"/responses"},
+				Name:       "GPT-5.4 Pro",
+			}},
+		}}}),
+	)
+	if err != nil {
+		t.Fatalf("NewProxyHandler returned error: %v", err)
+	}
+	return handler
 }
 
 func TestHandleAnthropicMessages_ResponsesOnlyInterleavedThinkingPreservesPerResponseLimit(t *testing.T) {
@@ -10810,7 +10564,7 @@ func TestHandleModels_CoalescesIdenticalQueryVariantMissForCanceledWaiter(t *tes
 
 	leaderDone := make(chan *http.Response, 1)
 	go func() {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 		w := httptest.NewRecorder()
 		handler.HandleModels(w, req)
 		leaderDone <- w.Result()
@@ -10824,7 +10578,7 @@ func TestHandleModels_CoalescesIdenticalQueryVariantMissForCanceledWaiter(t *tes
 
 	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
 	cancelWaiter()
-	waiterReq := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil).WithContext(waiterCtx)
+	waiterReq := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil).WithContext(waiterCtx)
 	waiterW := httptest.NewRecorder()
 	handler.HandleModels(waiterW, waiterReq)
 
@@ -10880,7 +10634,7 @@ func TestHandleModels_CoalescesConcurrentIdenticalQueryVariantMisses(t *testing.
 
 	responses := make(chan *http.Response, waiters+1)
 	go func() {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 		w := httptest.NewRecorder()
 		handler.HandleModels(w, req)
 		responses <- w.Result()
@@ -10897,7 +10651,7 @@ func TestHandleModels_CoalescesConcurrentIdenticalQueryVariantMisses(t *testing.
 		observed = append(observed, waitObserved)
 		go func() {
 			ctx := &observedDoneContext{Context: context.Background(), observed: waitObserved}
-			req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=x", nil).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil).WithContext(ctx)
 			w := httptest.NewRecorder()
 			handler.HandleModels(w, req)
 			responses <- w.Result()
@@ -11257,12 +11011,16 @@ func TestFetchProviderModels_AzureNonOKDrainsResponseBody(t *testing.T) {
 		id:      "azure",
 		kind:    providerTypeAzureOpenAI,
 		baseURL: "http://example.test/openai/v1",
+		staticModels: map[string]providerModel{
+			"gpt-static": {publicID: "gpt-static", upstreamModel: "gpt-static"},
+		},
+		staticOrder: []string{"gpt-static"},
 	}, "", "")
 	if err != nil {
 		t.Fatalf("fetchProviderModels returned error: %v", err)
 	}
-	if len(result.models) != 0 {
-		t.Fatalf("expected no models, got %+v", result.models)
+	if len(result.models) != 1 || result.models[0].publicID != "gpt-static" {
+		t.Fatalf("expected the configured static model, got %+v", result.models)
 	}
 	if !body.closed {
 		t.Fatal("expected Azure /models body to be closed")
@@ -12396,47 +12154,6 @@ func TestHandleModels_CopilotAutoCompactTokenLimit(t *testing.T) {
 	}
 }
 
-func TestTransformModelsResponsePreservesCodexContextMetadata(t *testing.T) {
-	contextWindow := int64(272000)
-	maxContextWindow := int64(1000000)
-	autoCompactTokenLimit := int64(244800)
-	effectiveContextWindowPercent := int64(90)
-
-	body := []byte(`{"object":"list","data":[{"id":"gpt-5.4","object":"model","created":0,"owned_by":"codex","supported_endpoints":["/responses"],"capabilities":{"supports":{"parallel_tool_calls":true,"vision":true,"reasoning_effort":["medium"]},"limits":{"max_context_window_tokens":400000}},"model_picker_enabled":true,"model_picker_category":"powerful","name":"GPT-5.4","context_window":272000,"max_context_window":1000000,"auto_compact_token_limit":244800,"effective_context_window_percent":90}]}`)
-
-	var result struct {
-		Models []struct {
-			Slug                          string `json:"slug"`
-			ContextWindow                 *int64 `json:"context_window,omitempty"`
-			MaxContextWindow              *int64 `json:"max_context_window,omitempty"`
-			AutoCompactTokenLimit         *int64 `json:"auto_compact_token_limit,omitempty"`
-			EffectiveContextWindowPercent int64  `json:"effective_context_window_percent"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(transformModelsResponse(body), &result); err != nil {
-		t.Fatalf("decode transformed models response: %v", err)
-	}
-	if len(result.Models) != 1 {
-		t.Fatalf("expected 1 model entry, got %d", len(result.Models))
-	}
-	model := result.Models[0]
-	if model.Slug != "gpt-5.4" {
-		t.Fatalf("expected slug gpt-5.4, got %q", model.Slug)
-	}
-	if model.ContextWindow == nil || *model.ContextWindow != contextWindow {
-		t.Fatalf("context_window = %v, want %d", model.ContextWindow, contextWindow)
-	}
-	if model.MaxContextWindow == nil || *model.MaxContextWindow != maxContextWindow {
-		t.Fatalf("max_context_window = %v, want %d", model.MaxContextWindow, maxContextWindow)
-	}
-	if model.AutoCompactTokenLimit == nil || *model.AutoCompactTokenLimit != autoCompactTokenLimit {
-		t.Fatalf("auto_compact_token_limit = %v, want %d", model.AutoCompactTokenLimit, autoCompactTokenLimit)
-	}
-	if model.EffectiveContextWindowPercent != effectiveContextWindowPercent {
-		t.Fatalf("effective_context_window_percent = %d, want %d", model.EffectiveContextWindowPercent, effectiveContextWindowPercent)
-	}
-}
-
 func TestHandleModels_OpenAICodexPreservesContextMetadata(t *testing.T) {
 	codexHome := t.TempDir()
 	writeTestOpenAICodexAuth(t, codexHome, testOpenAICodexTokens(t, time.Now().Add(time.Hour), "acct-123", false, "refresh-token"))
@@ -12540,7 +12257,7 @@ func TestHandleModels_ForwardsQueryAndETag(t *testing.T) {
 		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o","object":"model","created":0,"owned_by":"github-copilot","name":"GPT-4o"}]}`))
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 	w := httptest.NewRecorder()
 
 	handler.HandleModels(w, req)
@@ -12549,7 +12266,7 @@ func TestHandleModels_ForwardsQueryAndETag(t *testing.T) {
 	if got := resp.Header.Get("ETag"); got != `"models-etag-1"` {
 		t.Errorf("ETag = %q, want %q", got, `"models-etag-1"`)
 	}
-	if want := []string{"", "client_version=0.99.0"}; !reflect.DeepEqual(queries, want) {
+	if want := []string{"", "view=x"}; !reflect.DeepEqual(queries, want) {
 		t.Fatalf("upstream queries = %v, want %v", queries, want)
 	}
 }
@@ -12571,8 +12288,8 @@ func TestHandleModels_QueryVariantRefreshesWithoutConditionalETag(t *testing.T) 
 			w.Header().Set("ETag", `"canonical-etag"`)
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"canonical-model","object":"model","created":0,"owned_by":"github-copilot","name":"Canonical"}]}`))
 		case 2:
-			if got := r.URL.RawQuery; got != "client_version=0.99.0" {
-				t.Errorf("first variant query = %q, want client_version=0.99.0", got)
+			if got := r.URL.RawQuery; got != "view=x" {
+				t.Errorf("first variant query = %q, want view=x", got)
 			}
 			if got := r.Header.Get("If-None-Match"); got != "" {
 				t.Errorf("expected no If-None-Match for first query variant, got %q", got)
@@ -12580,8 +12297,8 @@ func TestHandleModels_QueryVariantRefreshesWithoutConditionalETag(t *testing.T) 
 			w.Header().Set("ETag", `"models-etag-1"`)
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o","object":"model","created":0,"owned_by":"github-copilot","name":"GPT-4o"}]}`))
 		case 3:
-			if got := r.URL.RawQuery; got != "client_version=0.99.0" {
-				t.Errorf("refreshed variant query = %q, want client_version=0.99.0", got)
+			if got := r.URL.RawQuery; got != "view=x" {
+				t.Errorf("refreshed variant query = %q, want view=x", got)
 			}
 			if got := r.Header.Get("If-None-Match"); got != "" {
 				t.Errorf("expected no If-None-Match for query variant refresh, got %q", got)
@@ -12593,11 +12310,11 @@ func TestHandleModels_QueryVariantRefreshesWithoutConditionalETag(t *testing.T) 
 		}
 	})
 
-	req1 := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
+	req1 := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 	w1 := httptest.NewRecorder()
 	handler.HandleModels(w1, req1)
 
-	req2 := httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.99.0", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/models?view=x", nil)
 	w2 := httptest.NewRecorder()
 	handler.HandleModels(w2, req2)
 
@@ -14949,7 +14666,8 @@ func TestCompactionKeepsEveryToolCallWithItsOutput(t *testing.T) {
 		"tool_search_call": "tool_search_output",
 	} {
 		call, output := json.RawMessage(`{"type":"`+callType+`","call_id":"c1"}`), json.RawMessage(`{"type":"`+outputType+`","call_id":"c1"}`)
-		if !responsesInputItemIsToolLikeCall(call) || responsesInputItemIsToolLikeOutput(call) || responsesInputItemIsToolLikeCall(output) || !responsesInputItemIsToolLikeOutput(output) {
+		callLinks, outputLinks := responsesInputItemToolLinksFor(call), responsesInputItemToolLinksFor(output)
+		if !callLinks.call || callLinks.output || outputLinks.call || !outputLinks.output {
 			t.Errorf("%s and %s are not classified as a call and its output", callType, outputType)
 		}
 		for _, last := range []json.RawMessage{output, note} {

@@ -10,31 +10,10 @@ import re
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parent.parent
-VENV = ROOT / '.build/comment-lint'
-
-
-def rerun_in_venv():
-    python = VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    requirements = ROOT / 'scripts/comment-lint-requirements.txt'
-    installed = VENV / 'requirements.txt'
-    if not (installed.exists() and installed.read_bytes() == requirements.read_bytes()):
-        print(f'comment-lint: installing pinned dependencies in {VENV}', file=sys.stderr)
-        subprocess.run([sys.executable, '-m', 'venv', VENV], check=True)
-        subprocess.run([python, '-m', 'pip', 'install', '-q', '--disable-pip-version-check', '-r', requirements], check=True)
-        installed.write_bytes(requirements.read_bytes())
-    sys.exit(subprocess.run([python, __file__, *sys.argv[1:]]).returncode)
-
-
-try:
-    from pygments.lexers import get_lexer_by_name
-    from pygments.token import Comment, String, Text
-    import yaml
-    from yaml.nodes import MappingNode, ScalarNode, SequenceNode
-except ModuleNotFoundError:
-    if __name__ != '__main__' or Path(sys.prefix).resolve() == VENV.resolve():
-        raise
-    rerun_in_venv()
+from pygments.lexers import get_lexer_by_name
+from pygments.token import Comment, String, Text
+import yaml
+from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 
 LEXERS = {
@@ -48,6 +27,9 @@ GO_DIRECTIVE = re.compile(
     r'//(?:go:(?:build|debug|embed|generate|linkname|wasmimport|wasmexport)\s+\S.*'
     r'|go:(?:noescape|nosplit|noinline|norace|notinheap|uintptrescapes)'
     r'| \+build\s+\S.*|line \S+:\d+(?::\d+)?|export \w+)'
+)
+GO_TOKEN = re.compile(
+    r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])+\'|//[^\n]*|/\*[\s\S]*?\*/'
 )
 GO_NOLINT = re.compile(r'//nolint:[\w-]+(?:,[\w-]+)*')
 HEREDOC = re.compile(r'''<<-?[ \t]*(?P<quote>['"]?)(?P<label>\w+)(?P=quote)''')
@@ -214,11 +196,15 @@ def lex_comments(language, source):
     if not source.endswith('\n'):
         source += '\n'
     jq_filters = {match.start('command'): match for match in JQ_FILTER.finditer(source)} if language == 'bash' else {}
-    tokens = lexer(language).get_tokens_unprocessed(source)
     preambles = set()
-    if language == 'go' and '"C"' in source:
-        tokens = list(tokens)
-        preambles = go_cgo_preambles(source, tokens)
+    if language == 'go' and '"C"' not in source:
+        tokens = ((match.start(), Comment, match.group()) for match in GO_TOKEN.finditer(source)
+                  if match.group().startswith('/'))
+    else:
+        tokens = lexer(language).get_tokens_unprocessed(source)
+        if language == 'go':
+            tokens = list(tokens)
+            preambles = go_cgo_preambles(source, tokens)
     for start, kind, value in tokens:
         if kind is Text and value == 'jq' and (match := jq_filters.get(start)):
             yield from ((match.start('program') + offset, text)

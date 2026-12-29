@@ -12,11 +12,29 @@ make docker-rtk-e2e     # verifies bundled RTK reduces tool output through Vekil
 
 `go test ./...` and ordinary Go builds do not require Sparkle. The updater code is only compiled for the packaged macOS app build via `make build-app`, which downloads Sparkle 2.9.0 into `.build/sparkle/`, passes the `sparkle` build tag, embeds `Sparkle.framework`, and ad-hoc signs the finished app bundle.
 
+### Sharing the build cache between worktrees
+
+Go includes a package's directory in its cache key, so by default every new
+worktree recompiles all of Vekil. With `-trimpath` the key uses the import path
+instead, and worktrees at the same revision share compiled packages. `make`
+targets add the flag outside CI, and `.claude/settings.json` sets it for Claude
+Code sessions. Set it for your shell too, because mixing trimmed and untrimmed
+commands compiles everything twice:
+
+```bash
+export GOFLAGS=-trimpath
+```
+
+Panic traces then print import paths instead of absolute paths. CI keeps the
+default flags because it always checks out to the same directory.
+
 ## Test
 
 ```bash
 make test              # full suite; ./proxy runs across processes
 make test-race         # full suite with the race detector
+make test RUN='Conversation|WebSocket'       # matching top-level tests, still split across processes
+make test-race RUN='Conversation|WebSocket'  # same, with the race detector
 go test ./... -count=1  # same tests in one process per package
 make compaction-lab    # fast in-process compaction regression harness
 make test-app          # macOS only; builds and verifies Vekil.app
@@ -32,7 +50,9 @@ scripts/tests/live-policy-routing-smoke-test.sh omitted  # repeat without tier e
 scripts/tests/live-policy-routing-responses-effort-smoke-test.sh  # deterministic Responses low/high routing gate
 ```
 
-`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. Pass `--workers` or `--chunk-size` to the script to tune it.
+`make test` and `make test-race` run `scripts/test-sharded.py`. It builds the `proxy` test binary once, runs every listed test, example, and fuzz seed in small groups across processes, and fails if a listed test never starts. `make test` puts proxy test files in `/dev/shm` when it is available; `make test-race` keeps them on disk, so CI still exercises real file synchronization. `make test` runs each proxy process with `GOMAXPROCS=2`, which costs less CPU than the default of one per core at the same wall time; set `GOMAXPROCS` to override it, and `make test-race` keeps the Go default so the race detector sees full parallelism. Pass `--workers` or `--chunk-size` to the script to tune it.
+
+`RUN` takes a `go test -run` pattern for top-level test names and applies it to every package. Use it instead of `go test ./proxy -run` for broad patterns, because `go test` runs the selected `proxy` tests one after another. For a subtest pattern such as `TestMapStopReason/stop`, use `go test -run`.
 
 `cmd/compaction-lab` starts an in-process proxy and fake `/responses` upstream, then exercises the compact-response shape, opaque compaction replay, remote compaction v2 trigger handling, and websocket `response.processed` control frames. It is intended as a quick deterministic check for compaction regressions before running live Copilot smoke tests.
 
@@ -309,10 +329,9 @@ make lint
 make lint-comments
 ```
 
-The comment linter needs Pygments and PyYAML. On first use it installs the
-versions pinned in `scripts/comment-lint-requirements.txt` into
-`.build/comment-lint`, and again when that file changes. To use an interpreter
-that already has them, pass `PYTHON=<path>`.
+The first run installs the pinned `scripts/comment-lint-requirements.txt` into
+`.build/comment-lint`. Pass `PYTHON=<interpreter>` to use an environment that
+already has them.
 
 The comment ratchet reached zero. Lint now checks the full first-party source
 tree, including unchanged tracked files and non-ignored untracked files, for
@@ -337,7 +356,7 @@ For SHA-pinned GitHub Actions `uses:` entries, keep the matching release tag as
 an inline `# vX.Y.Z` label when one exists. The linter permits the version alone,
 not additional prose; the SHA remains the executable pin.
 
-Use `python3 scripts/comment-lint.py --inventory` to
+Use `.build/comment-lint/bin/python scripts/comment-lint.py --inventory` to
 list any prose comments with source locations and count comment-only versus
 inline lines. Use `$delete-comment` in Codex or `/delete-comment` in Claude Code
 to repeat the review workflow in this repository.

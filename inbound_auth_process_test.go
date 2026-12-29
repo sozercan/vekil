@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,17 +148,7 @@ func inboundDo(t *testing.T, method, url string, header map[string]string) int {
 }
 
 func TestServeInboundAuthTokenFromEnvironment(t *testing.T) {
-	name := "vekil"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	binary := filepath.Join(t.TempDir(), name)
-	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancelBuild()
-	build := exec.CommandContext(buildCtx, "go", "build", "-o", binary, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	binary := vekilTestBinary(t)
 	help, _ := exec.Command(binary, "--help").CombinedOutput()
 	cmdHelp := exec.Command(binary, "--help")
 	cmdHelp.Env = []string{"PATH=" + os.Getenv("PATH"), "INBOUND_AUTH_TOKEN=" + inboundCallerSecret}

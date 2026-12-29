@@ -405,12 +405,13 @@ type responsesChatReplayPreparedGroup struct {
 type responsesChatReplayStore struct {
 	mu sync.Mutex
 
-	groups      map[uint64]*responsesChatReplayGroup
-	callsByID   map[string]responsesChatReplayCallRef
-	lru         *list.List
-	totalBytes  int
-	nextGroupID uint64
-	closed      bool
+	groups           map[uint64]*responsesChatReplayGroup
+	callsByID        map[string]responsesChatReplayCallRef
+	lru              *list.List
+	expiryLowerBound time.Time
+	totalBytes       int
+	nextGroupID      uint64
+	closed           bool
 
 	ttl           time.Duration
 	maxGroups     int
@@ -553,6 +554,9 @@ func (s *responsesChatReplayStore) Publish(request responsesChatReplayPublishReq
 		byteSize:         prepared.byteSize,
 	}
 	group.lruElement = s.lru.PushBack(groupID)
+	if len(s.groups) == 0 || group.expiresAt.Before(s.expiryLowerBound) {
+		s.expiryLowerBound = group.expiresAt
+	}
 	s.groups[groupID] = group
 	for _, call := range storedCalls {
 		s.callsByID[call.proxyCallID] = responsesChatReplayCallRef{groupID: groupID}
@@ -751,6 +755,7 @@ func (s *responsesChatReplayStore) Close() error {
 	s.groups = nil
 	s.callsByID = nil
 	s.lru = nil
+	s.expiryLowerBound = time.Time{}
 	s.totalBytes = 0
 	return nil
 }
@@ -955,9 +960,10 @@ func (s *responsesChatReplayStore) nextGroupIDLocked() uint64 {
 }
 
 func (s *responsesChatReplayStore) expireLocked(now time.Time) {
-	if s.lru == nil {
+	if len(s.groups) == 0 || now.Before(s.expiryLowerBound) {
 		return
 	}
+	var earliest *responsesChatReplayGroup
 	for element := s.lru.Front(); element != nil; {
 		next := element.Next()
 		groupID, ok := element.Value.(uint64)
@@ -965,9 +971,14 @@ func (s *responsesChatReplayStore) expireLocked(now time.Time) {
 			group := s.groups[groupID]
 			if group == nil || !now.Before(group.expiresAt) {
 				s.removeGroupLocked(groupID)
+			} else if earliest == nil || group.expiresAt.Before(earliest.expiresAt) {
+				earliest = group
 			}
 		}
 		element = next
+	}
+	if earliest != nil {
+		s.expiryLowerBound = earliest.expiresAt
 	}
 }
 

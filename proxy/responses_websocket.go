@@ -91,14 +91,6 @@ type streamFailedUpstreamError struct {
 func (e *streamFailedUpstreamError) Error() string { return errStreamFailedUpstream.Error() }
 func (e *streamFailedUpstreamError) Unwrap() error { return errStreamFailedUpstream }
 
-func streamFailureStatus(err error) int {
-	var sf *streamFailedUpstreamError
-	if errors.As(err, &sf) && sf.status != 0 {
-		return sf.status
-	}
-	return http.StatusBadGateway
-}
-
 var responsesWebSocketUpgrader = websocket.Upgrader{
 	ReadBufferSize:    4096,
 	WriteBufferSize:   4096,

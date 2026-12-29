@@ -23,7 +23,7 @@ import (
 const (
 	upstreamErrorDetailDrainTimeout = 250 * time.Millisecond
 	maxRetryBackoff                 = 30 * time.Second
-	maxRetryWaitWithoutDeadline     = 5 * time.Minute
+	maxRetryWait                    = 5 * time.Minute
 	maxRetryAfterDuration           = time.Duration(1<<63 - 1)
 )
 
@@ -112,10 +112,10 @@ func retryDelayFitsBudget(ctx context.Context, delay time.Duration) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		return delay < time.Until(deadline)
+	if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
+		return false
 	}
-	return delay <= maxRetryWaitWithoutDeadline
+	return delay <= maxRetryWait
 }
 
 func parsePositiveDecimalClamped(value string, max int64) (int64, bool) {
@@ -280,10 +280,7 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 				if !retryDelayFitsBudget(req.Context(), delay) {
 					return nil, err
 				}
-				if ctxErr := sleepWithContext(req.Context(), delay); ctxErr != nil {
-					return nil, ctxErr
-				}
-				if ctxErr := req.Context().Err(); ctxErr != nil {
+				if ctxErr := waitForRetry(req, delay, inference); ctxErr != nil {
 					return nil, ctxErr
 				}
 				pending = &pendingRetryAttempt{attempt: attempt, delay: delay, err: err}
@@ -326,10 +323,7 @@ func (h *ProxyHandler) doWithRetryMode(reqFactory func() (*http.Request, error),
 			if req.Context().Err() != nil {
 				return nil, upstreamErr
 			}
-			if ctxErr := sleepWithContext(req.Context(), delay); ctxErr != nil {
-				return nil, upstreamErr
-			}
-			if req.Context().Err() != nil {
+			if waitForRetry(req, delay, inference) != nil {
 				return nil, upstreamErr
 			}
 			pending = &pendingRetryAttempt{
@@ -608,6 +602,19 @@ func permanentTransportError(err error) bool {
 	}
 
 	return strings.Contains(strings.ToLower(err.Error()), "unsupported protocol scheme")
+}
+
+func waitForRetry(req *http.Request, delay time.Duration, inference bool) error {
+	ctx := req.Context()
+	if inference {
+		var cancel context.CancelFunc
+		ctx, cancel = copilotInferenceAdmissionContext(req)
+		defer cancel()
+	}
+	if err := sleepWithContext(ctx, delay); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

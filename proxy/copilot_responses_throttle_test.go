@@ -209,6 +209,7 @@ func TestCopilotExplicitWebSocketLateThrottleCreatesCooldown(t *testing.T) {
 }
 
 func TestCopilotResponsesStreamThrottleRequiresStructuredEvidence(t *testing.T) {
+	t.Parallel()
 	const failure = `{"type":"response.failed","response":{"status":"failed","error":{"code":"user_model_rate_limited"}}}`
 	frame := "data: " + failure + "\n\n"
 	generated, err := json.Marshal(map[string]string{"type": "response.output_text.delta", "delta": frame})

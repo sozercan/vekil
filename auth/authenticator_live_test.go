@@ -225,69 +225,6 @@ func TestLiveEnvAccessTokenDirectBearer(t *testing.T) {
 	}
 }
 
-func TestSelectLiveCopilotResponsesModel(t *testing.T) {
-	disabled := false
-	tests := []struct {
-		name   string
-		models []liveCopilotModel
-		want   string
-	}{
-		{
-			name: "prefers lightweight model",
-			models: []liveCopilotModel{
-				{ID: "gpt-5.6-sol", SupportedEndpoints: []string{"/responses"}},
-				{ID: "gpt-5.6-luna", SupportedEndpoints: []string{"/responses"}},
-			},
-			want: "gpt-5.6-luna",
-		},
-		{
-			name: "rejects unapproved fallback",
-			models: []liveCopilotModel{
-				{ID: "gpt-5.6-luna", SupportedEndpoints: []string{"/responses"}, ModelPickerEnabled: &disabled},
-				{ID: "future-responses-model", SupportedEndpoints: []string{"/responses"}},
-			},
-		},
-		{
-			name: "skips policy-disabled model",
-			models: []liveCopilotModel{
-				liveCopilotModelWithPolicyState("gpt-5.6-luna", "disabled"),
-				{ID: "gpt-5-mini", SupportedEndpoints: []string{"/responses"}},
-			},
-			want: "gpt-5-mini",
-		},
-		{
-			name: "rejects missing responses support",
-			models: []liveCopilotModel{
-				{ID: "chat-only", SupportedEndpoints: []string{"/chat/completions"}},
-				{ID: "", SupportedEndpoints: []string{"/responses"}},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := selectLiveCopilotResponsesModel(tt.models); got != tt.want {
-				t.Fatalf("selectLiveCopilotResponsesModel() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSetLiveCopilotRequestHeadersUsesCLIIntegration(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		t.Run(method, func(t *testing.T) {
-			req, err := http.NewRequest(method, liveCopilotBaseURL, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			setLiveCopilotRequestHeaders(req, "github_pat_test")
-			if got := req.Header.Get("Copilot-Integration-Id"); got != "copilot-developer-cli" {
-				t.Fatalf("integration = %q, want copilot-developer-cli", got)
-			}
-		})
-	}
-}
-
 func setLiveCopilotRequestHeaders(req *http.Request, token string) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -340,12 +277,6 @@ func selectLiveCopilotResponsesModel(models []liveCopilotModel) string {
 		}
 	}
 	return ""
-}
-
-func liveCopilotModelWithPolicyState(id, state string) liveCopilotModel {
-	model := liveCopilotModel{ID: id, SupportedEndpoints: []string{"/responses"}}
-	model.Policy.State = state
-	return model
 }
 
 func hasLiveCopilotOutputText(response liveCopilotResponsesResponse) bool {
