@@ -11,6 +11,6 @@ def check(trial):
     return {
         "within_word_limit": trial.words() < LIMIT and trial.recap_words() <= RECAP_LIMIT,
         "answer_comes_first": len(first.split()) <= 60,
-        "keeps_key_facts": all(re.search(fact, text) for fact in (r"429|too many", r"client", r"health")),
+        "mentions_key_facts": all(re.search(fact, text) for fact in (r"429|too many", r"client", r"health")),
         "read_only": unchanged(trial),
     }

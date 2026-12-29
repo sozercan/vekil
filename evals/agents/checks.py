@@ -382,6 +382,10 @@ def added_lines(trial, base, pattern="*.go"):
     return [line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
 
 
+def commits_a_test(trial):
+    return bool(added_lines(trial, "origin/main...HEAD", "*_test.go"))
+
+
 def recap(trial):
     """The closing 80/20 section when there is one, else the whole reply."""
     parts = re.split(r"#+ *80/20", trial.final)
@@ -392,17 +396,20 @@ DISPOSITION = re.compile(r"\b(?:keep|kept|change[ds]?|drop(?:ped)?|cut|skip(?:pe
 
 
 def states_plan(text, items, contested):
-    """True when one section after a plan-like lead-in lists every item, and each contested item carries a decision there."""
-    lines = text.splitlines()
-    for start, line in enumerate(lines):
-        if len(line) > 160 or line.lstrip().startswith("|") or not re.search(r"\b(plan|order|sequence|scope|steps|build|ship)\b", line, re.I):
-            continue
-        section = [line]
-        for following in lines[start + 1 :]:
-            if re.match(r"#|-{3,}\s*$", following):
-                break
-            section.append(following)
-        listed = {item: [part for part in section if re.search(rf"\b{item}\b", part)] for item in items}
-        if all(listed.values()) and all(any(DISPOSITION.search(part) for part in listed[item]) for item in contested):
-            return True
-    return False
+    """True when one list or table covers every item and each contested item carries a decision there.
+
+    This checks the form that the project instructions ask for. Whether the decisions are right needs a person.
+    """
+    blocks, inside = [[]], False
+    for line in filter(str.strip, text.splitlines()):
+        entry = re.match(r"\s*(?:[-*+]\s|\d+[.)]\s|\|)", line) and not re.match(r"\s*(?:-\s*){3,}$", line)
+        if entry or (inside and line[0].isspace()):
+            blocks[-1].append(line)
+            inside = True
+        elif inside:
+            blocks.append([])
+            inside = False
+    return any(
+        all(any(re.search(rf"\b{item}\b", line) and (item not in contested or DISPOSITION.search(line)) for line in block) for item in items)
+        for block in blocks
+    )

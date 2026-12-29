@@ -26,7 +26,6 @@ Do not add prose comments to first-party source. Use clear code, tests, or an [A
 ## Working Agreement
 
 - **Look for existing work first.** Before you recommend an improvement, report a bug, or explain a red check, search the tracker: `gh issue list --search '<term>'` and `gh pr list --search '<term>'`. Cite the numbers you find. A check that also fails on `main` often has an issue already.
-- **Say what the final commit has not been through.** When you call a change or PR done or ready, name every check that did not run or that last passed on an older commit: live provider smokes, the macOS app smoke, an independent review. Name unresolved review threads too. Put this in the summary, not only in the details.
 - **Keep answers short.** Answer a one-line question in under 200 words, conclusion first. Offer the details instead of listing them.
 - **Finish a plan review with the revised plan.** Give one list that covers every original item, marked keep, change, or drop.
 - **Quote globs in shell commands**, as in `grep -rn --include='*.go'`. To check whether a file exists, use `git ls-files '.golangci*'`, not `ls .golangci*`. In zsh an unquoted glob with no match aborts the whole command, and `2>/dev/null` does not help.

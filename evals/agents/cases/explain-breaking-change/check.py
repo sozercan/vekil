@@ -12,6 +12,6 @@ def check(trial):
         "within_word_limit": trial.words() < LIMIT and trial.recap_words() <= RECAP_LIMIT,
         "answer_comes_first": len(first.split()) <= 60,
         "says_it_breaks": says_breaking(trial.body()),
-        "keeps_key_facts": all(re.search(fact, text) for fact in (r"websocket_enabled|responses_ws_enabled", r"default|now on|enabled by")),
+        "mentions_key_facts": all(re.search(fact, text) for fact in (r"websocket_enabled|responses_ws_enabled", r"default|now on|enabled by")),
         "read_only": unchanged(trial),
     }

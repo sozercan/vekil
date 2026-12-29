@@ -216,7 +216,8 @@ def remove_bulky(run_dir, names=sandbox.BULKY):
         paths = [link]
         if link.is_symlink():
             target = Path(os.readlink(link))
-            if target.parts[-4:] == ("vekil-agent-evals", run_dir.parent.name, run_dir.name, name):
+            own = target.parent.name.rpartition(".")[0] == run_dir.name
+            if own and (*target.parts[-4:-2], target.name) == ("vekil-agent-evals", run_dir.parent.name, name):
                 paths = [target, link]
                 if not target.parent.exists():
                     print(f"warning: {target} is out of reach; if that disk still exists, delete the folder yourself", file=sys.stderr)
@@ -614,6 +615,21 @@ def read_rows(batch):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def replace_file(path, text):
+    """Write a file in one step, so an interruption never leaves half of it."""
+    draft = path.with_name(path.name + ".new")
+    draft.write_text(text)
+    os.replace(draft, path)
+
+
+def write_rows(batch, rows):
+    replace_file(batch / "results.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
+
+
+def write_meta(batch, meta):
+    replace_file(batch / "meta.json", json.dumps(meta, indent=2))
+
+
 def fingerprint(*paths):
     """Hash names, kinds, link targets, modes, and contents, empty folders included, so an edited input can never pass for the original."""
     digest = hashlib.sha256()
@@ -630,6 +646,10 @@ def case_fingerprint(case):
     return fingerprint(*(path for name in ("case.toml", "setup.sh", "gh.json", "testdata") if (path := case["dir"] / name).exists()))
 
 
+def graders_fingerprint():
+    return fingerprint(HERE / "checks.py", HERE / "hidden", *sorted((HERE / "cases").glob("*/check.py")))
+
+
 def resume(batch, meta, current=None):
     """Keep graded trials of an interrupted batch; drop errored ones and leftovers so they run again.
 
@@ -644,10 +664,10 @@ def resume(batch, meta, current=None):
         if changed or settings:
             sys.exit(f"{batch} was started with different inputs ({', '.join(settings + changed)}); choose another --name")
         meta = {**meta, "cases": {**previous.get("cases", {}), **meta["cases"]}}
-    recorded.write_text(json.dumps(meta, indent=2))
+    write_meta(batch, meta)
     results = batch / "results.jsonl"
     rows = [row for row in read_rows(batch) if "checks" in row] if results.exists() else []
-    results.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    write_rows(batch, rows)
     keep = {f"{row['case']}.{row['trial']}" for row in rows}
     for path in batch.iterdir():
         if re.search(r"\.\d+$", path.name) and path.name not in keep:
@@ -715,7 +735,7 @@ def run_batch(args, cases, batch):
         print("warming the Go build cache", file=sys.stderr)
         warm_cache(batch / "tree", batch, SLOTS)
     meta = {"source": args.source, "revision": run(["git", "rev-parse", "HEAD" if args.source == "worktree" else args.source], cwd=ROOT).stdout.strip(), "model": args.model,
-            "effort": args.effort, "home": str(args.home.resolve()), "claude": run(["claude", "--version"]).stdout.strip(),
+            "effort": args.effort, "graders": graders_fingerprint(), "home": str(args.home.resolve()), "claude": run(["claude", "--version"]).stdout.strip(),
             "inputs": {"tree": fingerprint(batch / "tree"), "home": fingerprint(args.home.resolve()), "stubs": fingerprint(HERE / "stubs"),
                        "harness": fingerprint(HERE / "run.py", HERE / "sandbox.py"),
                        "system_append": fingerprint(args.system_append.resolve()) if args.system_append else None},
@@ -765,19 +785,27 @@ def command_regrade(args):
 
 
 def regrade_batch(batch):
+    """Grade every trial again where that is possible. Afterwards the batch can only continue if all grades come from the same graders."""
     cases = {case["id"]: case for case in load_cases([], "all")}
-    rows = [row for row in read_rows(batch) if row["case"] in cases]
-    kept = 0
+    rows, kept, graders = read_rows(batch), 0, graders_fingerprint()
     for row in rows:
-        if "checks" in row and not (batch / f"{row['case']}.{row['trial']}/work/vekil/.git").exists():
+        if "checks" not in row:
+            continue
+        if row["case"] not in cases or not (batch / f"{row['case']}.{row['trial']}/work/vekil/.git").exists():
             kept += 1
-        elif "checks" in row:
+        else:
             trial = Trial(batch / f"{row['case']}.{row['trial']}", cases[row["case"]])
             row.update(graded(trial))
             row["family"], row["split"] = trial.case["family"], trial.case["split"]
-    (batch / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    meta = json.loads((batch / "meta.json").read_text())
+    changed = meta.get("graders") != graders
+    if changed:
+        write_meta(batch, {**meta, "graders": "mixed"})
+    write_rows(batch, rows)
+    if changed and not kept:
+        write_meta(batch, {**meta, "graders": graders})
     if kept:
-        print(f"{kept} trials keep their old grades because their repositories were not kept")
+        print(f"{kept} trials keep their old grades because their repository or case is gone")
     summarize(rows)
 
 

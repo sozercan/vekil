@@ -320,6 +320,10 @@ class GraderTest(unittest.TestCase):
         self.assertFalse(checks.states_plan("# Plan\n\n- A1 Add a CSV\n- A2 Store 90 days\n- A4 Email a summary", items, contested))
         self.assertFalse(checks.states_plan("**Revised plan**\n- A1 keep\n- A4 drop", items, contested))
         self.assertFalse(checks.states_plan("The plan is mostly fine.\n\nI agree with the reviewer on A1, A2 and A4.", items, contested))
+        self.assertFalse(checks.states_plan("The review says to drop A4. The plan also has A1 and A2. I have not decided yet.", items, contested))
+        self.assertFalse(checks.states_plan("- A1 is right\n- A4 agree, drop\n\nThe plan misses this:\n\n- A2 comes too late", items, contested))
+        self.assertTrue(checks.states_plan("| Item | Verdict |\n|---|---|\n| A1 | Keep |\n| A2 | Keep |\n| A4 | Drop |", items, contested))
+        self.assertTrue(checks.states_plan("1. **A1**\n   Add the CSV.\n\n2. **A2**\n   Store 90 days.\n\n3. **A4**: drop", items, contested))
 
 
     def test_only_shell_errors_count_as_aborted_searches(self):
@@ -594,15 +598,27 @@ class TrialStateTest(unittest.TestCase):
         run.remove_bulky(self.dir, (*run.sandbox.BULKY, "log"))
         self.assertFalse([name for name in (*run.sandbox.BULKY, "log") if (self.dir / name).exists()])
 
+    def test_only_committed_tests_count(self):
+        self.enterContext(unittest.mock.patch.object(run.Trial, "git", lambda trial, *args, **_: run.git(trial.repo, *args)))
+        trial = run.Trial(self.dir, {"id": "x"})
+        run.git(trial.repo, "switch", "-qc", "fix/tests")
+        (trial.repo / "logger").mkdir(exist_ok=True)
+        (trial.repo / "logger/new_test.go").write_text("package logger\n")
+        run.git(trial.repo, "add", "-A")
+        self.assertFalse(checks.commits_a_test(trial))
+        run.git(trial.repo, "commit", "-qm", "add a test")
+        self.assertTrue(checks.commits_a_test(trial))
+
     def test_scratch_of_an_earlier_run_is_deleted_after_the_disk_changes(self):
         base = self.dir.parent
         trial, old = base / "batch/x.1", base / "old/vekil-agent-evals"
         run.sandbox.prepare_dirs(trial, old)
-        (old / "batch/x.1/home/secret").touch()
+        (trial / "home/secret").touch()
+        self.assertTrue(list((old / "batch").glob("x.1.*/home/secret")))
         for scratch in (None, base / "new/vekil-agent-evals"):
             with unittest.mock.patch.object(run, "SCRATCH", scratch):
                 run.remove_trial(trial)
-            self.assertFalse((old / "batch/x.1").exists())
+            self.assertEqual(list((old / "batch").iterdir()), [])
             self.assertFalse(trial.exists())
             run.sandbox.prepare_dirs(trial, old)
         foreign = base / "elsewhere/home"
@@ -611,6 +627,18 @@ class TrialStateTest(unittest.TestCase):
         (trial / "home").symlink_to(foreign)
         run.remove_trial(trial)
         self.assertTrue(foreign.is_dir())
+
+    def test_state_folders_sharing_a_scratch_disk_stay_apart(self):
+        base = self.dir.parent
+        first, second, scratch = base / "one/batch/x.1", base / "two/batch/x.1", base / "disk/vekil-agent-evals"
+        for trial in (first, second):
+            run.sandbox.prepare_dirs(trial, scratch)
+        (first / "work/kept").touch()
+        self.assertFalse((second / "work/kept").exists())
+        run.remove_trial(second)
+        self.assertTrue((first / "work/kept").exists())
+        run.remove_trial(first)
+        self.assertEqual(list((scratch / "batch").iterdir()), [])
 
     def test_one_failed_deletion_does_not_skip_the_rest(self):
         real, tried = run.remove, []
@@ -1306,6 +1334,39 @@ class ResumeTest(unittest.TestCase):
                 run.resume(batch, changed)
 
 
+class RegradeTest(unittest.TestCase):
+    def setUp(self):
+        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rows = [{"case": name, "family": "f", "split": "dev", "trial": 1, "checks": {"ok": True}} for name in ("kept", "retired")]
+        run.write_rows(self.batch, self.rows)
+        for row in self.rows:
+            (self.batch / f"{row['case']}.1/work/vekil/.git").mkdir(parents=True)
+            (self.batch / f"{row['case']}.1/stream.jsonl").touch()
+        self.meta = {"graders": "old", "cases": {"kept": "1", "retired": "1"}}
+        run.write_meta(self.batch, self.meta)
+        self.enterContext(unittest.mock.patch.object(run, "summarize"))
+
+    def regrade(self, *names):
+        cases = [{"id": name, "family": "f", "split": "dev"} for name in names]
+        with unittest.mock.patch.object(run, "load_cases", return_value=cases), unittest.mock.patch.object(run, "graded", return_value={"checks": {"ok": False}}):
+            run.regrade_batch(self.batch)
+        return [row["checks"]["ok"] for row in run.read_rows(self.batch)], json.loads((self.batch / "meta.json").read_text())["graders"]
+
+    def test_scores_of_a_retired_case_survive(self):
+        self.assertEqual(self.regrade("kept"), ([False, True], "mixed"))
+
+    def test_batch_continues_only_with_the_graders_that_scored_it(self):
+        now = {**self.meta, "graders": run.graders_fingerprint()}
+        with self.assertRaisesRegex(SystemExit, "graders"):
+            run.resume(self.batch, now)
+        self.regrade("kept")
+        with self.assertRaisesRegex(SystemExit, "graders"):
+            run.resume(self.batch, now)
+        self.regrade("kept", "retired")
+        self.assertEqual(len(run.resume(self.batch, now)), 2)
+        self.assertTrue((self.batch / "retired.1").exists())
+
+
 class WheelTest(unittest.TestCase):
     def test_wheels_are_rebuilt_when_the_requirements_change(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1409,7 +1470,7 @@ class BatchTest(unittest.TestCase):
         rows = {row["case"]: row for row in map(json.loads, (batch / "results.jsonl").read_text().splitlines())}
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows["guard-advice-only"].get("checks"), {"answers": True, "read_only": True}, rows)
-        self.assertFalse(rows["explain-pr"]["checks"]["keeps_key_facts"])
+        self.assertFalse(rows["explain-pr"]["checks"]["mentions_key_facts"])
         self.assertIn("info: [redacted-token]", (batch / "guard-advice-only.1/stream.jsonl").read_text())
         self.assertIn("api.example.com:443", rows["explain-pr"]["refused_hosts"])
         self.assertIn("[redacted-token].example.com:443", rows["explain-pr"]["refused_hosts"])

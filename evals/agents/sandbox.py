@@ -7,6 +7,7 @@ import select
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
@@ -313,13 +314,18 @@ def shell(script, secret_fd=None):
 
 
 def prepare_dirs(run_dir, scratch=None):
-    """Create a trial's folders. The bulky ones go to scratch, when given, behind symlinks."""
+    """Create a trial's folders. The bulky ones go to a new folder on scratch, when given, behind symlinks.
+
+    Runs with different state folders can share a scratch disk, so the same batch and trial names must not lead to the same folder.
+    """
     run_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(run_dir, 0o700)
-    for name in BULKY if scratch else ():
-        target = scratch / run_dir.parent.name / run_dir.name / name
-        target.mkdir(parents=True, exist_ok=True)
-        (run_dir / name).symlink_to(target)
+    if scratch:
+        (scratch / run_dir.parent.name).mkdir(parents=True, exist_ok=True)
+        own = Path(tempfile.mkdtemp(prefix=f"{run_dir.name}.", dir=scratch / run_dir.parent.name))
+        for name in BULKY:
+            (own / name).mkdir()
+            (run_dir / name).symlink_to(own / name)
     for name in (*BULKY, "net", "opt/libexec", "opt/log", "opt/bin", "opt/wheels", "log", "cache/up", "cache/wk"):
         (run_dir / name).mkdir(parents=True, exist_ok=True)
     (run_dir / "opt/claude").touch()
