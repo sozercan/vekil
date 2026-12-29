@@ -1228,6 +1228,14 @@ func streamOpenAIPassthrough(
 		return true
 	}
 
+	reportIncomplete := func() {
+		if lifecycle.suppressTransportCancellation(trackedWriter.committed) || observeStreamClientTermination(lifecycle.clientCtx) {
+			return
+		}
+		if onError != nil && !errorReported {
+			onError(http.StatusBadGateway)
+		}
+	}
 	reportOversized := func() {
 		if onError != nil && !errorReported {
 			onError(http.StatusBadGateway)
@@ -1298,12 +1306,7 @@ streamLoop:
 			if err == io.EOF {
 				break
 			}
-			if lifecycle.suppressTransportCancellation(trackedWriter.committed) || observeStreamClientTermination(lifecycle.clientCtx) {
-				return
-			}
-			if onError != nil && !errorReported {
-				onError(http.StatusBadGateway)
-			}
+			reportIncomplete()
 			return
 		}
 	}
@@ -1320,12 +1323,7 @@ streamLoop:
 		return
 	}
 	if !sawDone {
-		if lifecycle.suppressTransportCancellation(trackedWriter.committed) {
-			return
-		}
-		if onError != nil && !errorReported {
-			onError(http.StatusBadGateway)
-		}
+		reportIncomplete()
 		return
 	}
 	if onFinalResponse == nil || aggregator == nil {
@@ -1424,17 +1422,11 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 			}
 			return true
 		}
-		if _, err := io.Copy(fw, io.TeeReader(body, sniffer)); err != nil {
-			if sniffer.sawTerminalEvent {
-				return
-			}
-			if fw.writeErr == nil && !handleLifecycleCancellation() && !observeStreamClientTermination(ctx) {
-				observeResponseFailureStatus(ctx, http.StatusBadGateway)
-			}
-		} else if ctx.Err() == nil && !sniffer.sawTerminalEvent {
-			if handleLifecycleCancellation() {
-				return
-			}
+		_, _ = io.Copy(fw, io.TeeReader(body, sniffer))
+		if sniffer.sawTerminalEvent || fw.writeErr != nil {
+			return
+		}
+		if !handleLifecycleCancellation() && !observeStreamClientTermination(ctx) {
 			observeResponseFailureStatus(ctx, http.StatusBadGateway)
 		}
 		return
@@ -1497,10 +1489,7 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 			if sawTerminalEvent || clientWriteFailed {
 				return
 			}
-			if err != io.EOF && observeStreamClientTermination(ctx) {
-				return
-			}
-			if ctx.Err() == nil {
+			if !observeStreamClientTermination(ctx) {
 				observeResponseFailureStatus(ctx, http.StatusBadGateway)
 			}
 			return

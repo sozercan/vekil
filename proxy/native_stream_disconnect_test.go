@@ -109,6 +109,9 @@ func TestNativeStreamReadFailureAccounting(t *testing.T) {
 		want    int
 	}{
 		{"disconnect with transport reset", canceled, io.ErrUnexpectedEOF, 499},
+		{"disconnect with EOF", canceled, io.EOF, 499},
+		{"deadline with EOF", expired, io.EOF, 0},
+		{"independent EOF", t.Context(), io.EOF, http.StatusBadGateway},
 		{"deadline with canceled read", expired, context.Canceled, 0},
 		{"independent reset", t.Context(), io.ErrUnexpectedEOF, http.StatusBadGateway},
 	} {
@@ -131,5 +134,27 @@ func TestNativeStreamReadFailureAccounting(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNativeStreamTerminalBeforeCanceledEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, mode := range []string{"chat", "messages", "messages alias"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, summary := WithRequestSummary(ctx)
+			w := httptest.NewRecorder()
+			if mode == "chat" {
+				onError := func(status int) { observeResponseFailureStatus(ctx, status) }
+				body := io.NopCloser(strings.NewReader("data: [DONE]"))
+				streamOpenAIChatPassthroughWithLifecycle(w, body, "gpt-5", false, onError, nil, streamLifecycleHooks{clientCtx: ctx})
+			} else {
+				body := strings.NewReader("event: message_stop\ndata: " + `{"type":"message_stop"}` + "\n\n")
+				streamAnthropicPassthroughBody(ctx, w, body, "messages", mode)
+			}
+			if got := summary.FailureStatus(); got != 0 || !w.Flushed {
+				t.Fatalf("terminal stream failure=%d flushed=%t", got, w.Flushed)
+			}
+		})
 	}
 }
