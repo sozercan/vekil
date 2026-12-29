@@ -41,7 +41,11 @@ func BenchmarkDirectAnthropicSSE(b *testing.B) {
 				"event: content_block_start\ndata: " + `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" + tc.events +
 				"event: content_block_stop\ndata: " + `{"type":"content_block_stop","index":0}` + "\n\n" + usage + "event: message_stop\ndata: " + `{"type":"message_stop"}` + "\n\n"
 			h.client = &http.Client{Transport: handlerTestRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-				defer r.Body.Close()
+				defer func() {
+					if err := r.Body.Close(); err != nil {
+						b.Error(err)
+					}
+				}()
 				if r.URL.Path != "/v1/messages" {
 					b.Fatal(r.URL.Path)
 				}
