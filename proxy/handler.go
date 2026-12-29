@@ -77,6 +77,7 @@ type modelsCache struct {
 }
 
 type cachedModelsResponse struct {
+	gemini        func() *geminiModelCatalog
 	body          []byte
 	statusCode    int
 	expiry        time.Time
@@ -1406,6 +1407,7 @@ func (h *ProxyHandler) ensureCanonicalModelsCacheEntry(ctx, waitCtx context.Cont
 			h.recordCanonicalModelsRefreshFailure(h.models.nowTime(), err)
 			return modelsCacheFlightResult{entry: entry, hasEntry: ok, err: err}
 		}
+		refreshed.gemini = h.lazyGeminiModels(refreshed.body)
 		h.replaceModelsCacheWithCanonical(refreshed)
 		return modelsCacheFlightResult{entry: refreshed, hasEntry: true}
 	})
