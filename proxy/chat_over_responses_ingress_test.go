@@ -589,6 +589,7 @@ func TestResponsesBackedCountTokensPreservesMissingUsageSemantics(t *testing.T) 
 }
 
 func TestHandleOpenAIChatCompletionsCanonicalizesNonJSONResponsesError(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("Set-Cookie", "fixture=discarded")
@@ -640,6 +641,7 @@ func TestResponsesSemanticFailureRetainsRouteAndRequestMetadata(t *testing.T) {
 }
 
 func TestHandleAnthropicMessagesResponsesHTTPErrorPreservesSafeHeaders(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "4")
 		w.Header().Set("X-Request-Id", "req-anthropic-error")

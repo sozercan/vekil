@@ -41,6 +41,7 @@ func conversationWebSocketResume(t *testing.T, server *httptest.Server, headers 
 }
 
 func TestConversationMigrationWebSocketClientInterruptKeepsConversationUsable(t *testing.T) {
+	t.Parallel()
 	seedReasoning := map[string]any{"type": "reasoning", "encrypted_content": "seed-encrypted", "summary": []any{}}
 	history := []any{
 		map[string]any{"role": "user", "content": "Seed."}, seedReasoning, conversationText("Known earlier answer."),

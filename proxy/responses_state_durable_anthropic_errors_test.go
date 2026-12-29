@@ -13,6 +13,7 @@ import (
 )
 
 func TestDurableAnthropicStorageFailureEnvelope(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
 		for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 			for _, failure := range []string{"capacity", "io"} {

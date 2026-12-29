@@ -74,6 +74,7 @@ func TestDurableResponsesStateFieldAliases(t *testing.T) {
 }
 
 func TestDurableResponsesIDAliasesExposureAndContinuation(t *testing.T) {
+	t.Parallel()
 	const responseID = "response-case-fixture"
 	const response = `{"id":"response-case-fixture","status":"completed","output":[]}`
 	for _, fixture := range []struct {

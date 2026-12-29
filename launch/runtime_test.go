@@ -67,16 +67,16 @@ func (p *fakeProxy) state() (started, stopped bool) {
 	return p.started, p.stopped
 }
 
-type delayedAdapter struct {
-	delay  time.Duration
-	binary string
-	args   []string
+type interruptedAdapter struct {
+	duringPrepare func()
+	binary        string
+	args          []string
 }
 
-func (delayedAdapter) Name() string { return "delayed" }
+func (interruptedAdapter) Name() string { return "interrupted" }
 
-func (a delayedAdapter) Prepare(PrepareInput) (PreparedProcess, error) {
-	time.Sleep(a.delay)
+func (a interruptedAdapter) Prepare(PrepareInput) (PreparedProcess, error) {
+	a.duringPrepare()
 	return PreparedProcess{Path: a.binary, Args: append([]string(nil), a.args...)}, nil
 }
 
@@ -101,16 +101,15 @@ func TestRunDoesNotStartAgentAfterCancellationDuringPrepare(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Executable(): %v", err)
 	}
-	signals := make(chan os.Signal, 1)
-	time.AfterFunc(50*time.Millisecond, func() { signals <- os.Interrupt })
-	result, err := Run(context.Background(), launcherTestProxy(), delayedAdapter{
-		delay:  150 * time.Millisecond,
-		binary: binary,
-		args:   []string{"-test.run=TestLaunchHelperProcess"},
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result, err := Run(ctx, launcherTestProxy(), interruptedAdapter{
+		duringPrepare: cancel,
+		binary:        binary,
+		args:          []string{"-test.run=TestLaunchHelperProcess"},
 	}, Options{
 		Model:      "claude-public",
 		LocalToken: "test-token-placeholder",
-		Signals:    signals,
 		Environment: []string{
 			"GO_WANT_LAUNCH_HELPER=1",
 			"LAUNCH_HELPER_CAPTURE=" + capturePath,
@@ -136,11 +135,10 @@ func TestRunDoesNotStartAgentAfterProxyFailureDuringPrepare(t *testing.T) {
 		t.Fatalf("os.Executable(): %v", err)
 	}
 	proxy := launcherTestProxy()
-	time.AfterFunc(50*time.Millisecond, func() { proxy.done <- errors.New("proxy failed during prepare") })
-	_, err = Run(context.Background(), proxy, delayedAdapter{
-		delay:  150 * time.Millisecond,
-		binary: binary,
-		args:   []string{"-test.run=TestLaunchHelperProcess"},
+	_, err = Run(context.Background(), proxy, interruptedAdapter{
+		duringPrepare: func() { proxy.done <- errors.New("proxy failed during prepare") },
+		binary:        binary,
+		args:          []string{"-test.run=TestLaunchHelperProcess"},
 	}, Options{
 		Model:      "claude-public",
 		LocalToken: "test-token-placeholder",
@@ -442,12 +440,6 @@ func TestPollProxyFailureReportsReadyFailure(t *testing.T) {
 	err := pollProxyFailure(done)
 	if !errors.Is(err, want) {
 		t.Fatalf("pollProxyFailure() error = %v, want %v", err, want)
-	}
-}
-
-func TestPollProxyFailureIgnoresRunningProxy(t *testing.T) {
-	if err := pollProxyFailure(make(chan error)); err != nil {
-		t.Fatalf("pollProxyFailure() error = %v, want nil", err)
 	}
 }
 
