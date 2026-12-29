@@ -784,6 +784,7 @@ func (h *ProxyHandler) lifecycleStreamHooks(observeCtx context.Context, canceled
 		writePrecommitShutdown = precommit[0]
 	}
 	return streamLifecycleHooks{
+		clientCtx: observeCtx,
 		onCopilotUsage: func(raw json.RawMessage) {
 			observeCopilotUsage(observeCtx, raw)
 		},

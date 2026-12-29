@@ -48,11 +48,20 @@ func (r *lifecycleAwareReadCloser) canceledAtFailure() bool {
 }
 
 type streamLifecycleHooks struct {
+	clientCtx              context.Context
 	transportCanceled      func() bool
 	suppressStats          func()
 	writePrecommitShutdown func()
 	onCopilotUsage         func(json.RawMessage)
 	geminiURLContext       *models.GeminiURLContextMetadata
+}
+
+func observeStreamClientCancellation(ctx context.Context, err error) bool {
+	if ctx == nil || ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+		return false
+	}
+	observeResponseFailureStatus(ctx, 499)
+	return true
 }
 
 func (h streamLifecycleHooks) suppressTransportCancellation(committed bool) bool {
@@ -1287,7 +1296,7 @@ streamLoop:
 			if err == io.EOF {
 				break
 			}
-			if lifecycle.suppressTransportCancellation(trackedWriter.committed) {
+			if lifecycle.suppressTransportCancellation(trackedWriter.committed) || observeStreamClientCancellation(lifecycle.clientCtx, err) {
 				return
 			}
 			if onError != nil && !errorReported {
@@ -1417,7 +1426,7 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 			if sniffer.sawTerminalEvent {
 				return
 			}
-			if fw.writeErr == nil && handleLifecycleCancellation() {
+			if fw.writeErr == nil && (handleLifecycleCancellation() || observeStreamClientCancellation(ctx, err)) {
 				return
 			}
 			if ctx.Err() == nil && fw.writeErr == nil {
@@ -1486,7 +1495,7 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 				return
 			}
 			emit()
-			if sawTerminalEvent {
+			if sawTerminalEvent || observeStreamClientCancellation(ctx, err) {
 				return
 			}
 			if ctx.Err() == nil && !clientWriteFailed {

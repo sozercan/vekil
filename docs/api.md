@@ -4,6 +4,8 @@ Concise endpoint map for Vekil's public API surface. Provider routing is always 
 
 For an explicit `model_routes` entry, Vekil returns one proxy-owned `X-Vekil-Request-ID` for the logical HTTP operation. Every target attempt remains inside the same requested public route; `priority_failover` can switch only between ordered, semantically equivalent targets before delivery/progress/commitment becomes ambiguous and never selects another public model route. A schema-v2 policy first seals one terminal route, then uses the same executor only inside that route. Legacy provider-only routes retain their existing retry and fallback behavior.
 
+For native Chat Completions and directly forwarded Anthropic Messages, a client disconnect during streaming cancels the upstream read even when the provider stops sending events. This does not change how ordinary requests wait for upstream headers or how non-streaming requests aggregate tool calls.
+
 ## `POST /v1/messages` (Anthropic)
 
 Schema-v2 policy public IDs use the same bounded canonical Chat policy planner on this endpoint. The translated request must remain text/function-tool compatible; public responses and errors retain the policy ID.

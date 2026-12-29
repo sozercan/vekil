@@ -1991,6 +1991,7 @@ func (h *ProxyHandler) forwardAnthropicMessagesDirect(w http.ResponseWriter, r *
 	publicModel, upstreamModel = explicitAnthropicResponseModels(routeOperation, resp, publicModel, upstreamModel)
 	if resp.StatusCode == http.StatusOK && streaming {
 		markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
+		defer context.AfterFunc(r.Context(), upstreamCancel)()
 		h.writeDirectAnthropicStreamResponse(r.Context(), upstreamCtx, w, resp, publicModel, upstreamModel)
 		return
 	}
@@ -3461,6 +3462,7 @@ func (h *ProxyHandler) HandleOpenAIChatCompletions(w http.ResponseWriter, r *htt
 				copyPassthroughHeaders(w.Header(), resp.Header)
 			}
 			markExplicitRouteDownstreamCommitment(upstreamCtx, downstreamCommitmentProtocolFrame)
+			defer context.AfterFunc(r.Context(), upstreamCancel)()
 			body := newLifecycleAwareReadCloser(resp.Body, upstreamCtx)
 			finalResponse := h.openAIChatStreamFinalResponseCallback(r.Context(), h.toolContexts, scope)
 			usage := openAIChatStreamUsageCallback(r.Context())
