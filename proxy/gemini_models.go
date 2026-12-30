@@ -1,16 +1,18 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/sozercan/vekil/logger"
 	"github.com/sozercan/vekil/models"
 )
 
 func (h *ProxyHandler) HandleGeminiListModels(w http.ResponseWriter, r *http.Request) {
-	modelsList, handled, err := h.listGeminiModels(w, r)
+	catalog, handled, err := h.geminiModels(w, r)
 	if handled {
 		return
 	}
@@ -22,7 +24,7 @@ func (h *ProxyHandler) HandleGeminiListModels(w http.ResponseWriter, r *http.Req
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(models.GeminiModelListResponse{Models: modelsList})
+	_, _ = w.Write(catalog.listJSON())
 }
 
 func (h *ProxyHandler) HandleGeminiGetModel(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +34,7 @@ func (h *ProxyHandler) HandleGeminiGetModel(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	modelsList, handled, err := h.listGeminiModels(w, r)
+	catalog, handled, err := h.geminiModels(w, r)
 	if handled {
 		return
 	}
@@ -45,7 +47,7 @@ func (h *ProxyHandler) HandleGeminiGetModel(w http.ResponseWriter, r *http.Reque
 	}
 
 	normalizedTarget := normalizeGeminiModelName(modelID)
-	for _, m := range modelsList {
+	for _, m := range catalog.models {
 		bare := strings.TrimPrefix(m.Name, "models/")
 		if bare == modelID || m.Name == modelID || normalizeGeminiModelName(bare) == normalizedTarget {
 			w.Header().Set("Content-Type", "application/json")
@@ -70,7 +72,12 @@ func parseGeminiModelGetPath(path string) (string, bool) {
 	return "", false
 }
 
-func (h *ProxyHandler) listGeminiModels(w http.ResponseWriter, r *http.Request) ([]models.GeminiModel, bool, error) {
+type geminiModelCatalog struct {
+	models   []models.GeminiModel
+	listJSON func() []byte
+}
+
+func (h *ProxyHandler) geminiModels(w http.ResponseWriter, r *http.Request) (*geminiModelCatalog, bool, error) {
 	ctx, cancel := h.newLifecycleUpstreamContext(modelsUpstreamTimeout)
 	defer cancel()
 
@@ -88,6 +95,24 @@ func (h *ProxyHandler) listGeminiModels(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	return entry.gemini(), false, nil
+}
+
+func (h *ProxyHandler) lazyGeminiModels(body []byte) func() *geminiModelCatalog {
+	return sync.OnceValue(func() *geminiModelCatalog {
+		items := h.projectGeminiModels(body)
+		return &geminiModelCatalog{
+			models: items,
+			listJSON: sync.OnceValue(func() []byte {
+				var buf bytes.Buffer
+				_ = json.NewEncoder(&buf).Encode(models.GeminiModelListResponse{Models: items})
+				return buf.Bytes()
+			}),
+		}
+	})
+}
+
+func (h *ProxyHandler) projectGeminiModels(body []byte) []models.GeminiModel {
 	var parsed struct {
 		Data []struct {
 			ID                 string   `json:"id"`
@@ -95,11 +120,12 @@ func (h *ProxyHandler) listGeminiModels(w http.ResponseWriter, r *http.Request) 
 			SupportedEndpoints []string `json:"supported_endpoints"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(entry.body, &parsed); err != nil {
-		return []models.GeminiModel{}, false, nil
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return []models.GeminiModel{}
 	}
 
 	result := make([]models.GeminiModel, 0, len(parsed.Data))
+	methods := []string{"generateContent", "streamGenerateContent", "countTokens"}
 	for _, item := range parsed.Data {
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
@@ -120,10 +146,10 @@ func (h *ProxyHandler) listGeminiModels(w http.ResponseWriter, r *http.Request) 
 			Name:                       name,
 			DisplayName:                displayName,
 			Description:                displayName,
-			SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent", "countTokens"},
+			SupportedGenerationMethods: methods,
 		})
 	}
-	return result, false, nil
+	return result
 }
 
 func (h *ProxyHandler) supportsGeminiGenerationModel(modelID string, supportedEndpoints []string) bool {
