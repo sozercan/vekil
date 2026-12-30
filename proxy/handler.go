@@ -933,10 +933,6 @@ func WithCopilotBaseURL(baseURL string) Option {
 	}
 }
 
-func withCopilotBaseURLForTest(baseURL string) Option {
-	return WithCopilotBaseURL(baseURL)
-}
-
 func WithResponsesWebSocketConfig(cfg ResponsesWebSocketConfig) Option {
 	return func(h *ProxyHandler) {
 		h.responsesWS = cfg.withDefaults()

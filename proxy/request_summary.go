@@ -352,15 +352,6 @@ func (s *RequestSummary) recordUpstreamAttempt(operationID, routeID, targetID, p
 	s.upstreamSendCount++
 }
 
-func (s *RequestSummary) lastUpstreamAttempt() (targetID, provider, kind string) {
-	if s == nil {
-		return "", "", ""
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastTarget, s.lastProvider, s.lastProviderKind
-}
-
 func (s *RequestSummary) UpstreamSendCount() int64 {
 	if s == nil {
 		return 0

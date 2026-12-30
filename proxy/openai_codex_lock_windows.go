@@ -19,4 +19,3 @@ func acquireOpenAICodexProcessLock(context.Context, string) (*openAICodexProcess
 
 func (*openAICodexProcessLock) release() error              { return nil }
 func alignOpenAICodexFileOwner(*os.File, os.FileInfo) error { return nil }
-func openAICodexRunningAsRoot() bool                        { return false }

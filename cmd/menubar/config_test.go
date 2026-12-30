@@ -253,13 +253,6 @@ func TestProvidersConfigErrorPresentation(t *testing.T) {
 	menubarErr := errors.Join(errMenubarConfigLoad, errors.New("decode menubar config"))
 	providersErr := errors.Join(errProvidersConfigLoad, errors.New("decode providers config"))
 
-	if got := providersConfigStatusTitle(menubarErr); got != "⚠ Config unavailable" {
-		t.Fatalf("providersConfigStatusTitle(menubarErr) = %q, want %q", got, "⚠ Config unavailable")
-	}
-	if got := providersConfigStatusTitle(providersErr); got != "⚠ Invalid providers config" {
-		t.Fatalf("providersConfigStatusTitle(providersErr) = %q, want %q", got, "⚠ Invalid providers config")
-	}
-
 	if title, message := providersConfigUnavailableDialog(menubarErr); title != "Menubar Config Unavailable" || message != "Could not load the saved menubar config." {
 		t.Fatalf("providersConfigUnavailableDialog(menubarErr) = (%q, %q)", title, message)
 	}

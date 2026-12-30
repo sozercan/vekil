@@ -824,42 +824,6 @@ func (h *ProxyHandler) postResponsesWithHeadersForModelValidation(ctx context.Co
 	return h.maybeRetryResponsesWithoutUnverifiableEncryptedContent(ctx, body, extraHeaders, resp)
 }
 
-func (h *ProxyHandler) postAnthropicMessagesCountTokens(ctx context.Context, body []byte, extraHeaders http.Header) (*http.Response, error) {
-	model := extractRequestModel(body)
-	operation := routeOperationFromContext(ctx)
-	if operation == nil {
-		requestedModel := strings.TrimSpace(model)
-		if requestedModel != "" && !h.modelAllowedForRequest(requestedModel, providerEndpointMessages) {
-			return nil, modelNotAllowedRequestError(requestedModel)
-		}
-	}
-	if operation != nil && operation.route != nil && !operation.route.legacy {
-		return h.executeExplicitRouteRequestPath(ctx, operation.route, providerEndpointMessages, providerEndpointMessagesCount, body, extraHeaders, model, false)
-	}
-	if route, known := h.resolveModelRouteForRequest(model, providerEndpointMessages); known && route != nil && !route.legacy {
-		return h.executeExplicitRouteRequestPath(ctx, route, providerEndpointMessages, providerEndpointMessagesCount, body, extraHeaders, model, false)
-	}
-
-	provider, owner, rewrittenBody, err := h.resolveProviderRequest(body, providerEndpointMessages)
-	if err != nil {
-		return nil, err
-	}
-	if provider.kind != providerTypeAnthropicCompatible && provider.kind != providerTypeCopilot {
-		return nil, &providerRequestError{
-			statusCode: http.StatusBadRequest,
-			err:        fmt.Errorf("provider %q does not support %s", provider.id, providerEndpointMessagesCount),
-		}
-	}
-
-	return h.doInferenceWithRetry(func() (*http.Request, error) {
-		req, err := h.newProviderJSONInferenceRequest(ctx, provider, http.MethodPost, providerEndpointMessagesCount, rewrittenBody, extraHeaders, "", owner)
-		if err != nil {
-			return nil, err
-		}
-		return req, nil
-	})
-}
-
 type bodyCopyWriter struct {
 	w        http.ResponseWriter
 	writeErr error
@@ -948,14 +912,6 @@ func (h *ProxyHandler) writeOpenAIChatCompletionResponse(ctx context.Context, w 
 		}
 		observeOpenAIUsage(ctx, sniffOpenAIUsage(out))
 		return out, changed
-	})
-}
-
-func (h *ProxyHandler) writeOpenAIPassthroughObservingUsage(ctx context.Context, w http.ResponseWriter, resp *http.Response) error {
-	return writePassthroughSniffingUsage(w, resp, func(body []byte) ([]byte, bool) {
-		observeChatCopilotUsage(ctx, body)
-		observeOpenAIUsage(ctx, sniffOpenAIUsage(body))
-		return body, false
 	})
 }
 
@@ -1455,14 +1411,6 @@ func rewriteAnthropicResponseModelJSON(body []byte, publicModel, upstreamModel s
 		return body, false
 	}
 	return rewritten, true
-}
-
-func rewriteAnthropicResponseModelJSONInPlace(body []byte, publicModel, upstreamModel string) ([]byte, bool, error) {
-	inspection, ok := inspectAnthropicResponseJSONFast(body)
-	if !ok {
-		return nil, false, nil
-	}
-	return rewriteAnthropicResponseModelJSONInPlaceInspected(body, publicModel, upstreamModel, inspection)
 }
 
 func rewriteAnthropicResponseModelJSONInPlaceInspected(body []byte, publicModel, upstreamModel string, inspection anthropicResponseJSONInspection) ([]byte, bool, error) {

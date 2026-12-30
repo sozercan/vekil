@@ -136,7 +136,3 @@ func alignOpenAICodexFileOwner(file *os.File, owner os.FileInfo) error {
 	}
 	return file.Chown(int(ownerStat.Uid), int(ownerStat.Gid))
 }
-
-func openAICodexRunningAsRoot() bool {
-	return os.Geteuid() == 0
-}

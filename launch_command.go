@@ -221,26 +221,6 @@ func parseLaunchAgentOptions(target launchTargetSpec, args []string, stderr io.W
 	}, nil
 }
 
-func parseLaunchClaudeOptions(args []string, stderr io.Writer) (launchClaudeOptions, error) {
-	target, _ := launchTarget("claude")
-	return parseLaunchAgentOptions(target, args, stderr)
-}
-
-func runLaunchClaude(args []string, stderr io.Writer) int {
-	target, _ := launchTarget("claude")
-	return runLaunchAgent(target, args, stderr)
-}
-
-func runLaunchCodex(args []string, stderr io.Writer) int {
-	target, _ := launchTarget("codex")
-	return runLaunchAgent(target, args, stderr)
-}
-
-func runLaunchCopilot(args []string, stderr io.Writer) int {
-	target, _ := launchTarget("copilot")
-	return runLaunchAgent(target, args, stderr)
-}
-
 func runLaunchAgent(target launchTargetSpec, args []string, stderr io.Writer) int {
 	opts, err := parseLaunchAgentOptions(target, args, stderr)
 	if err != nil {
