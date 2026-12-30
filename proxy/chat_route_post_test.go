@@ -232,7 +232,7 @@ func TestPostResolvedProviderRequestUsesSelectedCopilotHeaderProfileOnEveryRetry
 		intents = append(intents, r.Header.Get("openai-intent"))
 		requestIDs = append(requestIDs, r.Header.Get("x-request-id"))
 		if len(intents) == 1 {
-			http.Error(w, "retry", http.StatusServiceUnavailable)
+			http.Error(w, `{"error":{"code":"model_overloaded"}}`, http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

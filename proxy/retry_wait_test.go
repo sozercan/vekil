@@ -58,7 +58,7 @@ func TestRetryWaitBoundWithStreamingDeadline(t *testing.T) {
 		{"429 3000 seconds", http.StatusTooManyRequests, literal("3000"), 1, 0, 0},
 		{"429 near HTTP date", http.StatusTooManyRequests, httpDate(time.Minute), 2, time.Minute, time.Minute},
 		{"429 distant HTTP date", http.StatusTooManyRequests, httpDate(50 * time.Minute), 1, 0, 0},
-		{"503 without reset", http.StatusServiceUnavailable, literal(""), 2, time.Second, 1250 * time.Millisecond},
+		{"429 without reset", http.StatusTooManyRequests, literal(""), 2, time.Second, 1250 * time.Millisecond},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

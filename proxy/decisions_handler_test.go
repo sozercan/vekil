@@ -168,7 +168,7 @@ func TestDecisionsForwardsRequestBodyUnchanged(t *testing.T) {
 	}
 }
 
-func TestDecisionsExhaustedRetriesKeepUpstreamStatusAndMessage(t *testing.T) {
+func TestDecisionsAmbiguousFailureKeepsUpstreamStatusAndMessage(t *testing.T) {
 	upstream := &decisionsTestUpstream{status: http.StatusServiceUnavailable, response: `{"error":{"message":"decisions overloaded","code":"overloaded"}}`}
 	h := newDecisionsTestHandler(t, upstream)
 	rec := httptest.NewRecorder()
@@ -178,8 +178,8 @@ func TestDecisionsExhaustedRetriesKeepUpstreamStatusAndMessage(t *testing.T) {
 	}
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
-	if len(upstream.paths) < 2 {
-		t.Fatalf("upstream attempts = %d, want retries before giving up", len(upstream.paths))
+	if len(upstream.paths) != 1 {
+		t.Fatalf("upstream attempts = %d, want one ambiguous attempt", len(upstream.paths))
 	}
 }
 

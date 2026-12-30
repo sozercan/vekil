@@ -53,7 +53,7 @@ Routing resolves a client-visible model ID to a logical model route rather than 
 - target-specific, semantics-preserving wire adaptation; and
 - legacy retry compatibility.
 
-Provider-only version-1 configuration remains compatible. Static and dynamically discovered provider models compile to one-target legacy routes, preserving their existing ownership, unknown-model, catalog, and same-target retry behavior. A version-2 `model_routes` entry compiles to an explicit route whose target order is configuration-owned. Registry snapshots are immutable after publication; a dynamic legacy-catalog refresh that would collide with an explicit public entry is rejected as a whole, leaving the last-known-good snapshot active.
+Provider-only version-1 configuration remains compatible. Static and dynamically discovered provider models compile to one-target legacy routes, preserving their existing ownership, unknown-model and catalog behavior. Legacy inference retries require evidence that a send failed before delivery or was rejected before execution (see [routing modes and budgets](provider-routing.md#routing-modes-and-budgets)). A version-2 `model_routes` entry compiles to an explicit route whose target order is configuration-owned. Registry snapshots are immutable after publication; a dynamic legacy-catalog refresh that would collide with an explicit public entry is rejected as a whole, leaving the last-known-good snapshot active.
 
 Schema v2 makes the registry split explicit:
 
