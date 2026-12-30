@@ -8344,3 +8344,41 @@ func assertResponsesWebSocketTurnAccountingForwardsExactOperationID(t *testing.T
 		t.Fatalf("recordTurnStats reads operation ID at %s after accounting call at %s", fset.Position(operationIDReadPos), fset.Position(accountingCallPos))
 	}
 }
+
+func TestResponsesWebSocketDeltaErrorBodyIsBounded(t *testing.T) {
+	var requests atomic.Int32
+	handler := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Codex-Turn-State", "turn-state-1")
+			_, _ = fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-1\"}}\n\n")
+			_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}}}\n\n")
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		chunk := bytes.Repeat([]byte("x"), 64<<10)
+		for {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+	handler.responsesWS = ResponsesWebSocketConfig{TurnStateDelta: true, DisableAutoCompact: true}
+	conn := mustDialResponsesWebSocket(t, startResponsesWebSocketProxyServer(t, handler), nil)
+	defer func() { _ = conn.Close() }()
+
+	message := []interface{}{map[string]interface{}{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": "turn"}}}}
+	if err := conn.WriteJSON(newResponsesWebSocketCreateRequest(message)); err != nil {
+		t.Fatal(err)
+	}
+	created := mustReadWebSocketJSONSkipMetadata(t, conn)
+	_ = mustReadWebSocketJSON(t, conn)
+	second := newResponsesWebSocketCreateRequest(message)
+	second["previous_response_id"] = websocketResponseID(t, created)
+	if err := conn.WriteJSON(second); err != nil {
+		t.Fatal(err)
+	}
+	if event := mustReadWebSocketJSONSkipMetadata(t, conn); event["type"] != "error" {
+		t.Fatalf("event after an unbounded upstream error = %v", event)
+	}
+}

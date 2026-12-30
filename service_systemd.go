@@ -107,7 +107,7 @@ func (b *systemdServiceBackend) status(deps serviceDeps) error {
 
 func (b *systemdServiceBackend) logsHint(logFile string) string {
 	if logFile != "" {
-		return "tail -f " + logFile
+		return "tail -f " + shellQuoteIfNeeded(logFile)
 	}
 	return "journalctl --user -u vekil -f"
 }

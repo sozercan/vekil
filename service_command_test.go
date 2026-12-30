@@ -594,3 +594,20 @@ func TestScheduledTaskNameIsPerUser(t *testing.T) {
 		t.Fatal("expected an error for a SID with a path separator")
 	}
 }
+
+func TestServiceLogsHintQuotesShellMetacharacters(t *testing.T) {
+	for path, want := range map[string]string{
+		"/var/log/vekil.log":    "tail -f /var/log/vekil.log",
+		"/var/my logs/v.log":    "tail -f '/var/my logs/v.log'",
+		"/var/log/a&b;c.log":    "tail -f '/var/log/a&b;c.log'",
+		"/var/log/(old)/v*.log": "tail -f '/var/log/(old)/v*.log'",
+		"/var/log/it's.log":     `tail -f '/var/log/it'\''s.log'`,
+	} {
+		if got := (&systemdServiceBackend{}).logsHint(path); got != want {
+			t.Errorf("systemd logsHint(%q) = %q, want %q", path, got, want)
+		}
+		if got := (launchdServiceBackend{}).logsHint(path); got != want {
+			t.Errorf("launchd logsHint(%q) = %q, want %q", path, got, want)
+		}
+	}
+}

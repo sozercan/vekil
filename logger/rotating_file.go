@@ -50,7 +50,9 @@ func (w *RotatingFile) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.file == nil {
-		return 0, os.ErrClosed
+		if err := w.open(); err != nil {
+			return 0, err
+		}
 	}
 	written := len(p)
 	if int64(len(p)) > w.maxBytes {
@@ -59,11 +61,12 @@ func (w *RotatingFile) Write(p []byte) (int, error) {
 	if w.size > 0 && w.size+int64(len(p)) > w.maxBytes {
 		_ = w.file.Close()
 		w.file = nil
-		if err := os.Rename(w.path, w.path+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return 0, err
+		renameErr := os.Rename(w.path, w.path+".1")
+		if errors.Is(renameErr, os.ErrNotExist) {
+			renameErr = nil
 		}
 		if err := w.open(); err != nil {
-			return 0, err
+			return 0, errors.Join(renameErr, err)
 		}
 	}
 	n, err := w.file.Write(p)
