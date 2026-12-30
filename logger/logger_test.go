@@ -43,3 +43,17 @@ func TestLoggerWritesURLsWithoutHTMLEscapes(t *testing.T) {
 		t.Fatalf("log line = %q", out.String())
 	}
 }
+
+func TestLoggerKeepsEntriesWithCyclicFields(t *testing.T) {
+	cyclic := map[string]any{}
+	cyclic["self"] = cyclic
+	var out bytes.Buffer
+	NewWithWriter(LevelInfo, &out).Info("cycle", F("value", cyclic), F("callback", func() {}))
+	var entry map[string]any
+	if err := json.Unmarshal(out.Bytes(), &entry); err != nil {
+		t.Fatalf("log entry was lost: %v (%q)", err, out.String())
+	}
+	if entry["msg"] != "cycle" || entry["value"] != "<unencodable map[string]interface {}>" || entry["callback"] != "<unencodable func()>" {
+		t.Fatalf("entry = %v", entry)
+	}
+}

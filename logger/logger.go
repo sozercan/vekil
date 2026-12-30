@@ -82,7 +82,7 @@ func (l *Logger) log(level Level, msg string, fields map[string]interface{}) {
 	if err != nil {
 		for k, v := range e {
 			if _, fieldErr := json.Marshal(v); fieldErr != nil {
-				e[k] = fmt.Sprintf("%v", v)
+				e[k] = unencodableValue(v)
 			}
 		}
 		if line, err = encodeEntry(e); err != nil {
@@ -90,6 +90,15 @@ func (l *Logger) log(level Level, msg string, fields map[string]interface{}) {
 		}
 	}
 	_, _ = l.writer.Write(line)
+}
+
+func unencodableValue(value interface{}) string {
+	switch number := value.(type) {
+	case float32, float64:
+		return fmt.Sprint(number)
+	default:
+		return fmt.Sprintf("<unencodable %T>", value)
+	}
 }
 
 func encodeEntry(entry map[string]interface{}) ([]byte, error) {
