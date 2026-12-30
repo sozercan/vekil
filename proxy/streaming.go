@@ -250,6 +250,10 @@ func upstreamProgressAllowsTargetSwitch(progress upstreamSemanticProgress) bool 
 }
 
 func inspectOpenAIChatStreamEvent(eventType, data string) explicitRouteStreamInspection {
+	return decodeOpenAIChatStreamEvent(eventType, data, true)
+}
+
+func decodeOpenAIChatStreamEvent(eventType, data string, trackProgress bool) explicitRouteStreamInspection {
 	data = strings.TrimSpace(data)
 	if data == "[DONE]" {
 		return explicitRouteStreamInspection{progress: upstreamProgressTerminalSuccess, terminalSuccess: true}
@@ -286,9 +290,16 @@ func inspectOpenAIChatStreamEvent(eventType, data string) explicitRouteStreamIns
 		return explicitRouteStreamInspection{progress: upstreamProgressUnknown}
 	}
 
-	var raw map[string]json.RawMessage
 	chunk, err := decodeOpenAIStreamChunk(data)
-	if err != nil || json.Unmarshal([]byte(data), &raw) != nil {
+	if err != nil {
+		return explicitRouteStreamInspection{progress: upstreamProgressUnknown, decodeErr: err}
+	}
+	if !trackProgress {
+		return explicitRouteStreamInspection{chunk: chunk, progress: upstreamProgressUnknown}
+	}
+
+	var raw map[string]json.RawMessage
+	if json.Unmarshal([]byte(data), &raw) != nil {
 		return explicitRouteStreamInspection{progress: upstreamProgressUnknown, decodeErr: errOpenAIStreamMalformedChunk}
 	}
 
@@ -776,6 +787,10 @@ func runExplicitRouteStreamPeekPump(body io.ReadCloser, pw *io.PipeWriter, proto
 }
 
 func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.OpenAIStreamChunk) bool) (bool, upstreamSemanticProgress, error) {
+	return consumeOpenAIChatStream(r, true, onChunk)
+}
+
+func consumeOpenAIChatStream(r io.Reader, trackProgress bool, onChunk func(models.OpenAIStreamChunk) bool) (bool, upstreamSemanticProgress, error) {
 	reader := bufio.NewReaderSize(r, openAIStreamScannerInitialBuffer)
 	progress := upstreamProgressNone
 	sawDone := false
@@ -783,7 +798,7 @@ func consumeOpenAIStreamChunksWithProgress(r io.Reader, onChunk func(models.Open
 	var usage chatPassthroughUsage
 	accumulator := sseDataAccumulator{maxBytes: openAIStreamScannerMaxBuffer}
 	processData := func(eventType, data string) bool {
-		result := inspectOpenAIChatStreamEvent(eventType, data)
+		result := decodeOpenAIChatStreamEvent(eventType, data, trackProgress)
 		progress = mergeUpstreamSemanticProgress(progress, result.progress)
 		if result.decodeErr != nil {
 			streamReadErr = result.decodeErr
@@ -1752,7 +1767,7 @@ func streamOpenAIToAnthropicWithLifecycle(
 }
 
 func aggregateStreamToResponse(body io.ReadCloser) (*models.OpenAIResponse, error) {
-	response, _, err := aggregateStreamToResponseWithProgress(body)
+	response, _, err := aggregateStreamToResponseWithProgressOptions(body, openAIResponseBuildOptions{skipProgress: true})
 	return response, err
 }
 
@@ -1773,7 +1788,7 @@ func aggregateStreamToResponseWithProgressOptions(body io.ReadCloser, options op
 
 	aggregator := newOpenAIResponseAggregatorWithOptions(options)
 	var addErr error
-	sawDone, progress, err := consumeOpenAIStreamChunksWithProgress(body, func(chunk models.OpenAIStreamChunk) bool {
+	sawDone, progress, err := consumeOpenAIChatStream(body, !options.skipProgress, func(chunk models.OpenAIStreamChunk) bool {
 		if err := aggregator.addChunkBounded(chunk); err != nil {
 			addErr = err
 			return false
@@ -2111,6 +2126,7 @@ type aggregatedOpenAIChoice struct {
 }
 
 type openAIResponseBuildOptions struct {
+	skipProgress                 bool
 	preserveInvalidToolArguments bool
 	rejectInvalidTextDeltas      bool
 	maxAccumulatedBytes          int
