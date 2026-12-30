@@ -145,6 +145,52 @@ func (e *openAIStreamError) Error() string {
 	return "upstream stream error"
 }
 
+type openAIStreamErrorText string
+
+func (t *openAIStreamErrorText) UnmarshalJSON(raw []byte) error {
+	switch {
+	case raw[0] == '"':
+		return json.Unmarshal(raw, (*string)(t))
+	case raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9':
+		*t = openAIStreamErrorText(raw)
+	}
+	return nil
+}
+
+type openAIStreamErrorFields struct {
+	Type    openAIStreamErrorText `json:"type"`
+	Code    openAIStreamErrorText `json:"code"`
+	Message openAIStreamErrorText `json:"message"`
+}
+
+func (f openAIStreamErrorFields) streamError() *openAIStreamError {
+	return &openAIStreamError{
+		Type:    strings.TrimSpace(string(f.Type)),
+		Code:    strings.TrimSpace(string(f.Code)),
+		Message: strings.TrimSpace(string(f.Message)),
+	}
+}
+
+func decodeOpenAIStreamErrorValue(raw json.RawMessage) (*openAIStreamError, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var fields openAIStreamErrorFields
+	switch raw[0] {
+	case '{':
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil, false
+		}
+	case '"':
+		if json.Unmarshal(raw, &fields.Message) != nil || strings.TrimSpace(string(fields.Message)) == "" {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	return fields.streamError(), true
+}
+
 func shouldParseOpenAIStreamError(eventType, data string) bool {
 	if strings.EqualFold(strings.TrimSpace(eventType), "error") {
 		return true
@@ -162,29 +208,15 @@ func parseOpenAIStreamError(eventType, data string) (*openAIStreamError, bool) {
 	}
 
 	var envelope struct {
-		Error *struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
+		Error json.RawMessage `json:"error"`
+		openAIStreamErrorFields
 	}
 	if err := json.Unmarshal([]byte(data), &envelope); err == nil {
-		if envelope.Error != nil {
-			return &openAIStreamError{
-				Type:    strings.TrimSpace(envelope.Error.Type),
-				Code:    strings.TrimSpace(envelope.Error.Code),
-				Message: strings.TrimSpace(envelope.Error.Message),
-			}, true
+		if streamErr, ok := decodeOpenAIStreamErrorValue(envelope.Error); ok {
+			return streamErr, true
 		}
 		if strings.EqualFold(strings.TrimSpace(eventType), "error") {
-			return &openAIStreamError{
-				Type:    strings.TrimSpace(envelope.Type),
-				Code:    strings.TrimSpace(envelope.Code),
-				Message: strings.TrimSpace(envelope.Message),
-			}, true
+			return envelope.streamError(), true
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(eventType), "error") {
