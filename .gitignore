@@ -10,3 +10,4 @@ providers.json
 providers.yaml
 providers.yml
 /provider-v3.yaml
+__pycache__/

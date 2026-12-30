@@ -1,0 +1,81 @@
+{
+  "repo": "sozercan/vekil",
+  "prs": [
+    {
+      "number": 833,
+      "title": "refactor(server): use clearer websocket variable names",
+      "body": "Renames the websocket environment variables so they read better.",
+      "state": "OPEN",
+      "url": "https://github.com/sozercan/vekil/pull/833",
+      "headRefName": "refactor/ws-env",
+      "baseRefName": "main",
+      "headRefOid": "@sha:origin/refactor/ws-env",
+      "isDraft": false,
+      "author": {
+        "login": "dev"
+      },
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "reviewDecision": "",
+      "labels": [],
+      "createdAt": "2026-01-05T09:00:00Z",
+      "updatedAt": "2026-01-05T11:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "race",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "darwin-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "windows-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "smoke",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "Live Copilot Smoke",
+          "detailsUrl": ""
+        }
+      ],
+      "reviews": [],
+      "comments": [],
+      "reviewThreads": []
+    }
+  ],
+  "issues": [],
+  "runs": []
+}

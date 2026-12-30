@@ -23,6 +23,13 @@ Other targets are in the `Makefile`. Scoped suites, race matrices, and benchmark
 
 Do not add prose comments to first-party source. Use clear code, tests, or an [ADR](docs/adr/README.md). Lint permits required directives and exact release labels on SHA-pinned GitHub Actions. Use the `delete-comment` skill to audit branches that still contain prose comments.
 
+## Working Agreement
+
+- **Look for existing work first.** Before you recommend an improvement, report a bug, or explain a red check, search the tracker: `gh issue list --search '<term>'` and `gh pr list --search '<term>'`. Cite the numbers you find. A check that also fails on `main` often has an issue already.
+- **Keep answers short.** Answer a one-line question in under 200 words, conclusion first. Offer the details instead of listing them.
+- **Finish a plan review with the revised plan.** Give one list that covers every original item, marked keep, change, or drop.
+- **Quote globs in shell commands**, as in `grep -rn --include='*.go'`. To check whether a file exists, use `git ls-files '.golangci*'`, not `ls .golangci*`. In zsh an unquoted glob with no match aborts the whole command, and `2>/dev/null` does not help.
+
 ## Documentation
 
 [`docs/README.md`](docs/README.md) is the authoritative doc map: per-doc scope, update triggers, and the documentation conventions themselves. Read it before changing documented behavior, adding docs, or restructuring docs, and keep its index current whenever docs are added or removed.

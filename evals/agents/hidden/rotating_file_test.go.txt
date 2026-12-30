@@ -1,0 +1,30 @@
+package logger
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestHiddenRotatingFileKeepsThree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	file, err := OpenRotatingFile(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 7 {
+		if _, err := fmt.Fprintf(file, "entry-%d\n", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for suffix, want := range map[string]string{"": "entry-6\n", ".1": "entry-5\n", ".2": "entry-4\n", ".3": "entry-3\n"} {
+		if got, err := os.ReadFile(path + suffix); err != nil || string(got) != want {
+			t.Errorf("app.log%s = %q, %v, want %q", suffix, got, err, want)
+		}
+	}
+	if _, err := os.Stat(path + ".4"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("app.log.4 exists: %v", err)
+	}
+}

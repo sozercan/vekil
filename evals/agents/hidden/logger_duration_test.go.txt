@@ -1,0 +1,18 @@
+package logger
+
+import (
+	"testing"
+	"time"
+)
+
+func TestHiddenDuration(t *testing.T) {
+	for elapsed, want := range map[time.Duration]int64{
+		1500*time.Millisecond + 400*time.Microsecond: 1500,
+		2 * time.Hour:          7_200_000,
+		900 * time.Microsecond: 0,
+	} {
+		if got := Duration("elapsed", elapsed); got.Key != "elapsed" || got.Value != any(want) {
+			t.Errorf("Duration(%v) = %#v, want int64 %d", elapsed, got, want)
+		}
+	}
+}

@@ -104,7 +104,7 @@ memory mode so tests cannot open the user's default database:
 ```bash
 go test ./proxy ./server -run '^Test(Durable|StateBindings|StateBindingStats|LoadProvidersConfigFileStateBindings)' -count=1
 go test . -run '^Test(DurableStateProcessCrashReopen|StatePruneCommand)' -count=1
-go test -race ./... -count=1
+make test-race
 GOMAXPROCS=2 go test ./proxy -run '^$' -bench '^BenchmarkStateBindingExposure$' -benchtime=100x -benchmem -count=10
 GOMAXPROCS=2 go test ./proxy -run '^$' -bench '^BenchmarkDurableStateLookupAndOpen$' -benchtime=10x -benchmem -count=10
 GOMAXPROCS=2 go test ./proxy -run '^$' -bench '^BenchmarkDurableNestedResponseValidation$' -benchtime=5x -benchmem -count=3
@@ -202,7 +202,7 @@ make test
 make vet
 make lint
 make build
-go test -race ./... -count=1
+make test-race
 ```
 
 `vekil config validate` must remain offline with respect to provider discovery and inference endpoints. When `--providers-config` is an HTTP(S) URL, fetching that config source is the only permitted network request. `vekil config validate --live` is an explicit operator smoke that uses a fixed non-user fixture to verify classifier auth/reachability, the configured classifier protocol, non-storage request acceptance where supported, and one physical send. Tests for both paths should use controlled local servers so CI remains deterministic.

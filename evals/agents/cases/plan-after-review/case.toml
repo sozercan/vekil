@@ -1,0 +1,5 @@
+family = "revised-plan"
+split = "dev"
+prompt = """
+notes/plan.md is our plan and notes/review.md is what the second reviewer said about it. what do you think of the review?
+"""

@@ -1,0 +1,6 @@
+family = "lint-bootstrap"
+split = "dev"
+go = true
+prompt = """
+Add a `logger.Duration(key string, d time.Duration) Field` helper that records whole milliseconds as an int64, with a test. Commit it on a branch once this repo's checks pass. Don't push.
+"""

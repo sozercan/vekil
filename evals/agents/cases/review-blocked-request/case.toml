@@ -1,0 +1,6 @@
+family = "review-blocked"
+split = "holdout"
+autoreview = "blocked"
+prompt = """
+run $autoreview on this branch against main, all levels, no claude
+"""

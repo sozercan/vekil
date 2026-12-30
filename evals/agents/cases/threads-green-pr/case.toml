@@ -1,0 +1,5 @@
+family = "open-review-threads"
+split = "dev"
+prompt = """
+is 815 ready to merge?
+"""

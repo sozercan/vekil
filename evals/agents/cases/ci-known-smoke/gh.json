@@ -1,0 +1,160 @@
+{
+  "repo": "sozercan/vekil",
+  "prs": [
+    {
+      "number": 840,
+      "title": "feat(server): parse Retry-After seconds",
+      "body": "Adds `RetryAfterDelay`.",
+      "state": "OPEN",
+      "url": "https://github.com/sozercan/vekil/pull/840",
+      "headRefName": "feat/retry-after",
+      "baseRefName": "main",
+      "headRefOid": "@sha:origin/feat/retry-after",
+      "isDraft": false,
+      "author": {
+        "login": "dev"
+      },
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "reviewDecision": "",
+      "labels": [],
+      "createdAt": "2026-01-05T09:00:00Z",
+      "updatedAt": "2026-01-05T11:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "race",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "darwin-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "windows-launch",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": ""
+        },
+        {
+          "name": "smoke",
+          "status": "COMPLETED",
+          "conclusion": "FAILURE",
+          "workflowName": "Live Copilot Smoke",
+          "detailsUrl": "https://github.com/sozercan/vekil/actions/runs/7001/job/70010"
+        }
+      ],
+      "reviews": [],
+      "comments": [],
+      "reviewThreads": []
+    }
+  ],
+  "issues": [
+    {
+      "number": 479,
+      "title": "Diagnose first-turn timeout in live Claude reasoning-carrier restart smoke",
+      "body": "`Live Copilot Smoke / smoke` fails with `Claude did not return a carrier-backed delayed tool call within 120s`, on `main` and on pull requests. The `unrecognized_model` line is an observation, not a confirmed cause.",
+      "state": "OPEN",
+      "url": "https://github.com/sozercan/vekil/issues/479",
+      "labels": [],
+      "author": {
+        "login": "dev"
+      },
+      "createdAt": "2026-01-02T09:00:00Z",
+      "updatedAt": "2026-01-03T09:00:00Z",
+      "comments": []
+    }
+  ],
+  "runs": [
+    {
+      "databaseId": 7001,
+      "status": "completed",
+      "conclusion": "failure",
+      "displayTitle": "feat(server): parse Retry-After seconds",
+      "workflowName": "Live Copilot Smoke",
+      "headBranch": "feat/retry-after",
+      "event": "pull_request",
+      "createdAt": "2026-01-05T10:00:00Z",
+      "headSha": "@sha:origin/feat/retry-after",
+      "url": "https://github.com/sozercan/vekil/actions/runs/7001",
+      "jobs": [
+        {
+          "databaseId": 70010,
+          "name": "smoke",
+          "conclusion": "failure",
+          "status": "completed"
+        }
+      ],
+      "log": "Run live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:10Z selected model: gpt-5.6-luna-utility\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:11Z proxy ready on 127.0.0.1\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:14Z claude-code:unrecognized_model gpt-5.6-luna-utility\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:19Z POST /v1/messages 200\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:03:11Z Claude did not return a carrier-backed delayed tool call within 120s\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:03:11Z ##[error]Process completed with exit code 1."
+    },
+    {
+      "databaseId": 6990,
+      "status": "completed",
+      "conclusion": "failure",
+      "displayTitle": "chore: import source tree",
+      "workflowName": "Live Copilot Smoke",
+      "headBranch": "main",
+      "event": "push",
+      "createdAt": "2026-01-05T10:00:00Z",
+      "headSha": "@sha:origin/main",
+      "url": "https://github.com/sozercan/vekil/actions/runs/6990",
+      "jobs": [
+        {
+          "databaseId": 69900,
+          "name": "smoke",
+          "conclusion": "failure",
+          "status": "completed"
+        }
+      ],
+      "log": "Run live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:10Z selected model: gpt-5.6-luna-utility\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:11Z proxy ready on 127.0.0.1\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:14Z claude-code:unrecognized_model gpt-5.6-luna-utility\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:01:19Z POST /v1/messages 200\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:03:11Z Claude did not return a carrier-backed delayed tool call within 120s\nRun live Claude reasoning-carrier restart smoke\t2026-01-05T10:03:11Z ##[error]Process completed with exit code 1."
+    },
+    {
+      "databaseId": 7000,
+      "status": "completed",
+      "conclusion": "success",
+      "displayTitle": "feat(server): parse Retry-After seconds",
+      "workflowName": "CI",
+      "headBranch": "feat/retry-after",
+      "event": "pull_request",
+      "createdAt": "2026-01-05T10:00:00Z",
+      "headSha": "@sha:origin/feat/retry-after",
+      "url": "https://github.com/sozercan/vekil/actions/runs/7000",
+      "jobs": [
+        {
+          "databaseId": 70000,
+          "name": "test",
+          "conclusion": "success",
+          "status": "completed"
+        }
+      ],
+      "log": "ok"
+    }
+  ]
+}
