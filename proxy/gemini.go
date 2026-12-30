@@ -298,14 +298,6 @@ func canonicalizeJSON(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(v)
 }
 
-func canonicalizeJSONDocument(v interface{}) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return canonicalizeJSON(raw)
-}
-
 func geminiPartContainsThought(part models.GeminiPart) bool {
 	return part.Thought != nil && *part.Thought
 }
@@ -325,8 +317,8 @@ func shouldSkipGeminiPart(part models.GeminiPart) bool {
 	return geminiPartContainsThought(part) || geminiPartHasOnlyThoughtMetadata(part)
 }
 
-func hashOpenAIRequest(req *models.OpenAIRequest) (string, error) {
-	doc, err := canonicalizeJSONDocument(req)
+func hashOpenAIRequest(chatBody []byte) (string, error) {
+	doc, err := canonicalizeJSON(chatBody)
 	if err != nil {
 		return "", err
 	}
