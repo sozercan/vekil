@@ -10,4 +10,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /vekil /vekil
 ENV HOST=0.0.0.0
 EXPOSE 1337
+LABEL org.opencontainers.image.source="https://github.com/sozercan/vekil" \
+      org.opencontainers.image.description="Vekil proxy for Anthropic, Gemini, and OpenAI clients" \
+      org.opencontainers.image.licenses="MIT"
 ENTRYPOINT ["/vekil"]

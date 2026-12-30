@@ -238,7 +238,7 @@
 </head>
 <body>
   <header>
-    <span id="dot" class="dot"></span>
+    <span id="dot" class="dot" role="img" title="Connecting"></span>
     <h1>Vekil Traffic</h1>
     <span id="uptime" class="sub"></span>
   </header>
@@ -247,7 +247,7 @@
     <div id="narrative" class="narrative">Waiting for traffic…</div>
     <button id="insightBtn" class="insight-btn" type="button" hidden>✨ Generate insights</button>
   </div>
-  <div id="aiInsight" class="ai-insight" hidden></div>
+  <div id="aiInsight" class="ai-insight" aria-live="polite" hidden></div>
 
   <div class="cards">
     <div class="card"><div class="label">In-flight</div><div id="inflight" class="value">0</div></div>
@@ -284,7 +284,7 @@
       <span><i class="swatch" style="background:#58a6ff"></i>requests</span>
       <span><i class="swatch" style="background:#f85149"></i>errors</span>
     </div>
-    <div id="reqChart" class="chart"></div>
+    <div id="reqChart" class="chart" role="img" aria-label="Requests and errors per second over time"></div>
   </div>
 
   <div class="panel">
@@ -294,7 +294,7 @@
       <span><i class="swatch" style="background:#58a6ff"></i>prompt</span>
       <span><i class="swatch" style="background:#3fb950"></i>completion</span>
     </div>
-    <div id="tokChart" class="chart"></div>
+    <div id="tokChart" class="chart" role="img" aria-label="Prompt and completion tokens per second over time"></div>
   </div>
 
   <div class="panel">
@@ -340,8 +340,8 @@
         <option value="avg_ms">latency</option>
       </select>
     </label>
-    <input id="filterText" class="filter-input" type="search" placeholder="filter, e.g. gpt-5.4-pro" autocomplete="off" spellcheck="false">
-    <button id="filterClear" class="filter-clear" type="button" title="Clear filter">✕</button>
+    <input id="filterText" class="filter-input" type="search" aria-label="Filter breakdowns and recent requests" placeholder="filter, e.g. gpt-5.4-pro" autocomplete="off" spellcheck="false">
+    <button id="filterClear" class="filter-clear" type="button" title="Clear filter" aria-label="Clear filter">✕</button>
   </div>
 
   <div class="grid">
@@ -405,9 +405,9 @@
 
   function fmt(n) {
     n = n || 0;
-    if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
+    if (n >= 999.95e6) return (n / 1e9).toFixed(1) + "B";
+    if (n >= 999.95e3) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 999.5) return (n / 1e3).toFixed(1) + "k";
     return String(Math.round(n));
   }
   function fmtUptime(s) {
@@ -572,6 +572,7 @@
   function setDot(state) {
     var d = document.getElementById("dot");
     d.className = "dot" + (state ? " " + state : "");
+    d.title = state === "live" ? "Live" : state === "stale" ? "Connection lost" : "Connecting";
   }
 
   function renderStateBindings(state) {

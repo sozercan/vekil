@@ -108,6 +108,7 @@ Documentation lives under [`docs/`](docs/README.md); start with these:
 | [Configuration](docs/configuration.md)                       | Config map and generic flags        |
 | [Provider Routing](docs/provider-routing.md)                 | Provider auth and route failover    |
 | [Semantic Policy Routing](docs/policy-routing.md)            | Schema-v2 policy selection and gates |
+| [State Recovery](docs/state-recovery.md)                     | Durable provider state and pruning  |
 | [Provider API Keys](docs/provider-api-keys.md)               | Where to get provider keys          |
 | [Tool Optimizers](docs/tool-optimizers.md)                   | Shell rewrite/output reduction      |
 | [Responses WebSocket](docs/responses-websocket.md)           | Websocket bridge tuning             |

@@ -41,6 +41,7 @@ make test-app          # macOS only; builds and verifies Vekil.app
 scripts/macos-app-smoke.sh  # macOS only; build + launch smoke for Vekil.app
 go test ./proxy/ -run TestHandle -v
 go test ./proxy/ -run TestMapStopReason/stop -v
+node --test scripts/tests/dashboard-polling-test.cjs  # dashboard polling, status, and number formatting
 python3 scripts/tests/live-smoke-usage-test.py  # numeric usage summaries and restart accounting
 scripts/tests/live-smoke-reliability-test.sh  # deterministic mock-server/fake-CLI gates
 scripts/tests/live-chat-over-responses-smoke-test.sh  # deterministic Chat-over-Responses live-harness gates

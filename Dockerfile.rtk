@@ -35,4 +35,7 @@ COPY --from=builder /vekil /vekil
 COPY --from=rtk-downloader /usr/local/bin/rtk /usr/local/bin/rtk
 ENV HOST=0.0.0.0
 EXPOSE 1337
+LABEL org.opencontainers.image.source="https://github.com/sozercan/vekil" \
+      org.opencontainers.image.description="Vekil proxy with the bundled RTK tool-output optimizer" \
+      org.opencontainers.image.licenses="MIT"
 ENTRYPOINT ["/vekil"]
