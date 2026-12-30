@@ -89,18 +89,13 @@ func buildPolicyResponsesResponse(completion *models.OpenAIResponse, publicModel
 	}
 	switch finishReason {
 	case "stop":
-		if len(choice.Message.ToolCalls) > 0 {
-			return policyResponsesResponse{}, fmt.Errorf("policy Chat completion returned function calls with finish reason %q", finishReason)
-		}
-		if responseConfig.RequiresToolCall {
+		executableToolCalls = len(choice.Message.ToolCalls) > 0
+		if !executableToolCalls && responseConfig.RequiresToolCall {
 			return policyResponsesResponse{}, fmt.Errorf("policy Chat completion stopped without the required function call")
 		}
 	case "tool_calls", "function_call":
 		if len(choice.Message.ToolCalls) == 0 {
 			return policyResponsesResponse{}, fmt.Errorf("policy Chat completion returned finish reason %q without function calls", finishReason)
-		}
-		if !responseConfig.ParallelToolCalls && len(choice.Message.ToolCalls) > 1 {
-			return policyResponsesResponse{}, fmt.Errorf("policy Chat completion returned parallel function calls while parallel_tool_calls is false")
 		}
 		executableToolCalls = true
 	case "length":
@@ -113,6 +108,9 @@ func buildPolicyResponsesResponse(completion *models.OpenAIResponse, publicModel
 		return policyResponsesResponse{}, fmt.Errorf("policy Chat completion returned no finish reason")
 	default:
 		return policyResponsesResponse{}, fmt.Errorf("policy Chat completion returned unsupported finish reason %q", finishReason)
+	}
+	if executableToolCalls && !responseConfig.ParallelToolCalls && len(choice.Message.ToolCalls) > 1 {
+		return policyResponsesResponse{}, fmt.Errorf("policy Chat completion returned parallel function calls while parallel_tool_calls is false")
 	}
 
 	text, textPresent, err := policyResponsesTextFromChatContent(choice.Message.Content)

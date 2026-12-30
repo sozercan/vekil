@@ -387,27 +387,17 @@ func TestPolicyResponsesIncompleteAllowsRefusalWithSuppressedPartialCall(t *test
 }
 
 func TestPolicyResponsesRejectsMalformedTerminalFinishReason(t *testing.T) {
-	call := models.OpenAIToolCall{
-		ID:   "call-lookup",
-		Type: "function",
-		Function: models.OpenAIFunctionCall{
-			Name:      "lookup",
-			Arguments: `{}`,
-		},
-	}
 	tools := policyResponsesToolMap{"lookup": {Name: "lookup", Kind: policyResponsesToolKindFunction}}
 	for _, tc := range []struct {
 		name             string
 		finishReason     string
 		hasFinishReason  bool
-		withCall         bool
 		requiresToolCall bool
 		wantError        string
 	}{
 		{name: "missing", wantError: "no finish reason"},
 		{name: "empty", finishReason: "  ", hasFinishReason: true, wantError: "no finish reason"},
 		{name: "unknown", finishReason: "mystery", hasFinishReason: true, wantError: "unsupported finish reason"},
-		{name: "stop with call", finishReason: "stop", hasFinishReason: true, withCall: true, wantError: "function calls with finish reason"},
 		{name: "required call omitted", finishReason: "stop", hasFinishReason: true, requiresToolCall: true, wantError: "required function call"},
 		{name: "tool calls without call", finishReason: "tool_calls", hasFinishReason: true, wantError: "without function calls"},
 		{name: "legacy function call without call", finishReason: "function_call", hasFinishReason: true, wantError: "without function calls"},
@@ -418,10 +408,6 @@ func TestPolicyResponsesRejectsMalformedTerminalFinishReason(t *testing.T) {
 				value := tc.finishReason
 				finishReason = &value
 			}
-			var calls []models.OpenAIToolCall
-			if tc.withCall {
-				calls = []models.OpenAIToolCall{call}
-			}
 			var config []policyResponsesResponseConfig
 			if tc.requiresToolCall {
 				config = append(config, policyResponsesResponseConfig{RequiresToolCall: true, ParallelToolCalls: true})
@@ -429,9 +415,8 @@ func TestPolicyResponsesRejectsMalformedTerminalFinishReason(t *testing.T) {
 			_, err := buildPolicyResponsesResponse(&models.OpenAIResponse{Choices: []models.OpenAIChoice{{
 				Index: 0,
 				Message: models.OpenAIMessage{
-					Role:      "assistant",
-					Content:   json.RawMessage(`"ok"`),
-					ToolCalls: calls,
+					Role:    "assistant",
+					Content: json.RawMessage(`"ok"`),
 				},
 				FinishReason: finishReason,
 			}}}, "policy", tools, config...)
@@ -585,14 +570,18 @@ func TestPolicyResponsesRejectsTerminalCallsOutsideRequestCapability(t *testing.
 			t.Fatalf("output = %+v", response.Output)
 		}
 	})
-	t.Run("parallel calls disabled", func(t *testing.T) {
-		_, err := buildPolicyResponsesResponse(completion(call("call-a", "lookup"), call("call-b", "lookup")), "policy", policyResponsesToolMap{
-			"lookup": {Name: "lookup", Kind: policyResponsesToolKindFunction},
-		}, policyResponsesResponseConfig{ParallelToolCalls: false})
-		if err == nil || !strings.Contains(err.Error(), "parallel function calls") {
-			t.Fatalf("error = %v", err)
-		}
-	})
+	for _, finishReason := range []string{"tool_calls", "stop"} {
+		t.Run("parallel calls disabled with "+finishReason, func(t *testing.T) {
+			parallel := completion(call("call-a", "lookup"), call("call-b", "lookup"))
+			parallel.Choices[0].FinishReason = &finishReason
+			_, err := buildPolicyResponsesResponse(parallel, "policy", policyResponsesToolMap{
+				"lookup": {Name: "lookup", Kind: policyResponsesToolKindFunction},
+			}, policyResponsesResponseConfig{ParallelToolCalls: false})
+			if err == nil || !strings.Contains(err.Error(), "parallel function calls") {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
 	t.Run("single call with parallel calls disabled", func(t *testing.T) {
 		response, err := buildPolicyResponsesResponse(completion(call("call-a", "lookup")), "policy", policyResponsesToolMap{
 			"lookup": {Name: "lookup", Kind: policyResponsesToolKindFunction},
