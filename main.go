@@ -423,7 +423,7 @@ func registerServeFlags(fs *flag.FlagSet) serveFlags {
 		logFile:                         fs.String(serveLogFileFlag, "", "Write logs to this private file instead of stderr, rotating at 16 MiB with one .1 backup"),
 		policyRoutingMode:               fs.String("policy-routing", getPolicyRoutingModeEnv(), "Policy routing mode: config (follow providers YAML), off, observe, or enforce"),
 		policyRoutingAllowRemote:        fs.Bool("policy-routing-allow-remote-single-tenant", getEnvBool("POLICY_ROUTING_ALLOW_REMOTE_SINGLE_TENANT", false), "Acknowledge single-tenant operation when policy routing listens beyond loopback"),
-		logLevel:                        fs.String("log-level", getEnv("LOG_LEVEL", "info"), "Log level"),
+		logLevel:                        fs.String("log-level", getEnv("LOG_LEVEL", "info"), "Log level: debug, info, warn, or error"),
 		streamingUpstreamTimeout:        fs.Duration("streaming-upstream-timeout", getEnvDuration("STREAMING_UPSTREAM_TIMEOUT", proxy.DefaultStreamingUpstreamTimeout()), "Timeout for streaming upstream inference requests"),
 		responsesOverChatModels:         fs.String("responses-over-chat-models", getEnv("RESPONSES_OVER_CHAT_MODELS", ""), "Comma-separated public model IDs to serve on POST /v1/responses through their native Chat Completions endpoint when they have no native Responses endpoint"),
 		copilotEditorVersion:            fs.String("copilot-editor-version", getEnv("COPILOT_EDITOR_VERSION", ""), "Upstream Copilot editor-version header"),

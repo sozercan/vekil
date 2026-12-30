@@ -2298,8 +2298,8 @@ func readBodyWithLimit(r *http.Request, limit int64) ([]byte, error) {
 	var reader io.Reader = r.Body
 	compressed := false
 
-	switch strings.ToLower(r.Header.Get("Content-Encoding")) {
-	case "gzip":
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
+	case "gzip", "x-gzip":
 		compressed = true
 		gr, err := gzip.NewReader(r.Body)
 		if err != nil {

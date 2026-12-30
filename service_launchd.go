@@ -185,7 +185,7 @@ func xmlEscape(value string) string {
 }
 
 func shellQuoteIfNeeded(value string) string {
-	if !strings.ContainsAny(value, " \t'\"\\$`") {
+	if !strings.ContainsAny(value, " \t'\"\\$`&;|<>()*?[]{}!#~") {
 		return value
 	}
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"

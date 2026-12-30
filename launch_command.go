@@ -162,7 +162,7 @@ func parseLaunchAgentOptions(target launchTargetSpec, args []string, stderr io.W
 	tokenDir := fs.String("token-dir", getEnv("TOKEN_DIR", ""), "Token storage directory (default: ~/.config/vekil)")
 	providersConfig := registerProvidersConfigFlag(fs, getEnv("PROVIDERS_CONFIG", ""))
 	stateBindingsFlags := registerStateBindingsFlags(fs)
-	logLevel := fs.String("log-level", getEnv("LOG_LEVEL", "info"), "Proxy log level")
+	logLevel := fs.String("log-level", getEnv("LOG_LEVEL", "info"), "Proxy log level: debug, info, warn, or error")
 	proxyLog := fs.String("proxy-log", "", fmt.Sprintf("Proxy JSON log path (default: ~/.config/vekil/logs/launch-%s-*.jsonl)", target.name))
 	startupTimeout := fs.Duration("startup-timeout", getEnvDuration("LAUNCH_STARTUP_TIMEOUT", 2*time.Minute), "Maximum time to authenticate and become ready")
 	streamingTimeout := fs.Duration("streaming-upstream-timeout", getEnvDuration("STREAMING_UPSTREAM_TIMEOUT", proxy.DefaultStreamingUpstreamTimeout()), "Timeout for streaming upstream inference requests")

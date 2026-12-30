@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -256,7 +257,9 @@ func withProviderValidationGate(next http.Handler, handler startupReadinessGate)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = fmt.Fprintf(w, `{"error":{"message":%q,"type":"service_unavailable"}}`, message)
+			_ = json.NewEncoder(w).Encode(map[string]map[string]string{
+				"error": {"message": message, "type": "service_unavailable"},
+			})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -427,7 +430,7 @@ func New(authenticator *auth.Authenticator, log *logger.Logger, host, port strin
 	mux.HandleFunc("GET /stats.json", handler.HandleStatsJSON)
 	mux.HandleFunc("GET /favicon.ico", handler.HandleFavicon)
 
-	addr := fmt.Sprintf("%s:%s", host, port)
+	addr := listenAddress(host, port)
 	httpHandler := withRequestLog(withInboundAuth(withProviderValidationGate(mux, handler), cfg.inboundAuthToken), log, handler, cfg.inboundAuthToken)
 	srv := &Server{
 		httpServer: &http.Server{
@@ -462,6 +465,13 @@ func (s *Server) withRequestHandlerDrain(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func listenAddress(host, port string) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func validatePolicyRoutingListenHost(host string, policyActive, allowRemoteSingleTenant bool) error {

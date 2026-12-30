@@ -470,6 +470,7 @@ func signInWithGitHub() {
 	signInMu.Unlock()
 
 	defer func() {
+		cancel()
 		signInMu.Lock()
 		signInCancel = nil
 		signInMu.Unlock()
@@ -534,6 +535,7 @@ func signInWithGitHubCLI() {
 	signInMu.Unlock()
 
 	defer func() {
+		cancel()
 		signInMu.Lock()
 		signInCancel = nil
 		signInMu.Unlock()

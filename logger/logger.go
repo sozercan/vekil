@@ -1,10 +1,12 @@
 package logger
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,10 +30,10 @@ var levelNames = map[Level]string{
 }
 
 func ParseLevel(s string) Level {
-	switch s {
+	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "debug":
 		return LevelDebug
-	case "warn":
+	case "warn", "warning":
 		return LevelWarn
 	case "error":
 		return LevelError
@@ -76,7 +78,26 @@ func (l *Logger) log(level Level, msg string, fields map[string]interface{}) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_ = json.NewEncoder(l.writer).Encode(e)
+	line, err := encodeEntry(e)
+	if err != nil {
+		for k, v := range e {
+			if _, fieldErr := json.Marshal(v); fieldErr != nil {
+				e[k] = fmt.Sprintf("%v", v)
+			}
+		}
+		if line, err = encodeEntry(e); err != nil {
+			return
+		}
+	}
+	_, _ = l.writer.Write(line)
+}
+
+func encodeEntry(entry map[string]interface{}) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(entry)
+	return buf.Bytes(), err
 }
 
 func (l *Logger) Debug(msg string, fields ...Field) {

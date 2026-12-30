@@ -13,6 +13,9 @@ import (
 func runState(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || (args[0] != "prune" && args[0] != "prune-history") {
 		_, _ = fmt.Fprintln(stderr, "Usage: vekil state {prune|prune-history} --file PATH --before RFC3339 --confirm")
+		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+			return 0
+		}
 		return 2
 	}
 	history := args[0] == "prune-history"

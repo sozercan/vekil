@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/sozercan/vekil/logger"
 )
 
 const dbusNotifyDest = "org.freedesktop.Notifications"
@@ -20,8 +21,16 @@ var (
 	errNotificationDismissed = errors.New("notification dismissed")
 	notifyWithActions        = dbusNotifyWithActions
 	notify                   = dbusNotify
-	runXDGOpen               = func(rawURL string) { _ = exec.Command("xdg-open", rawURL).Start() }
+	runXDGOpen               = func(rawURL string) { startAndReap(exec.Command("xdg-open", rawURL)) }
 )
+
+func startAndReap(cmd *exec.Cmd) {
+	if err := cmd.Start(); err != nil {
+		log.Warn("could not start helper process", logger.F("path", cmd.Path), logger.Err(err))
+		return
+	}
+	go func() { _ = cmd.Wait() }()
+}
 
 func confirmAction(ctx context.Context, prompt confirmationPrompt) bool {
 	ctx, cancel := context.WithTimeout(ctx, portalConfirmationTimeout)

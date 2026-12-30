@@ -52,3 +52,31 @@ func TestRotatingFileKeepsOneBackup(t *testing.T) {
 		t.Fatalf("oversized entry = %q", current)
 	}
 }
+
+func TestRotatingFileKeepsLoggingAfterFailedRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vekil.log")
+	w, err := OpenRotatingFile(path, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path+".1", "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"first line\n", "second line\n", "third line\n"} {
+		if n, err := w.Write([]byte(line)); err != nil || n != len(line) {
+			t.Fatalf("Write(%q) = %d, %v", line, n, err)
+		}
+	}
+	if current, _ := os.ReadFile(path); string(current) != "first line\nsecond line\nthird line\n" {
+		t.Fatalf("log after failed rotation = %q", current)
+	}
+	if err := os.RemoveAll(path + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("4th\n")); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := os.ReadFile(path); string(current) != "4th\n" {
+		t.Fatalf("log after recovered rotation = %q", current)
+	}
+}

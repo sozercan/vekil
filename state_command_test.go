@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,5 +40,14 @@ func TestStatePruneCommandRejectsInvalidInputWithoutCreatingStore(t *testing.T) 
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("prune created missing authority")
+	}
+}
+
+func TestStateCommandHelpSucceeds(t *testing.T) {
+	for _, arg := range []string{"-h", "--help", "help"} {
+		var stdout, stderr bytes.Buffer
+		if status := runState([]string{arg}, &stdout, &stderr); status != 0 || !strings.Contains(stderr.String(), "Usage: vekil state") {
+			t.Fatalf("runState(%q) = %d, stderr %q", arg, status, stderr.String())
+		}
 	}
 }

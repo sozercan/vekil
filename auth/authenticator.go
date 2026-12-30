@@ -29,6 +29,8 @@ const (
 	directBearerTTL     = 15 * time.Minute
 	signedOutMarkerFile = "signed-out"
 	authPreferencesFile = "auth-preferences.json"
+
+	maxAuthResponseBytes = 1 << 20
 )
 
 var accessTokenEnvVars = []string{
@@ -111,11 +113,13 @@ type authTokenCall struct {
 }
 
 type DeviceCodeResponse struct {
-	DeviceCode      string `json:"device_code"`
-	UserCode        string `json:"user_code"`
-	VerificationURI string `json:"verification_uri"`
-	ExpiresIn       int    `json:"expires_in"`
-	Interval        int    `json:"interval"`
+	DeviceCode       string `json:"device_code"`
+	UserCode         string `json:"user_code"`
+	VerificationURI  string `json:"verification_uri"`
+	ExpiresIn        int    `json:"expires_in"`
+	Interval         int    `json:"interval"`
+	Error            string `json:"error,omitempty"`
+	ErrorDescription string `json:"error_description,omitempty"`
 }
 
 type AccessTokenResponse struct {
@@ -833,8 +837,14 @@ func (a *Authenticator) RequestDeviceCode(ctx context.Context) (*DeviceCodeRespo
 	defer func() { _ = resp.Body.Close() }()
 
 	var dcResp DeviceCodeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&dcResp); err != nil {
-		return nil, fmt.Errorf("decoding device code response: %w", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAuthResponseBytes)).Decode(&dcResp); err != nil {
+		return nil, fmt.Errorf("decoding device code response (HTTP %d): %w", resp.StatusCode, err)
+	}
+	if dcResp.Error != "" {
+		return nil, fmt.Errorf("device code request failed: %s - %s", dcResp.Error, dcResp.ErrorDescription)
+	}
+	if dcResp.DeviceCode == "" || dcResp.UserCode == "" || dcResp.VerificationURI == "" {
+		return nil, fmt.Errorf("device code request failed: HTTP %d response has no device code", resp.StatusCode)
 	}
 	return &dcResp, nil
 }
@@ -885,14 +895,17 @@ func (a *Authenticator) pollForAuthorization(ctx context.Context, dcResp *Device
 		}
 
 		var atResp AccessTokenResponse
-		respBody, _ := io.ReadAll(tokenResp.Body)
+		decodeErr := json.NewDecoder(io.LimitReader(tokenResp.Body, maxAuthResponseBytes)).Decode(&atResp)
 		_ = tokenResp.Body.Close()
-		if err := json.Unmarshal(respBody, &atResp); err != nil {
-			return fmt.Errorf("decoding access token response: %w (body: %s)", err, string(respBody))
+		if decodeErr != nil {
+			return fmt.Errorf("decoding access token response (HTTP %d): %w", tokenResp.StatusCode, decodeErr)
 		}
 
 		switch atResp.Error {
 		case "":
+			if strings.TrimSpace(atResp.AccessToken) == "" {
+				return fmt.Errorf("access token request failed: HTTP %d response has no access token", tokenResp.StatusCode)
+			}
 			return a.completeDeviceAuthorization(ctx, atResp.AccessToken)
 		case "authorization_pending":
 			continue
@@ -1091,8 +1104,11 @@ func (a *Authenticator) requestLegacyCopilotToken(ctx context.Context, accessTok
 	defer func() { _ = resp.Body.Close() }()
 
 	var ctResp CopilotTokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ctResp); err != nil {
-		return CopilotTokenResponse{}, fmt.Errorf("decoding copilot token response: %w", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAuthResponseBytes)).Decode(&ctResp); err != nil {
+		if resp.StatusCode == http.StatusUnauthorized {
+			return CopilotTokenResponse{}, ErrInvalidAccessToken
+		}
+		return CopilotTokenResponse{}, fmt.Errorf("decoding copilot token response (HTTP %d): %w", resp.StatusCode, err)
 	}
 
 	if ctResp.Token == "" {
@@ -1162,7 +1178,7 @@ func (a *Authenticator) do(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 
-	return nil, fmt.Errorf("%w; direct retry without loopback proxy also failed: %v", err, retryErr)
+	return nil, fmt.Errorf("%w; direct retry without loopback proxy also failed: %w", err, retryErr)
 }
 
 func cloneRequest(req *http.Request) (*http.Request, error) {
@@ -1411,6 +1427,9 @@ func (a *Authenticator) loadCopilotToken() error {
 	var ctResp copilotTokenCache
 	if err := json.Unmarshal(data, &ctResp); err != nil {
 		return err
+	}
+	if ctResp.Token == "" {
+		return errors.New("cached copilot token is empty")
 	}
 	if time.Now().Unix() >= ctResp.ExpiresAt-300 {
 		return fmt.Errorf("copilot token expired")

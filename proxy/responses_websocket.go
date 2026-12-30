@@ -164,6 +164,8 @@ type responsesWebSocketCloseBarrier struct {
 
 type responsesWebSocketCloseCause uint8
 
+const responsesWebSocketMaxErrorBodyBytes = 1 << 20
+
 const (
 	responsesWebSocketCloseCauseUnknown responsesWebSocketCloseCause = iota
 	responsesWebSocketCloseCauseClient
@@ -1729,7 +1731,7 @@ func (s *responsesWebSocketSession) handleCreateRequest(h *ProxyHandler, request
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, responsesWebSocketMaxErrorBodyBytes))
 		if readErr != nil {
 			respBody = nil
 		}
@@ -2019,7 +2021,7 @@ func (s *responsesWebSocketSession) postCreateRequest(h *ProxyHandler, ctx conte
 		return resp, true, false, nil
 	}
 
-	respBody, readErr := io.ReadAll(resp.Body)
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, responsesWebSocketMaxErrorBodyBytes))
 	_ = resp.Body.Close()
 	_, code := extractResponsesWebSocketError(resp.StatusCode, respBody)
 	if readErr != nil || resp.StatusCode != http.StatusBadRequest || code != "invalid_turn_state" {
