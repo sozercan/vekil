@@ -48,11 +48,22 @@ func (r *lifecycleAwareReadCloser) canceledAtFailure() bool {
 }
 
 type streamLifecycleHooks struct {
+	clientCtx              context.Context
 	transportCanceled      func() bool
 	suppressStats          func()
 	writePrecommitShutdown func()
 	onCopilotUsage         func(json.RawMessage)
 	geminiURLContext       *models.GeminiURLContextMetadata
+}
+
+func observeStreamClientTermination(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() == nil {
+		return false
+	}
+	if ctx.Err() == context.Canceled {
+		observeResponseFailureStatus(ctx, 499)
+	}
+	return true
 }
 
 func (h streamLifecycleHooks) suppressTransportCancellation(committed bool) bool {
@@ -1216,6 +1227,14 @@ func streamOpenAIPassthrough(
 		return true
 	}
 
+	reportIncomplete := func() {
+		if lifecycle.suppressTransportCancellation(trackedWriter.committed) || observeStreamClientTermination(lifecycle.clientCtx) {
+			return
+		}
+		if onError != nil && !errorReported {
+			onError(http.StatusBadGateway)
+		}
+	}
 	reportOversized := func() {
 		if onError != nil && !errorReported {
 			onError(http.StatusBadGateway)
@@ -1286,12 +1305,7 @@ streamLoop:
 			if err == io.EOF {
 				break
 			}
-			if lifecycle.suppressTransportCancellation(trackedWriter.committed) {
-				return
-			}
-			if onError != nil && !errorReported {
-				onError(http.StatusBadGateway)
-			}
+			reportIncomplete()
 			return
 		}
 	}
@@ -1308,12 +1322,7 @@ streamLoop:
 		return
 	}
 	if !sawDone {
-		if lifecycle.suppressTransportCancellation(trackedWriter.committed) {
-			return
-		}
-		if onError != nil && !errorReported {
-			onError(http.StatusBadGateway)
-		}
+		reportIncomplete()
 		return
 	}
 	if onFinalResponse == nil || aggregator == nil {
@@ -1412,20 +1421,11 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 			}
 			return true
 		}
-		if _, err := io.Copy(fw, io.TeeReader(body, sniffer)); err != nil {
-			if sniffer.sawTerminalEvent {
-				return
-			}
-			if fw.writeErr == nil && handleLifecycleCancellation() {
-				return
-			}
-			if ctx.Err() == nil && fw.writeErr == nil {
-				observeResponseFailureStatus(ctx, http.StatusBadGateway)
-			}
-		} else if ctx.Err() == nil && !sniffer.sawTerminalEvent {
-			if handleLifecycleCancellation() {
-				return
-			}
+		_, _ = io.Copy(fw, io.TeeReader(body, sniffer))
+		if sniffer.sawTerminalEvent || fw.writeErr != nil {
+			return
+		}
+		if !handleLifecycleCancellation() && !observeStreamClientTermination(ctx) {
 			observeResponseFailureStatus(ctx, http.StatusBadGateway)
 		}
 		return
@@ -1479,15 +1479,11 @@ func streamAnthropicPassthroughBody(ctx context.Context, w http.ResponseWriter, 
 				return
 			}
 			emit()
-			if sawTerminalEvent {
+			if sawTerminalEvent || clientWriteFailed {
 				return
 			}
-			if ctx.Err() == nil && !clientWriteFailed {
-				if err != io.EOF {
-					observeResponseFailureStatus(ctx, http.StatusBadGateway)
-				} else if !sawTerminalEvent {
-					observeResponseFailureStatus(ctx, http.StatusBadGateway)
-				}
+			if !observeStreamClientTermination(ctx) {
+				observeResponseFailureStatus(ctx, http.StatusBadGateway)
 			}
 			return
 		}
