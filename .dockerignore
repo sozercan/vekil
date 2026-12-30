@@ -1,0 +1,15 @@
+.build/
+.idea/
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.env
+Vekil.app/
+/vekil
+/menubar
+/vekil-menubar
+/vekil-tray
+/providers.json
+/providers.yaml
+/providers.yml
+/provider-v3.yaml

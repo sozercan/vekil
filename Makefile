@@ -31,6 +31,8 @@ ifndef CI
 export GOFLAGS := $(shell go env GOFLAGS 2>/dev/null) -trimpath
 endif
 
+.DELETE_ON_ERROR:
+
 .PHONY: build build-app build-tray-linux test-app test test-race compaction-lab vet lint lint-comments clean docker-build docker-build-rtk docker-rtk-e2e
 
 build:

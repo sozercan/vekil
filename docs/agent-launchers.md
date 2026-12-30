@@ -134,7 +134,7 @@ normal global policy-controller startup behavior.
 | `--token-dir PATH` | Copilot token storage directory used by Vekil. |
 | `--port PORT` | Local proxy port. Default `0` lets the OS allocate one. |
 | `--binary PATH` | Agent executable override. |
-| `--startup-timeout DURATION` | Maximum startup/authentication/readiness time. |
+| `--startup-timeout DURATION` | Maximum startup/authentication/readiness time. Default `2m`. Also read from `LAUNCH_STARTUP_TIMEOUT`. |
 | `--streaming-upstream-timeout DURATION` | Upstream streaming timeout. |
 | `--policy-routing config|off|observe|enforce` | Policy-routing mode. `config` follows YAML profile modes and is the default; other values apply a process-wide safety ceiling. |
 | `--responses-over-chat-models IDS` | Comma-separated Chat-only public model IDs the launch proxy may serve on `/v1/responses` ([Responses-over-Chat](responses.md#responses-compatibility-over-a-native-chat-model-responses-over-chat)). Also read from `RESPONSES_OVER_CHAT_MODELS`. Off by default. A Codex launch with a non-empty list requires `--model`. |

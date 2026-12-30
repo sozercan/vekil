@@ -35,6 +35,7 @@ cask "vekil" do
   zap trash: [
     "~/.config/vekil",
     "~/Library/LaunchAgents/com.vekil.menubar.plist",
+    "~/Library/Logs/vekil",
   ]
 end
 EOF

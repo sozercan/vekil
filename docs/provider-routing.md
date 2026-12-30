@@ -24,7 +24,7 @@ Concurrent Copilot credential refresh callers share one refresh attempt, but eac
 
 ### OpenAI Codex
 
-OpenAI Codex uses the ChatGPT/Codex CLI credentials in `~/.codex/auth.json` by default. Set `CODEX_HOME` if your Codex home lives elsewhere.
+OpenAI Codex uses the ChatGPT/Codex CLI credentials in `~/.codex/auth.json` by default. Set `CODEX_HOME` if your Codex home lives elsewhere. Token refresh honors the Codex CLI's `CODEX_REFRESH_TOKEN_URL_OVERRIDE`; the refresh token is sent to that URL, so set it only to an endpoint you trust.
 
 OpenAI Codex requires file-based ChatGPT auth from `codex login`; API-key auth and OS keychain-backed credentials are not read by the proxy.
 

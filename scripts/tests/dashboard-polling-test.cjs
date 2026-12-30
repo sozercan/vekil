@@ -29,12 +29,13 @@ function dashboard(t, hidden = false) {
       calls.push({ url, options, respond, reject });
     });
   }
-  runInNewContext(script, {
+  const context = {
     document, window: new EventTarget(), fetch, AbortController, Date,
     setInterval, clearInterval, setTimeout, clearTimeout,
     uPlot: class { setData() {} },
-  });
-  return { calls, visibility, el: document.getElementById, tick: ms => t.mock.timers.tick(ms) };
+  };
+  runInNewContext(script, context);
+  return { context, calls, visibility, el: document.getElementById, tick: ms => t.mock.timers.tick(ms) };
 }
 
 test('hidden tabs pause; resuming supersedes old polls but not manual insights', async t => {
@@ -90,4 +91,24 @@ test('a dropped request and a stalled body both allow retries', async t => {
   await flush();
   assert.equal(el('inflight').textContent, '5');
   assert.equal(el('dot').className, 'dot live');
+});
+
+test('compact numbers never round up into a four-digit unit', t => {
+  const { context } = dashboard(t, true);
+  const cases = [
+    [0, '0'], [999, '999'], [999.7, '1.0k'], [1000, '1.0k'], [999949, '999.9k'], [999950, '1.0M'],
+    [999949999, '999.9M'], [999950000, '1.0B'], [2.5e9, '2.5B'],
+  ];
+  for (const [value, want] of cases) assert.equal(context.fmt(value), want, String(value));
+});
+
+test('the status indicator names its state', async t => {
+  const { calls, el, tick } = dashboard(t);
+  calls[0].respond({ inflight: 0 });
+  await flush();
+  assert.equal(el('dot').title, 'Live');
+  tick(1000);
+  calls[1].reject(new Error('refused'));
+  await flush();
+  assert.equal(el('dot').title, 'Connection lost');
 });
