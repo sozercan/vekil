@@ -12,6 +12,8 @@ type syntheticCompactionPayload struct {
 }
 
 const (
+	syntheticCompactionType             = "compaction"
+	contextCompactionType               = "context_compaction"
 	proxyCompactionContextIntro         = "You are resuming an interrupted assistant turn from a context checkpoint."
 	syntheticCompactionResponseIDPrefix = "resp-vekil-compact-"
 )
@@ -24,6 +26,17 @@ func encodeSyntheticCompaction(summary string) string {
 	return syntheticCompactionPrefix + base64.RawURLEncoding.EncodeToString(payload)
 }
 
+func decodeCompactionInput(raw json.RawMessage, itemType string) (any, bool) {
+	if !rawJSONMayContain(raw, `"`+itemType+`"`) {
+		return nil, false
+	}
+	var input any
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return nil, false
+	}
+	return input, true
+}
+
 func rewriteSyntheticCompactionRequest(body []byte) ([]byte, int) {
 	if !responsesBodyMayContainSyntheticCompaction(body) {
 		return body, 0
@@ -34,13 +47,8 @@ func rewriteSyntheticCompactionRequest(body []byte) ([]byte, int) {
 		return body, 0
 	}
 
-	rawInput, ok := req["input"]
+	input, ok := decodeCompactionInput(req["input"], syntheticCompactionType)
 	if !ok {
-		return body, 0
-	}
-
-	var input interface{}
-	if err := json.Unmarshal(rawInput, &input); err != nil {
 		return body, 0
 	}
 
@@ -80,8 +88,8 @@ func resetSyntheticCompactionResponseLineage(body []byte) ([]byte, bool) {
 		return body, false
 	}
 
-	var input interface{}
-	if err := json.Unmarshal(req["input"], &input); err != nil {
+	input, ok := decodeCompactionInput(req["input"], syntheticCompactionType)
+	if !ok {
 		return body, false
 	}
 	if _, rewriteCount := rewriteSyntheticCompactionValue(input); rewriteCount == 0 {
@@ -111,13 +119,8 @@ func responsesBodyMayContainCompactionToken(body []byte) bool {
 }
 
 func rewriteSyntheticCompactionRequestFields(requestFields map[string]json.RawMessage) (map[string]json.RawMessage, int) {
-	rawInput, ok := requestFields["input"]
+	input, ok := decodeCompactionInput(requestFields["input"], syntheticCompactionType)
 	if !ok {
-		return requestFields, 0
-	}
-
-	var input interface{}
-	if err := json.Unmarshal(rawInput, &input); err != nil {
 		return requestFields, 0
 	}
 
@@ -149,13 +152,8 @@ func sanitizeContextCompactionRequest(body []byte) ([]byte, int) {
 		return body, 0
 	}
 
-	rawInput, ok := req["input"]
+	input, ok := decodeCompactionInput(req["input"], contextCompactionType)
 	if !ok {
-		return body, 0
-	}
-
-	var input interface{}
-	if err := json.Unmarshal(rawInput, &input); err != nil {
 		return body, 0
 	}
 
@@ -178,13 +176,8 @@ func sanitizeContextCompactionRequest(body []byte) ([]byte, int) {
 }
 
 func sanitizeContextCompactionRequestFields(requestFields map[string]json.RawMessage) (map[string]json.RawMessage, int) {
-	rawInput, ok := requestFields["input"]
+	input, ok := decodeCompactionInput(requestFields["input"], contextCompactionType)
 	if !ok {
-		return requestFields, 0
-	}
-
-	var input interface{}
-	if err := json.Unmarshal(rawInput, &input); err != nil {
 		return requestFields, 0
 	}
 
@@ -277,7 +270,7 @@ func rewriteSyntheticCompactionValue(v interface{}) (interface{}, int) {
 		return rewritten, total
 
 	case map[string]interface{}:
-		if itemType, _ := typed["type"].(string); itemType == "compaction" {
+		if itemType, _ := typed["type"].(string); itemType == syntheticCompactionType {
 			if encryptedContent, _ := typed["encrypted_content"].(string); encryptedContent != "" {
 				if summary, ok := extractSyntheticOrLegacyCompactionSummary(encryptedContent); ok {
 					return proxyCompactionContextMessage(summary), 1
@@ -311,7 +304,7 @@ func sanitizeContextCompactionValue(v interface{}) (interface{}, int) {
 		return sanitized, total
 
 	case map[string]interface{}:
-		if itemType, _ := typed["type"].(string); itemType == "context_compaction" {
+		if itemType, _ := typed["type"].(string); itemType == contextCompactionType {
 			if summary, ok := extractContextCompactionSummary(typed); ok {
 				return proxyCompactionContextMessage(summary), 1
 			}
