@@ -809,10 +809,17 @@ func (h *ProxyHandler) buildConfiguredProviderSetupWithDynamicValidation(ctx con
 	needsDynamicModelValidation := h.providerSetupNeedsDynamicModelValidation(setup)
 
 	if !needsDynamicModelValidation || !validateDynamicModels {
-		for _, providerID := range providerOrder {
-			if err := setup.addStaticProviderModels(providerID); err != nil {
-				return nil, err
+		if len(providerOrder) == 1 {
+			err = setup.addStaticProviderModels(providerOrder[0])
+		} else {
+			initial := make(map[string][]providerModel, len(providerOrder))
+			for _, providerID := range providerOrder {
+				initial[providerID] = orderedStaticProviderModels(providers[providerID])
 			}
+			err = setup.replaceProviderModelsBatch(initial)
+		}
+		if err != nil {
+			return nil, err
 		}
 		return setup, nil
 	}
