@@ -1600,9 +1600,12 @@ func normalizeGeminiFunctionResponse(raw json.RawMessage, unwrapCLITextOutput bo
 	if unwrapCLITextOutput {
 		if err := json.Unmarshal(raw, &object); err == nil && len(object) == 1 {
 			if outputRaw, ok := object["output"]; ok {
-				var output string
-				if err := json.Unmarshal(outputRaw, &output); err == nil {
-					return output, nil
+				trimmed := bytes.TrimSpace(outputRaw)
+				if len(trimmed) > 0 && trimmed[0] == '"' {
+					var output string
+					if err := json.Unmarshal(outputRaw, &output); err == nil {
+						return output, nil
+					}
 				}
 			}
 		}
