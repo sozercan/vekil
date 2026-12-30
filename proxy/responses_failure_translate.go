@@ -1085,6 +1085,9 @@ func peekAndForwardResponsesWithConfig(h *ProxyHandler, w http.ResponseWriter, r
 	resp = prepared.commitResponse()
 	copyPassthroughHeaders(w.Header(), resp.Header)
 	w.WriteHeader(http.StatusOK)
+	if upstreamCancel != nil {
+		defer context.AfterFunc(r.Context(), upstreamCancel)()
+	}
 	var store *ToolExecutionContextStore
 	if h != nil {
 		store = h.toolContexts
@@ -1817,11 +1820,17 @@ func streamResponsesPipeWithFailureLog(ctx context.Context, h *ProxyHandler, w h
 			}
 			return
 		}
-		if !tap.completedCleanly() && lifecycle.suppressTransportCancellation(true) {
+		if lifecycle.suppressTransportCancellation(true) {
 			return
 		}
-		if ctx.Err() == nil && !isClientWriteError(fw, err) {
-			observeResponseFailureStatus(ctx, http.StatusBadGateway)
+		if !isClientWriteError(fw, err) {
+			switch ctx.Err() {
+			case context.Canceled:
+				observeResponseFailureStatus(ctx, 499)
+				return
+			case nil:
+				observeResponseFailureStatus(ctx, http.StatusBadGateway)
+			}
 		}
 		if h != nil && h.log != nil {
 			h.log.Debug("responses stream copy failed after commit", logger.Err(err))

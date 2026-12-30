@@ -426,12 +426,54 @@ func (w *responsesRouteFailWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func TestHandleResponsesExplicitRouteStreamingClientCancellationClosesBodies(t *testing.T) {
+func TestHandleResponsesDisconnectDuringIdleStream(t *testing.T) {
+	for _, mode := range []string{"legacy", "explicit"} {
+		t.Run(mode, func(t *testing.T) {
+			var sends atomic.Int32
+			canceled := make(chan struct{}, 2)
+			h := newTestProxyHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hello"}`))
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				canceled <- struct{}{}
+			})
+			model := "gpt-5.4"
+			if mode == "explicit" {
+				h = newResponsesRouteStreamingHandler(t, h.copilotURL, h.copilotURL)
+				model = "public-model"
+			}
+			h.streamingUpstreamTimeout = 30 * time.Second
+			defer h.BeginShutdown()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, summary := WithRequestSummary(ctx)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"`+model+`","stream":true,"input":"hello"}`))
+			w := newLifecycleStreamResponseWriter()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				h.HandleResponses(w, r)
+			}()
+			waitForLifecycleSignal(t, w.flushed, "Responses stream flush")
+			cancel()
+			waitForLifecycleSignal(t, canceled, "idle Responses upstream cancellation")
+			waitForLifecycleSignal(t, done, "Responses handler cleanup")
+			if sends.Load() != 1 || w.StatusCode() != http.StatusOK || !strings.Contains(w.BodyString(), "hello") || strings.Contains(w.BodyString(), "response.failed") || summary.FailureStatus() != 499 || summary.StatsSuppressed() {
+				t.Fatalf("sends=%d status=%d body=%q failure=%d suppressed=%t", sends.Load(), w.StatusCode(), w.BodyString(), summary.FailureStatus(), summary.StatsSuppressed())
+			}
+		})
+	}
+}
+
+func TestHandleResponsesExplicitRouteStreamingWriteFailureClosesBodies(t *testing.T) {
 	var primaryCalls atomic.Int32
 	var secondaryCalls atomic.Int32
-	releaseAfterCancel := make(chan struct{})
+	releaseNextDelta := make(chan struct{})
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseAfterCancel) }) }
+	release := func() { releaseOnce.Do(func() { close(releaseNextDelta) }) }
 	upstreamCanceled := make(chan struct{})
 	var upstreamCanceledOnce sync.Once
 	forceUpstreamReturn := make(chan struct{})
@@ -443,14 +485,14 @@ func TestHandleResponsesExplicitRouteStreamingClientCancellationClosesBodies(t *
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w,
 			responsesRouteSSE("response.created", `{"type":"response.created","response":{"id":"resp-cancel-primary","model":"deployment-a","status":"in_progress","output":[]}}`)+
-				responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","item_id":"msg-cancel-primary","output_index":0,"content_index":0,"delta":"before cancel"}`),
+				responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","item_id":"msg-cancel-primary","output_index":0,"content_index":0,"delta":"before disconnect"}`),
 		)
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 
-		<-releaseAfterCancel
-		_, _ = io.WriteString(w, responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","item_id":"msg-cancel-primary","output_index":0,"content_index":0,"delta":"after cancel"}`))
+		<-releaseNextDelta
+		_, _ = io.WriteString(w, responsesRouteSSE("response.output_text.delta", `{"type":"response.output_text.delta","item_id":"msg-cancel-primary","output_index":0,"content_index":0,"delta":"after disconnect"}`))
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
@@ -470,12 +512,10 @@ func TestHandleResponsesExplicitRouteStreamingClientCancellationClosesBodies(t *
 	defer secondary.Close()
 
 	h := newResponsesRouteStreamingHandler(t, primary.URL, secondary.URL)
-	clientCtx, cancelClient := context.WithCancel(context.Background())
-	defer cancelClient()
 	defer forceReturn()
 	defer release()
 	requestBody := newResponsesRouteTrackingBody(`{"model":"public-model","input":"hello","stream":true}`)
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(clientCtx)
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	req.Body = requestBody
 	req.ContentLength = int64(requestBody.reader.Len())
 	writer := newResponsesRouteFailWriter()
@@ -491,13 +531,12 @@ func TestHandleResponsesExplicitRouteStreamingClientCancellationClosesBodies(t *
 		t.Fatal("timed out waiting for committed response body")
 	}
 	writer.failWrites.Store(true)
-	cancelClient()
 	release()
 
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for handler cleanup after client cancellation")
+		t.Fatal("timed out waiting for handler cleanup after client write failure")
 	}
 	select {
 	case <-upstreamCanceled:
@@ -515,7 +554,7 @@ func TestHandleResponsesExplicitRouteStreamingClientCancellationClosesBodies(t *
 		t.Fatalf("primary calls = %d, want 1", got)
 	}
 	if got := secondaryCalls.Load(); got != 0 {
-		t.Fatalf("secondary calls after client cancellation = %d, want 0", got)
+		t.Fatalf("secondary calls after client write failure = %d, want 0", got)
 	}
 }
 
