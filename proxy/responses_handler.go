@@ -1050,6 +1050,10 @@ func normalizeCompactionRequestFields(requestFields map[string]json.RawMessage) 
 			normalized["input"] = rewrittenInput
 			removed = append(removed, "input[*].additional_tools")
 		}
+		if rewrittenInput, count := stripResponsesToolSearchInputItems(normalized["input"]); count > 0 {
+			normalized["input"] = rewrittenInput
+			removed = append(removed, "input[*].tool_search")
+		}
 	}
 
 	if _, ok := normalized["max_output_tokens"]; ok {
@@ -2377,7 +2381,7 @@ func (h *ProxyHandler) rewriteResponsesRequestBody(bodyBytes []byte, endpoint st
 }
 
 func (h *ProxyHandler) rewriteResponsesRequestBodyForModel(bodyBytes []byte, requestedModel string, endpoint string, injectResumePrompt bool) []byte {
-	provider, _, _ := h.resolveProviderModel(requestedModel, "/responses")
+	provider, owner, _ := h.resolveProviderModel(requestedModel, "/responses")
 	if route, known := h.resolveModelRouteForRequest(requestedModel, providerEndpointResponses); known && route != nil && !route.legacy {
 		provider = nil
 	}
@@ -2387,6 +2391,13 @@ func (h *ProxyHandler) rewriteResponsesRequestBodyForModel(bodyBytes []byte, req
 		h.log.Debug("stripped unsupported responses request fields",
 			logger.F("endpoint", endpoint),
 			logger.F("fields", strippedFields),
+		)
+	}
+	if rewrittenBody, count := stripUnsupportedResponsesToolSearchHistory(bodyBytes, provider, owner.upstreamModel); count > 0 {
+		bodyBytes = rewrittenBody
+		h.log.Debug("stripped tool search history for a target without tool search",
+			logger.F("endpoint", endpoint),
+			logger.F("count", count),
 		)
 	}
 	if rewrittenBody, normalizedCount := normalizeResponsesAdditionalToolsNamespaceDescriptions(bodyBytes); normalizedCount > 0 {

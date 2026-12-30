@@ -3326,6 +3326,7 @@ func prepareRouteTargetBody(body []byte, requestedModel, endpoint string, route 
 	prepared := body
 	if endpoint == providerEndpointResponses {
 		prepared, _ = stripUnsupportedResponsesRequestFields(prepared, target.provider)
+		prepared, _ = stripUnsupportedResponsesToolSearchHistory(prepared, target.provider, target.upstreamModel)
 	}
 	if !providerUsesAzureClassicDeploymentPath(target.provider, endpoint) {
 		rewritten, _, err := rewriteRequestModelForProviderFromModel(prepared, requestedModel, target.upstreamModel)
