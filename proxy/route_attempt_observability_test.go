@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -416,6 +417,24 @@ func BenchmarkRouteAttemptDiagnosticTailTinyReads(b *testing.B) {
 		observer := &routeAttemptResponseObserver{}
 		for i := range payload {
 			observer.observe(payload[i : i+1])
+		}
+	}
+}
+
+func TestRouteAttemptEnvelopeStringFragments(t *testing.T) {
+	for _, content := range []string{`long plain text\"quoted\"\\\n\u20ac世界`, `bad escape\q`, `bad hex\u123x`, "raw\x00control", "invalid\xff"} {
+		body := []byte(`{"choices":[{"message":{"content":"` + content + `"}}],"u\u0073age":{"note":"captured\"text","total_tokens":5}}`)
+		want := newRouteAttemptEnvelopeExtractor(providerEndpointChatCompletions)
+		for i := range body {
+			want.observe(body[i : i+1])
+		}
+		for split := 0; split <= len(body); split++ {
+			got := newRouteAttemptEnvelopeExtractor(providerEndpointChatCompletions)
+			got.observe(body[:split])
+			got.observe(body[split:])
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%q split at %d: got %+v, bytewise %+v", body, split, got, want)
+			}
 		}
 	}
 }

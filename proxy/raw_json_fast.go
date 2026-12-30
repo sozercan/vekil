@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -571,7 +572,8 @@ func extractTopLevelJSONStringFastValidated(body []byte, field string, lastMatch
 	return decodeRequestString(raw), true, true
 }
 
-func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel string) (models.OpenAIUsage, bool) {
+func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel string) (models.OpenAIUsage, json.RawMessage, bool) {
+	var copilot json.RawMessage
 	object, ok := newStrictRawJSONObjectScanner(data)
 	var usage models.OpenAIUsage
 	var id, kind, created, choices, hasUsage bool
@@ -582,11 +584,11 @@ func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel st
 			break
 		}
 		if done {
-			return usage, object.atEnd() && id && kind && created && model && choices && hasUsage
+			return usage, copilot, object.atEnd() && id && kind && created && model && choices && hasUsage
 		}
 		switch string(key) {
 		case "error":
-			return models.OpenAIUsage{}, false
+			return models.OpenAIUsage{}, nil, false
 		case "choices":
 			object.pos, choices = inspectCanonicalChatChoices(data, start)
 			ok = choices
@@ -596,7 +598,7 @@ func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel st
 		default:
 			raw, valid := object.value(start)
 			if !valid {
-				return models.OpenAIUsage{}, false
+				return models.OpenAIUsage{}, nil, false
 			}
 			switch string(key) {
 			case "id":
@@ -612,11 +614,14 @@ func inspectCanonicalOpenAIChatCompletionResponse(data []byte, requestedModel st
 				created = rawJSONCreatedUnchangedByNormalizer(raw)
 				ok = created
 			default:
+				if rawJSONKeyEqualFold(key, "copilot_usage") {
+					copilot = raw
+				}
 				ok = !rawJSONKeyEqualFold(key, "usage")
 			}
 		}
 	}
-	return models.OpenAIUsage{}, false
+	return models.OpenAIUsage{}, nil, false
 }
 
 func inspectCanonicalChatUsage(data []byte, pos int) (models.OpenAIUsage, int, bool) {
@@ -711,6 +716,42 @@ func inspectCanonicalChatChoice(data []byte, pos int) (int, bool) {
 	return 0, false
 }
 
+func plainJSONASCIIWord(word uint64) bool {
+	const (
+		ones        = 0x0101010101010101
+		highBits    = 0x80 * ones
+		spaces      = ' ' * ones
+		quotes      = '"' * ones
+		backslashes = '\\' * ones
+	)
+	belowSpace := word - spaces
+	quoteMatch := (word ^ quotes) - ones
+	backslashMatch := (word ^ backslashes) - ones
+	return (word|belowSpace|quoteMatch|backslashMatch)&highBits == 0
+}
+
+func responseStringRun(p []byte) int {
+	i := 0
+	for {
+		for len(p)-i >= 8 && plainJSONASCIIWord(binary.LittleEndian.Uint64(p[i:])) {
+			i += 8
+		}
+		for i < len(p) && p[i] >= ' ' && p[i] != '"' && p[i] != '\\' {
+			i++
+		}
+		if len(p)-i < 2 || p[i] != '\\' {
+			return i
+		}
+		if isJSONSimpleEscape(p[i+1]) {
+			i += 2
+		} else if p[i+1] == 'u' && hasJSONHexQuad(p[i+2:]) {
+			i += 6
+		} else {
+			return i
+		}
+	}
+}
+
 func inspectCanonicalChatMessage(data []byte, pos int) (int, bool) {
 	object, ok := rawJSONObjectAt(data, pos, 4)
 	var role, content bool
@@ -721,6 +762,15 @@ func inspectCanonicalChatMessage(data []byte, pos int) (int, bool) {
 		}
 		if done {
 			return object.pos, role && content
+		}
+		if string(key) == "content" && start < len(data) && data[start] == '"' {
+			end := start + 1 + responseStringRun(data[start+1:])
+			if end >= len(data) || data[end] != '"' || !utf8.Valid(data[start+1:end]) {
+				return 0, false
+			}
+			content = true
+			object.pos = end + 1
+			continue
 		}
 		raw, valid := object.value(start)
 		if !valid {

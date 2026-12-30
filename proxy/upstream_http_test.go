@@ -210,6 +210,44 @@ func TestRewriteAnthropicResponseModelJSONInPlaceFallsBackWithoutCapacity(t *tes
 	}
 }
 
+func TestChatResponseCopilotUsageMatchesJSON(t *testing.T) {
+	const prefix = `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"0123456789\n世界"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5},"copilot_usage":{"compute_units":7}`
+	for _, tc := range []struct {
+		name, extra string
+		canonical   bool
+	}{
+		{"exact", ``, true},
+		{"duplicate", `,"copilot_usage":{"total_nano_aiu":8}`, true},
+		{"folded", `,"COPILOT_UſAGE":{"compute_units":2}`, true},
+		{"null", `,"Copilot_Usage":null`, true},
+		{"oversized", `,"copilot_usage":{"compute_units":3,"padding":"` + strings.Repeat("p", 64<<10) + `"}`, true},
+		{"escaped key", `,"copilot_u\u0073age":{"compute_units":4}`, false},
+		{"invalid suffix", `,"broken":`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := prefix + tc.extra + `}`
+			_, _, canonical := inspectCanonicalOpenAIChatCompletionResponse([]byte(body), "m")
+			if canonical != tc.canonical {
+				t.Fatalf("canonical = %t, want %t", canonical, tc.canonical)
+			}
+			refCtx, want := WithRequestSummary(t.Context())
+			observeChatCopilotUsage(refCtx, []byte(body))
+			ctx, got := WithRequestSummary(t.Context())
+			w := httptest.NewRecorder()
+			resp := routeExecutorTestResponse(nil, http.StatusOK, nil, body)
+			if err := (&ProxyHandler{}).writeOpenAIChatCompletionResponse(ctx, w, resp, "m"); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || w.Body.String() != body {
+				t.Fatalf("response changed: status %d, %d bytes", w.Code, w.Body.Len())
+			}
+			if got.copilotUsage != want.copilotUsage || tc.canonical && got.totalTokensValue != 5 {
+				t.Fatalf("usage = %+v, tokens = %d; JSON billing = %+v", got.copilotUsage, got.totalTokensValue, want.copilotUsage)
+			}
+		})
+	}
+}
+
 func TestChatResponseFallbackReplacesDuplicateUsage(t *testing.T) {
 	const common = `"object":"chat.completion","created":1,"model":"m","choices":[],`
 	const first = `"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"reasoning_tokens":7,"prompt_tokens_details":{"cached_tokens":8}},`

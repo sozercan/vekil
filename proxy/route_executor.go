@@ -1313,11 +1313,20 @@ func (e *routeAttemptEnvelopeExtractor) observe(p []byte) {
 	if e == nil {
 		return
 	}
-	for i, c := range p {
+	for i := 0; i < len(p); i++ {
 		if e.state == envelopeInvalid {
 			e.offset += int64(len(p) - i)
 			return
 		}
+		if e.token == envelopeString && e.capture == nil && !e.malformed && p[i] != '"' {
+			n := responseStringRun(p[i:])
+			e.offset += int64(n)
+			i += n
+			if i == len(p) {
+				return
+			}
+		}
+		c := p[i]
 		if !e.consume(c) {
 			e.malformed = true
 			if !e.recoverFieldBoundary(c) {

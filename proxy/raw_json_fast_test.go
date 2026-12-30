@@ -126,6 +126,48 @@ func FuzzInspectOpenAIChatRequestFastStrictJSON(f *testing.F) {
 	})
 }
 
+func TestResponseStringRunMatchesScalar(t *testing.T) {
+	check := func(p []byte) {
+		t.Helper()
+		scalar := routeAttemptEnvelopeExtractor{token: envelopeString, state: envelopeValue}
+		want := 0
+		for i, c := range p {
+			if !scalar.consume(c) || scalar.token == envelopeBetweenTokens {
+				break
+			}
+			if scalar.token == envelopeString {
+				want = i + 1
+			}
+		}
+		if got := responseStringRun(p); got != want {
+			t.Fatalf("run in %q = %d, scalar = %d", p, got, want)
+		}
+	}
+	for offset := range 24 {
+		p := []byte(strings.Repeat("x", 24))
+		for c := range 256 {
+			p[offset] = byte(c)
+			check(p)
+		}
+	}
+	for _, text := range []string{`01234567\"\\\/\b\f\n\r\t\uAb09\ud800世界"`, `0123456\u012g`, `0123456789\q`} {
+		for end := 0; end <= len(text); end++ {
+			check([]byte(text[:end]))
+		}
+	}
+}
+
+func TestCanonicalChatMessageStringMatchesStrictScanner(t *testing.T) {
+	for _, content := range []string{`""`, `"0123456789\"\\\n\uAf09世界"`, `"\ud800"`, `"truncated`, `"\u012"`, `"\x"`, "\"raw\ncontrol\"", "\"invalid\xff\""} {
+		message := []byte(`{"role":"assistant","content":` + content + `}`)
+		end, ok := inspectCanonicalChatMessage(message, 0)
+		_, _, _, _, valid := scanRawJSONString([]byte(content), 0)
+		if ok != valid || ok && end != len(message) {
+			t.Fatalf("message %q: end=%d ok=%t, strict string valid=%t", message, end, ok, valid)
+		}
+	}
+}
+
 func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -293,7 +335,7 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			usage, ok := inspectCanonicalOpenAIChatCompletionResponse([]byte(tt.body), tt.requestedModel)
+			usage, _, ok := inspectCanonicalOpenAIChatCompletionResponse([]byte(tt.body), tt.requestedModel)
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %t, want %t", ok, tt.wantOK)
 			}
@@ -310,7 +352,7 @@ func TestInspectCanonicalOpenAIChatCompletionResponseFast(t *testing.T) {
 
 func TestCaseFoldedOpenAIUsageDetailsUseTypedFallback(t *testing.T) {
 	body := []byte(`{"id":"chat-1","object":"chat.completion","created":1,"model":"upstream-model","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"Prompt_Tokens_Details":{"cached_tokens":3},"Completion_Tokens_Details":{"reasoning_tokens":2}}}`)
-	if _, canonical := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model"); canonical {
+	if _, _, canonical := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model"); canonical {
 		t.Fatal("case-folded usage details unexpectedly used the canonical fast path")
 	}
 
@@ -345,7 +387,7 @@ func TestCaseFoldedOpenAIUsageAliasesUseTypedFallback(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := []byte(tt.body)
-			if _, canonical := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model"); canonical {
+			if _, _, canonical := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model"); canonical {
 				t.Fatal("case-folded usage alias unexpectedly used the canonical fast path")
 			}
 
@@ -374,7 +416,7 @@ func FuzzInspectCanonicalOpenAIChatCompletionResponseFastStrictJSON(f *testing.F
 	}
 
 	f.Fuzz(func(t *testing.T, body []byte) {
-		usage, ok := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model")
+		usage, _, ok := inspectCanonicalOpenAIChatCompletionResponse(body, "public-model")
 		if !ok {
 			return
 		}
