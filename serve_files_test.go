@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestServeEarlyFileArgs(t *testing.T) {
@@ -46,5 +49,35 @@ func TestLoadServeEnvFileOverridesEnvironment(t *testing.T) {
 	}
 	if got := os.Getenv("VEKIL_TEST_ENV_FILE_B"); got != "kept" {
 		t.Fatalf("B = %q, want kept", got)
+	}
+}
+
+func TestServeCommandHonorsFlags(t *testing.T) {
+	binary := vekilTestBinary(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "serve subcommand", args: []string{"serve"}},
+		{name: "no subcommand"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			flagPath := filepath.Join(missing, "flag.yaml")
+			cmd := exec.CommandContext(ctx, binary, append(tt.args, "--providers-config", flagPath)...)
+			cmd.Env = append(os.Environ(),
+				"PROVIDERS_CONFIG="+filepath.Join(missing, "env.yaml"),
+				"TOKEN_DIR="+t.TempDir(),
+			)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("vekil started with a missing providers config: %s", out)
+			}
+			if !strings.Contains(string(out), "flag.yaml") {
+				t.Fatalf("--providers-config was ignored: %s", out)
+			}
+		})
 	}
 }

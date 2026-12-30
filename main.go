@@ -57,7 +57,14 @@ func main() {
 		return
 	}
 
-	runServe()
+	runServe(serveArgs(os.Args))
+}
+
+func serveArgs(args []string) []string {
+	if len(args) > 1 && args[1] == "serve" {
+		return args[2:]
+	}
+	return args[1:]
 }
 
 func commandFromArgs(args []string) cliCommand {
@@ -685,16 +692,16 @@ func stopServeServer(srv serveLifecycleServer, log *logger.Logger) error {
 	return nil
 }
 
-func runServe() {
+func runServe(args []string) {
 	configureServeGC()
 
-	logWriter, err := prepareServeFiles(os.Args[1:])
+	logWriter, err := prepareServeFiles(args)
 	if err != nil {
 		logger.NewWithWriter(logger.LevelInfo, logWriter).Fatal("failed to prepare serve files", logger.Err(err))
 	}
 
 	serve := registerServeFlags(flag.CommandLine)
-	flag.Parse()
+	_ = flag.CommandLine.Parse(args)
 
 	log := logger.NewWithWriter(logger.ParseLevel(*serve.logLevel), logWriter)
 
