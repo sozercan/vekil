@@ -793,13 +793,6 @@ func providersConfigStartDialog(err error) (string, string) {
 	return "Invalid Providers Config", "Could not load the selected providers config."
 }
 
-func providersConfigStatusTitle(err error) string {
-	if isMenubarConfigLoadError(err) {
-		return "⚠ Config unavailable"
-	}
-	return "⚠ Invalid providers config"
-}
-
 func providersRequireGitHubAuth(cfg proxy.ProvidersConfig, err error) bool {
 	return err == nil && cfg.UsesCopilot()
 }

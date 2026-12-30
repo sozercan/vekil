@@ -2088,14 +2088,6 @@ func (h *ProxyHandler) forwardAnthropicCountTokensDirect(w http.ResponseWriter, 
 	}
 }
 
-func (h *ProxyHandler) directAnthropicResponseModels(req *models.AnthropicRequest) (string, string) {
-	if req == nil {
-		return "", ""
-	}
-	_, owner, known := h.resolveProviderModelForRequest(req.Model, providerEndpointMessages)
-	return directAnthropicResponseModelsResolved(req.Model, owner, known)
-}
-
 func directAnthropicResponseModelsResolved(model string, owner providerModel, known bool) (string, string) {
 	publicModel := strings.TrimSpace(model)
 	upstreamModel := publicModel

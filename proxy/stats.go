@@ -666,20 +666,6 @@ func (h *ProxyHandler) RecordStateBindingEviction() {
 	}
 }
 
-func (c *statsCollector) recordUpstreamAttempt(routeID, targetID, providerID, providerKind string) {
-	if c == nil {
-		return
-	}
-	routeID = boundOperationalStatLabel(strings.TrimSpace(routeID))
-	targetID = boundOperationalStatLabel(strings.TrimSpace(targetID))
-	providerID = boundOperationalStatLabel(strings.TrimSpace(providerID))
-	providerKind = boundOperationalStatLabel(strings.TrimSpace(providerKind))
-
-	c.mu.Lock()
-	c.recordUpstreamAttemptLocked(routeID, targetID, providerID, providerKind)
-	c.mu.Unlock()
-}
-
 func (c *statsCollector) recordUpstreamAttemptLocked(routeID, targetID, providerID, providerKind string) string {
 	c.upstreamAttempts++
 	if targetID == "" {

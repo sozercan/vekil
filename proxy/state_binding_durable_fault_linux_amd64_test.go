@@ -65,7 +65,7 @@ func TestDurableStateSyscallFaultChild(t *testing.T) {
 		if r := s.lookup(stateBindingTypeResponseID, "prior-committed"); !errors.Is(r.err, errDurableStateClosed) {
 			t.Fatal("close failure left store usable")
 		}
-		return
+		unix.Exit(0)
 	}
 	if r := s.bindAll([]stateBindingToken{{stateBindingTypeResponseID, "failed-transaction"}}, durableFixtureOwner()); !errors.Is(r.err, errDurableStateIO) {
 		t.Fatalf("real syscall fault = %+v", r)

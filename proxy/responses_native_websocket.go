@@ -94,15 +94,6 @@ func (u *responsesNativeUpstream) continuation() (responseID, publicModel string
 	return u.responseID, u.publicModel, u.conn != nil && !u.closed
 }
 
-func (u *responsesNativeUpstream) previousResponseID() string {
-	if u == nil {
-		return ""
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.responseID
-}
-
 func (u *responsesNativeUpstream) upstreamRequestID() string {
 	if u == nil {
 		return ""

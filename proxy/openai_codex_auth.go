@@ -595,15 +595,6 @@ func openAICodexCloneRaw(raw map[string]json.RawMessage) map[string]json.RawMess
 	return cloned
 }
 
-func (a *openAICodexAuth) read() (openAICodexAuthState, error) {
-	authoritative, err := a.readAuthoritative()
-	if err != nil {
-		return openAICodexAuthState{}, err
-	}
-	defer closeOpenAICodexAuthoritative(authoritative)
-	return authoritative.state, nil
-}
-
 func (a *openAICodexAuth) readAuthoritative() (*openAICodexAuthoritativeState, error) {
 	body, err := os.ReadFile(a.path)
 	if err != nil {
