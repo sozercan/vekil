@@ -216,7 +216,7 @@ func validateResponsesChatMessageStatus(responseStatus, messageStatus string) er
 	messageStatus = strings.TrimSpace(messageStatus)
 	switch responseStatus {
 	case "completed", "incomplete":
-		if messageStatus != responseStatus {
+		if messageStatus != responseStatus && messageStatus != "completed" {
 			return newChatServerError(
 				"unsupported_responses_output",
 				fmt.Sprintf("assistant message status %q is incompatible with Responses status %q", messageStatus, responseStatus),
