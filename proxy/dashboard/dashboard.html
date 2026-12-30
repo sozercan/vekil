@@ -390,13 +390,15 @@
     <div id="recentTable" class="recent-table"></div>
   </div>
 
-  <footer>Polling <code>/stats.json</code> every second · charts by uPlot (v1.6.31, MIT)</footer>
+  <footer>Polling <code>/stats.json</code> up to once per second while visible · charts by uPlot (v1.6.31, MIT)</footer>
 
   <script src="/dashboard/uPlot.min.js"></script>
   <script>
   "use strict";
 
   var POLL_MS = 1000;
+  var POLL_TIMEOUT_MS = 10000;
+  var pollInterval, pollTimeout, activePoll;
   var lastStamp = 0;
   var staticNarrative = "";
   var lastSnapshot = null;
@@ -750,11 +752,51 @@
     return parts.join(" ");
   }
 
-  function tick() {
-    fetch("/stats.json", { cache: "no-store" })
-      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .then(function (s) { lastStamp = Date.now(); setDot("live"); render(s); })
-      .catch(function () { setDot("stale"); });
+  function cancelPoll() {
+    if (!activePoll) return;
+    clearTimeout(pollTimeout);
+    activePoll.abort();
+    activePoll = null;
+  }
+
+  async function tick() {
+    if (document.hidden) return;
+    if (lastStamp && Date.now() - lastStamp > 3000) setDot("stale");
+    if (activePoll) return;
+
+    var poll = new AbortController();
+    activePoll = poll;
+    pollTimeout = setTimeout(function () {
+      cancelPoll();
+      setDot("stale");
+    }, POLL_TIMEOUT_MS);
+    try {
+      var r = await fetch("/stats.json", { cache: "no-store", signal: poll.signal });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      var s = await r.json();
+      if (activePoll !== poll || document.hidden) return;
+      render(s);
+      lastStamp = Date.now();
+      setDot("live");
+    } catch (err) {
+      poll.abort();
+      if (activePoll === poll && !document.hidden) setDot("stale");
+    } finally {
+      if (activePoll === poll) {
+        clearTimeout(pollTimeout);
+        activePoll = null;
+      }
+    }
+  }
+
+  function syncPolling() {
+    clearInterval(pollInterval);
+    if (document.hidden) {
+      cancelPoll();
+      return;
+    }
+    tick();
+    pollInterval = setInterval(tick, POLL_MS);
   }
 
   function generateInsight() {
@@ -893,11 +935,8 @@
   });
 
   makeCharts();
-  tick();
-  setInterval(tick, POLL_MS);
-  setInterval(function () {
-    if (lastStamp && Date.now() - lastStamp > 3000) setDot("stale");
-  }, 1000);
+  document.addEventListener("visibilitychange", syncPolling);
+  syncPolling();
   </script>
 </body>
 </html>
