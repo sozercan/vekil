@@ -882,7 +882,7 @@ func StreamOpenAIChatPassthrough(
 	onFinalResponse func(*models.OpenAIResponse),
 	onUsageCallbacks ...func(*models.OpenAIUsage),
 ) {
-	streamOpenAIPassthrough(w, body, dropInjectedUsage, onError, onFinalResponse, newOpenAIChatCompletionChunkNormalizer(requestedModel).normalize, false, streamLifecycleHooks{}, onUsageCallbacks...)
+	streamOpenAIChatPassthroughWithLifecycle(w, body, requestedModel, dropInjectedUsage, onError, onFinalResponse, streamLifecycleHooks{}, onUsageCallbacks...)
 }
 
 func streamOpenAIChatPassthroughWithLifecycle(
@@ -895,7 +895,7 @@ func streamOpenAIChatPassthroughWithLifecycle(
 	lifecycle streamLifecycleHooks,
 	onUsageCallbacks ...func(*models.OpenAIUsage),
 ) {
-	streamOpenAIPassthrough(w, body, dropInjectedUsage, onError, onFinalResponse, newOpenAIChatCompletionChunkNormalizer(requestedModel).normalize, false, lifecycle, onUsageCallbacks...)
+	streamOpenAIPassthrough(w, body, dropInjectedUsage, onError, onFinalResponse, newOpenAIChatCompletionChunkNormalizer(requestedModel).normalizeStream, false, lifecycle, onUsageCallbacks...)
 }
 
 func streamExplicitRouteOpenAIChatPassthroughWithLifecycle(
@@ -939,10 +939,13 @@ func streamExplicitRouteOpenAIChatPassthroughWithLifecycle(
 		}
 		return string(rewritten), true
 	}
-	streamOpenAIPassthrough(w, body, dropInjectedUsage, onError, onFinalResponse, transform, true, lifecycle, onUsageCallbacks...)
+	streamOpenAIPassthrough(w, body, dropInjectedUsage, onError, onFinalResponse, func(event, data string) (string, bool, bool) {
+		out, changed := transform(event, data)
+		return out, changed, false
+	}, true, lifecycle, onUsageCallbacks...)
 }
 
-type openAIStreamDataTransformer func(eventType, data string) (string, bool)
+type openAIStreamDataTransformer func(eventType, data string) (dataOut string, changed, noUsage bool)
 
 type chatPassthroughUsage struct {
 	latest           models.OpenAIUsage
@@ -1116,13 +1119,16 @@ func streamOpenAIPassthrough(
 			return false
 		}
 
-		if streamErr, isErr := parseOpenAIStreamError(eventType, data); isErr {
-			if transformData != nil {
-				if transformed, changed := transformData(eventType, data); changed {
-					data = transformed
-					transformedCurrentData = &data
-				}
+		streamErr, isErr := parseOpenAIStreamError(eventType, data)
+		var noUsage bool
+		if transformData != nil {
+			var changed bool
+			data, changed, noUsage = transformData(eventType, data)
+			if changed {
+				transformedCurrentData = &data
 			}
+		}
+		if isErr {
 			sawTerminalError = true
 			if onError != nil && !errorReported {
 				onError(streamErr.httpStatus())
@@ -1130,14 +1136,7 @@ func streamOpenAIPassthrough(
 			errorReported = true
 			return false
 		}
-
-		if transformData != nil {
-			if transformed, changed := transformData(eventType, data); changed {
-				data = transformed
-				transformedCurrentData = &data
-			}
-		}
-		if !dropInjectedUsage && onUsage == nil && aggregator == nil && lifecycle.onCopilotUsage == nil {
+		if aggregator == nil && (noUsage || (!dropInjectedUsage && onUsage == nil && lifecycle.onCopilotUsage == nil)) {
 			return true
 		}
 
