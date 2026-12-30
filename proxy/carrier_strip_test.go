@@ -68,6 +68,18 @@ func TestStripVekilCarrierBlocksLeavesCleanBodyAlone(t *testing.T) {
 	}
 }
 
+func TestStripVekilCarrierBlocksLeavesMalformedJSONAlone(t *testing.T) {
+	for _, raw := range []string{
+		`{"messages":[`,
+		`{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"vekil1.PAYLOAD"}]}]} trailing`,
+		`{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"vekil1\u002Z"}]}]}`,
+	} {
+		if got, stripped := stripVekilCarrierBlocks([]byte(raw)); stripped != 0 || string(got) != raw {
+			t.Fatalf("malformed body %q: stripped %d, got %q", raw, stripped, got)
+		}
+	}
+}
+
 func TestStripVekilCarrierBlocksSeesCaseFoldedAndEscapedFieldNames(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -84,6 +96,10 @@ func TestStripVekilCarrierBlocksSeesCaseFoldedAndEscapedFieldNames(t *testing.T)
 		{
 			name: "escaped structural and block fields",
 			body: `{"model":"claude-x","\u006dessages":[{"\u0072ole":"assistant","\u0063ontent":[{"\u0074ype":"thinking","\u0073ignature":"vekil1.PAYLOAD"},{"type":"text","text":"keep me"}]}]}`,
+		},
+		{
+			name: "mixed escaped fields and signature",
+			body: `{"model":"claude-x","m\u0065ssages":[{"role":"assistant","content":[{"t\u0079pe":"redacted_thinking","s\u0069gnature":"v\u0065k\u0069l1\u002EPAYLOAD"},{"type":"text","text":"keep me"}]}]}`,
 		},
 		{
 			name: "role",

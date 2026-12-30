@@ -904,6 +904,9 @@ func prependCarriedReasoning(resp *models.AnthropicResponse, turn carriedTurn) *
 }
 
 func stripVekilCarrierBlocks(body []byte) ([]byte, int) {
+	if !bytes.Contains(body, []byte(reasoningCarrierPrefix)) && !bytes.Contains(body, []byte(`\u`)) {
+		return body, 0
+	}
 	root, ok := decodeOrderedRawJSONObject(body)
 	if !ok {
 		return body, 0
